@@ -280,6 +280,13 @@ async function planner(ctx: Ctx): Promise<Record<string, unknown>> {
     await recordProposal(sql, { fingerprint: `objective:${o.id}`, title: `Objective: ${o.title}`, evidence: `Founder-approved objective ${o.id}: ${o.detail}`, benefit: o.detail, scope: [], acceptance: ['Bounded spec agreed by CTO', 'Measured against the objective'], risk: 'medium', priority: 35, source: 'objective' }, 'studio', false);
   }
 
+  // Self-heal: a case marked active with no live work order (crash, manual reset) goes back to the candidate list.
+  const orphans = await sql<{ id: string }[]>`UPDATE cases c SET status = 'open', next_action = 'Rescheduled: no live work order was found', version = version + 1
+    WHERE c.department = 'engineering' AND c.status IN ('scheduled','in_review','verified')
+      AND NOT EXISTS (SELECT 1 FROM work_orders w WHERE w.case_id = c.id AND w.status IN ('queued','leased','waiting','blocked'))
+      AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.case_id = c.id AND o.state = 'pending') RETURNING c.id`;
+  if (orphans.length) await sql`DELETE FROM file_reservations WHERE work_order_id IN (SELECT id FROM work_orders WHERE case_id = ANY(${orphans.map((o) => o.id)}))`;
+
   // 3. Candidates: open engineering requests (from departments) and open proposals.
   const maxActive = await getSetting(sql, 'engineering.max_active', 2);
   const autoProactive = await getSetting(sql, 'engineering.auto_approve_proactive', true);
@@ -372,7 +379,7 @@ async function scheduleTask(ctx: Ctx, c: CaseRow): Promise<'scheduled' | string>
     const repo = all[repoId]!;
     const base = repo.base ?? 'HEAD';
     const wo = await enqueue(tx, {
-      idemKey: `eng.implement:${c.id}:1`, department: 'engineering', kind: 'eng.implement', role, caseId: c.id, risk,
+      idemKey: `eng.implement:${c.id}:s${(await tx<{ n: number }[]>`SELECT count(*)::int n FROM work_orders WHERE case_id = ${c.id} AND kind = 'eng.implement'`)[0]!.n + 1}`, department: 'engineering', kind: 'eng.implement', role, caseId: c.id, risk,
       mission: `${c.title}\n\nEvidence:\n${c.data.evidence ?? c.summary}`,
       scope: { repo: repoId, base, owned, tools: c.data.tools ?? [], checks: [...new Set([...(repo.checks ?? []), ...(c.data.check ? [c.data.check] : [])])], branch: `ops/${c.id.slice(0, 8)}` },
       acceptance: c.data.acceptance ?? [], budgetCents: risk === 'critical' ? 600 : 300, priority: c.severity === 'P1' ? 10 : 40, maxAttempts: 3,
@@ -559,7 +566,7 @@ async function releaseTask(ctx: Ctx): Promise<Record<string, unknown>> {
   const compat = mobileCompat(i.files);
   const [rel] = await sql<{ id: string }[]>`INSERT INTO releases (case_id, work_order_id, repo, commit_sha, environment, target, compat)
     VALUES (${i.caseId}, ${wo.id}, ${i.repo}, ${i.commit}, 'staging', ${compat.target}, ${sql.json(compat)})
-    ON CONFLICT DO NOTHING RETURNING id`;
+    ON CONFLICT (work_order_id) DO UPDATE SET compat = EXCLUDED.compat RETURNING id`;
   if (!compat.ok) {
     await sql`UPDATE releases SET status = 'held' WHERE id = ${rel!.id}`;
     await mutateCase(sql, i.caseId, async () => ({ status: 'release_held', next_action: `Distribution held: ${compat.reason}` }), wo.role, compat.reason);

@@ -193,3 +193,19 @@ test('§17.24 a resolved problem recurs: the incident reopens with its history',
   const [{ n }] = await sql<{ n: number }[]>`SELECT count(*)::int n FROM work_orders WHERE kind = 'reliability.coordinate'`;
   assert.equal(n, 2, 'opened and reopened both trigger coordination');
 });
+
+test('a case left "scheduled" with no live work order is rescheduled with a fresh work order', async () => {
+  installFakes(); await useFakeRouting(sql); await useFixture(sql, makeFixtureRepo({ fixHours: true }));
+  const { case: c } = await sql.begin((tx) => openCase(tx, { kind: 'engineering', source: 't', sourceExternalId: 'orphan', department: 'engineering', owner: 'eng.cto', title: 'Fix price display',
+    data: { repo: 'fixture', scope: ['src/price.js', 'test/price.test.js'], evidence: 'prices in cents', acceptance: ['$55.00'], risk: 'low', source: 'department_request' }, actor: 't' }));
+  // A finished implement order from an earlier attempt, and a case stuck in 'scheduled'.
+  await enqueue(sql, { idemKey: `eng.implement:${c.id}:s1`, department: 'engineering', kind: 'eng.implement', role: 'eng.senior_backend', caseId: c.id });
+  await sql`UPDATE work_orders SET status = 'succeeded' WHERE case_id = ${c.id}`;
+  await sql`UPDATE cases SET status = 'scheduled' WHERE id = ${c.id}`;
+  await sql.begin((tx) => enqueue(tx, { idemKey: 'heal', department: 'engineering', kind: 'eng.plan', role: 'eng.cto', input: {} }));
+  await drain(sql);
+  const [row] = await sql<{ status: string }[]>`SELECT status FROM cases WHERE id = ${c.id}`;
+  assert.equal(row!.status, 'done');
+  const [{ n }] = await sql<{ n: number }[]>`SELECT count(*)::int n FROM work_orders WHERE case_id = ${c.id} AND kind = 'eng.implement'`;
+  assert.equal(n, 2);
+});
