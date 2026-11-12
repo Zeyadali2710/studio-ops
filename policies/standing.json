@@ -1,0 +1,91 @@
+[
+  {
+    "name": "routine-internal", "version": 1, "status": "active", "autonomy": "execute",
+    "departments": ["*"],
+    "tools": ["read.*", "case.create", "case.update", "handoff.create", "report.write", "draft.write", "reply.draft", "knowledge.draft",
+              "knowledge.review", "obligation.update", "crm.update", "incident.create", "objective.propose", "decision.request",
+              "work.dispatch", "checks.run", "review.write", "fetch.allowlisted", "backup.verify", "campaign.schedule", "merge.request"],
+    "environments": ["synthetic", "staging", "internal"],
+    "rationale": "Spec §4: Execute from the start for routine internal routing, scheduled reports, synthetic checks. Studio CLAUDE.md approval Level 0. No external party is contacted and nothing in production changes.",
+    "required_evidence": ["audit"], "escalation": {"onDeny": "department lead"}
+  },
+  {
+    "name": "engineering-scoped-change", "version": 1, "status": "active", "autonomy": "execute",
+    "departments": ["engineering"], "tools": ["repo.write.owned"], "environments": ["synthetic", "staging"],
+    "resource_scope": {"branchPrefix": "ops/", "isolatedWorkspace": true},
+    "limits": {"maxFilesPerTask": 25, "juniorForbiddenPaths": ["apps/api/src/payments/", "apps/api/src/auth/", "packages/db/src/migrations/"],
+               "codexForbiddenPaths": ["ai/"]},
+    "required_evidence": ["checks", "diff-within-owned-files", "independent-review"],
+    "rationale": "Spec §8 steps 3-8 and Studio AGENT_PROTOCOL: task branch in an isolated checkout, owned files only, independent review. Never commits to main."
+  },
+  {
+    "name": "staging-release-synthetic", "version": 1, "status": "active", "autonomy": "execute",
+    "departments": ["engineering"], "tools": ["deploy.staging"], "environments": ["synthetic"],
+    "resource_scope": {"repos": ["fixture"]}, "limits": {"perDay": 20},
+    "required_evidence": ["checks", "independent-review", "smoke"],
+    "rationale": "Acceptance fixtures deploy to a local synthetic staging target. No real service is touched."
+  },
+  {
+    "name": "staging-release-studio", "version": 1, "status": "proposed", "autonomy": "execute",
+    "departments": ["engineering"], "tools": ["deploy.staging"], "environments": ["staging"],
+    "resource_scope": {"repos": ["studio"]}, "limits": {"perDay": 2},
+    "required_evidence": ["ci-green", "independent-review", "critical-review-for-critical-paths", "smoke"],
+    "rationale": "Spec §8 step 10: staging release may be automatic after required checks. Studio staging is redeployed by hand today (docs/RUNBOOKS.md); this grants the release broker that runbook."
+  },
+  {
+    "name": "studio-merge", "version": 1, "status": "proposed", "autonomy": "execute",
+    "departments": ["engineering"], "tools": ["merge.execute"], "environments": ["staging"],
+    "resource_scope": {"repos": ["studio"], "excludePaths": ["apps/api/src/payments/", "apps/api/src/auth/", "packages/db/src/migrations/"]},
+    "limits": {"perDay": 5},
+    "required_evidence": ["ci-green", "independent-review"],
+    "rationale": "Studio AGENT_PROTOCOL: Claude-owned squash merge after green CI and independent review. Critical paths stay Level 2 (founder sees the change) and are excluded."
+  },
+  {
+    "name": "production-release", "version": 1, "status": "active", "autonomy": "exception",
+    "departments": ["engineering"], "tools": ["deploy.production"], "environments": ["production"],
+    "required_evidence": ["staging-smoke", "compat-check", "rollback-artifact"],
+    "rationale": "Studio CLAUDE.md reserves irreversible production actions for the founder. Every production release becomes one precise decision; nothing else waits on it."
+  },
+  {
+    "name": "customer-replies", "version": 1, "status": "proposed", "autonomy": "execute",
+    "departments": ["support", "complaints"], "tools": ["reply.send"], "environments": ["production"],
+    "resource_scope": {"templates": ["ack", "navigation", "engineering-fix-released"]}, "limits": {"perDay": 200},
+    "required_evidence": ["approved-template", "knowledge-citation", "shadow-evaluation"],
+    "rationale": "Spec §10: start with factual acknowledgements and navigation guidance after shadow evaluation. No remedies, refunds or liability statements."
+  },
+  {
+    "name": "social-posting", "version": 1, "status": "proposed", "autonomy": "execute",
+    "departments": ["growth"], "tools": ["post.publish"], "environments": ["production"],
+    "limits": {"perWeek": 3, "spendPerWeekCents": 0}, "required_evidence": ["approved-campaign", "claims-check", "image-rights"],
+    "rationale": "Spec §13: one social channel; the scheduler publishes eligible posts of an approved campaign within caps."
+  },
+  {
+    "name": "salon-outreach", "version": 1, "status": "proposed", "autonomy": "execute",
+    "departments": ["sales"], "tools": ["outreach.send"], "environments": ["production"],
+    "limits": {"perDay": 20}, "required_evidence": ["consent-basis", "not-suppressed", "approved-template"],
+    "rationale": "Spec §13, ACMA: outreach only to contacts with a recorded lawful basis; suppression applies across campaigns."
+  },
+  {
+    "name": "refunds", "version": 1, "status": "active", "autonomy": "exception",
+    "departments": ["complaints", "finance"], "tools": ["refund.apply"], "environments": ["production"],
+    "rationale": "Spec §10: no refund policy is approved, so every remedy is a founder decision. Replace with an execute policy once a refund policy and scoped tool are approved."
+  },
+  {
+    "name": "emergency-reversible", "version": 1, "status": "active", "autonomy": "execute",
+    "departments": ["reliability", "security"], "tools": ["campaign.pause", "integration.pause"], "environments": ["internal"],
+    "limits": {"perHour": 5},
+    "rationale": "Spec §9: known reversible responses under standing policy. Pausing only stops our own outbound work."
+  },
+  {
+    "name": "ai-budget", "version": 1, "status": "active", "autonomy": "execute",
+    "departments": ["*"], "tools": ["model.spend"], "environments": ["synthetic", "staging", "internal", "production"],
+    "limits": {"monthlyTotalCents": 30000, "warnAt": 0.7, "reduceAt": 0.85, "pauseAt": 1.0},
+    "rationale": "Spec §15 provisional A$300/month. Restrictive only: spending stops at the cap. Raising the cap is a founder decision."
+  },
+  {
+    "name": "automation-self-change", "version": 1, "status": "active", "autonomy": "draft",
+    "departments": ["engineering"], "tools": ["repo.write.owned"], "environments": ["synthetic", "staging"],
+    "resource_scope": {"repos": ["studio-ops"]}, "required_evidence": ["independent-review-different-family", "acceptance-suite"],
+    "rationale": "Founder requirement M6: changes to the automation system itself stay behind independent review and verification; merges are founder decisions."
+  }
+]

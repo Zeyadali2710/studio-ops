@@ -1,0 +1,30 @@
+{
+  "name": "studio-ops",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.22.0",
+  "engines": {
+    "node": ">=22.18 <23"
+  },
+  "scripts": {
+    "dev": "node --watch src/main.ts all",
+    "start": "node src/main.ts all",
+    "worker": "node src/main.ts worker",
+    "migrate": "node src/main.ts migrate",
+    "seed": "node src/main.ts seed",
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit --noUnusedLocals --noUnusedParameters",
+    "build": "tsc --noEmit",
+    "test": "node --test --test-concurrency=1 'test/**/*.test.ts'",
+    "acceptance": "node --test --test-concurrency=1 'tests/acceptance/**/*.test.ts'"
+  },
+  "dependencies": {
+    "fastify": "5.12.0",
+    "postgres": "3.4.9",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.1",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,270 @@
+/**
+ * Permission and budget enforcement in application code (spec §4, §14, §15; M5).
+ *
+ * Authorization reads only the role registry, active policies, the work
+ * order's scope and current state. Case text, emails, logs and repository
+ * comments never reach this module, so instructions embedded in them cannot
+ * change what a worker may do. Agents have no write path to policies: only
+ * `activatePolicy` (called from a founder decision) changes them.
+ */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Sql, Tx } from './db.ts';
+import { audit, digest, getSetting } from './db.ts';
+import { assertActive, type Lease } from './queue.ts';
+import { RESERVE_DEPARTMENTS } from './org.ts';
+import { zonedParts } from './scheduler.ts';
+
+export class ToolDenied extends Error {
+  tool: string; reason: string;
+  constructor(tool: string, reason: string) { super(`${tool} denied: ${reason}`); this.tool = tool; this.reason = reason; }
+}
+export class NeedsDecision extends Error {
+  decisionId: string; reason: string;
+  constructor(decisionId: string, reason: string) { super(`waiting for founder decision ${decisionId}: ${reason}`); this.decisionId = decisionId; this.reason = reason; }
+}
+
+export interface PolicyRow {
+  id: string; name: string; version: number; status: string; autonomy: string; departments: string[]; tools: string[]; environments: string[];
+  resource_scope: Record<string, any>; limits: Record<string, any>; required_evidence: string[]; rationale: string; owner: string;
+}
+
+export async function seedPolicies(tx: Tx): Promise<void> {
+  const defs = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'policies', 'standing.json'), 'utf8')) as any[];
+  for (const p of defs) {
+    await tx`INSERT INTO policies (name, version, owner, status, autonomy, departments, tools, environments, resource_scope, limits, required_evidence, escalation, rationale,
+                                   effective_from, approved_by, approval_evidence)
+      VALUES (${p.name}, ${p.version}, 'founder', ${p.status}, ${p.autonomy}, ${p.departments}, ${p.tools}, ${p.environments ?? ['staging']},
+              ${tx.json(p.resource_scope ?? {})}, ${tx.json(p.limits ?? {})}, ${p.required_evidence ?? []}, ${tx.json(p.escalation ?? {})}, ${p.rationale ?? ''},
+              ${p.status === 'active' ? new Date() : null}, ${p.status === 'active' ? 'founder' : null},
+              ${p.status === 'active' ? 'Founder brief 12 Nov 2026 (routine autonomy; restrictive policies) and spec §4' : null})
+      ON CONFLICT (name, version) DO NOTHING`;
+  }
+}
+
+const matches = (pattern: string, tool: string) => pattern === tool || (pattern.endsWith('.*') && tool.startsWith(pattern.slice(0, -1)));
+
+export interface AuthzRequest {
+  role: string; department: string; tool: string; env: string;
+  resource?: { repo?: string; template?: string; paths?: string[] };
+  amountCents?: number;
+}
+export type AuthzResult = { ok: true; policy: PolicyRow } | { ok: false; reason: string; proposed?: PolicyRow };
+
+export async function authorize(tx: Tx, q: AuthzRequest): Promise<AuthzResult> {
+  const [role] = await tx<{ tools: string[]; seniority: string; paused: boolean }[]>`SELECT tools, seniority, paused FROM roles WHERE id = ${q.role}`;
+  if (!role) return { ok: false, reason: `unknown role ${q.role}` };
+  if (role.paused) return { ok: false, reason: `role ${q.role} is paused` };
+  if (!role.tools.some((t) => matches(t, q.tool))) return { ok: false, reason: `role ${q.role} does not hold tool ${q.tool}` };
+
+  const candidates = await tx<PolicyRow[]>`SELECT * FROM policies WHERE status IN ('active','proposed')
+    AND (effective_from IS NULL OR effective_from <= now()) AND (expires_at IS NULL OR expires_at > now())
+    AND (${q.department} = ANY(departments) OR '*' = ANY(departments)) AND ${q.env} = ANY(environments) ORDER BY version DESC`;
+  const fit = candidates.filter((p) => p.tools.some((t) => matches(t, q.tool)) && scopeFits(p, q, role.seniority));
+  const active = fit.filter((p) => p.status === 'active');
+  for (const p of active) {
+    if (p.autonomy === 'observe' || p.autonomy === 'draft') continue;
+    if (p.autonomy === 'exception') return { ok: false, reason: `policy ${p.name}@${p.version} requires a founder decision for each action`, proposed: p };
+    const over = await overLimit(tx, p, q);
+    if (over) return { ok: false, reason: over };
+    return { ok: true, policy: p };
+  }
+  const proposed = fit.find((p) => p.status === 'proposed');
+  if (proposed) return { ok: false, reason: `policy ${proposed.name}@${proposed.version} is proposed, not approved`, proposed };
+  const draftOnly = active.find((p) => p.autonomy === 'draft');
+  if (draftOnly) return { ok: false, reason: `policy ${draftOnly.name}@${draftOnly.version} allows drafts only`, proposed: draftOnly };
+  return { ok: false, reason: `no policy grants ${q.tool} to ${q.department} in ${q.env}` };
+}
+
+function scopeFits(p: PolicyRow, q: AuthzRequest, seniority: string): boolean {
+  const s = p.resource_scope ?? {};
+  if (s.repos && !(q.resource?.repo && s.repos.includes(q.resource.repo))) return false;
+  if (!s.repos && q.resource?.repo === 'studio-ops' && p.name !== 'automation-self-change' && q.tool === 'repo.write.owned') return false;
+  if (s.templates && !(q.resource?.template && s.templates.includes(q.resource.template))) return false;
+  const paths = q.resource?.paths ?? [];
+  if (s.excludePaths && paths.some((f) => s.excludePaths.some((x: string) => f.startsWith(x)))) return false;
+  if (seniority === 'junior' && p.limits?.juniorForbiddenPaths && paths.some((f) => p.limits.juniorForbiddenPaths.some((x: string) => f.startsWith(x)))) return false;
+  if (p.limits?.maxFilesPerTask && paths.length > p.limits.maxFilesPerTask) return false;
+  return true;
+}
+
+async function overLimit(tx: Tx, p: PolicyRow, q: AuthzRequest): Promise<string | null> {
+  const windows: [string, string][] = [['perHour', '1 hour'], ['perDay', '1 day'], ['perWeek', '7 days']];
+  for (const [k, iv] of windows) {
+    const cap = p.limits?.[k];
+    if (cap == null) continue;
+    const [{ n }] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM audit WHERE action = ${`tool.${q.tool}`} AND result = 'allowed'
+      AND policy = ${`${p.name}@${p.version}`} AND at > now() - ${iv}::interval`;
+    if (n >= cap) return `policy ${p.name}@${p.version} limit ${k}=${cap} reached`;
+  }
+  return null;
+}
+
+/**
+ * The tool gateway: every side-effecting tool call goes through here. Checks
+ * lease, cancellation and pause, then policy; an exception becomes a precise
+ * founder decision bound to the action digest, and only this work order waits.
+ */
+export async function useTool<T>(sql: Sql, l: Lease, tool: string, req: Omit<AuthzRequest, 'role' | 'department' | 'tool'> & { integration?: string; action: Record<string, unknown>; impact?: string },
+  effect: () => Promise<T>): Promise<T> {
+  await assertActive(sql, l);
+  if (req.integration) {
+    const [i] = await sql<{ paused: boolean }[]>`SELECT paused FROM integrations WHERE id = ${req.integration}`;
+    if (i?.paused) throw new ToolDenied(tool, `integration ${req.integration} is paused`);
+  }
+  const q: AuthzRequest = { role: l.wo.role, department: l.wo.department, tool, env: req.env, resource: req.resource, amountCents: req.amountCents };
+  const actionDigest = digest({ tool, action: req.action, resource: req.resource ?? null, env: req.env });
+  const r = await authorize(sql, q);
+  if (!r.ok) {
+    const [approved] = await sql<{ id: string }[]>`SELECT id FROM decisions WHERE action_digest = ${actionDigest} AND status = 'approved' AND expires_at > now()`;
+    if (!approved) {
+      await audit(sql, { actor: l.wo.role, action: `tool.${tool}`, result: r.proposed ? 'needs_decision' : 'denied', workOrderId: l.wo.id, caseId: l.wo.case_id, resource: JSON.stringify(req.resource ?? {}), detail: { reason: r.reason } });
+      if (r.proposed) {
+        const id = await requestDecision(sql, {
+          kind: tool.startsWith('deploy.production') ? 'production_release' : 'policy_exception',
+          title: `${l.wo.department}: ${tool}${req.resource?.repo ? ` on ${req.resource.repo}` : ''}`,
+          action: { tool, ...req.action, resource: req.resource ?? null, env: req.env }, digest: actionDigest,
+          impact: req.impact ?? r.reason, evidence: [{ workOrder: l.wo.id }, { policy: `${r.proposed.name}@${r.proposed.version}`, rationale: r.proposed.rationale }],
+          caseId: l.wo.case_id, workOrderId: l.wo.id, requestedBy: l.wo.role,
+        });
+        throw new NeedsDecision(id, r.reason);
+      }
+      throw new ToolDenied(tool, r.reason);
+    }
+    await audit(sql, { actor: l.wo.role, action: `tool.${tool}`, result: 'allowed', workOrderId: l.wo.id, caseId: l.wo.case_id, policy: `decision:${approved.id}` });
+    return effect();
+  }
+  await audit(sql, { actor: l.wo.role, action: `tool.${tool}`, result: 'allowed', workOrderId: l.wo.id, caseId: l.wo.case_id, policy: `${r.policy.name}@${r.policy.version}`, resource: JSON.stringify(req.resource ?? {}) });
+  return effect();
+}
+
+export interface DecisionSpec {
+  kind: string; title: string; action: Record<string, unknown>; digest?: string; impact: string; evidence: unknown[];
+  caseId?: string | null; workOrderId?: string | null; requestedBy: string; expiresInHours?: number;
+}
+/** One pending decision per action digest; re-requesting returns the existing one. */
+export async function requestDecision(tx: Tx, d: DecisionSpec): Promise<string> {
+  const dg = d.digest ?? digest(d.action);
+  const [existing] = await tx<{ id: string }[]>`SELECT id FROM decisions WHERE action_digest = ${dg} AND status = 'pending'`;
+  if (existing) return existing.id;
+  const [row] = await tx<{ id: string }[]>`INSERT INTO decisions (kind, title, proposed_action, action_digest, impact, evidence, case_id, work_order_id, requested_by, expires_at)
+    VALUES (${d.kind}, ${d.title}, ${tx.json(d.action as never)}, ${dg}, ${d.impact}, ${tx.json(d.evidence as never)}, ${d.caseId ?? null}, ${d.workOrderId ?? null},
+            ${d.requestedBy}, now() + make_interval(hours => ${d.expiresInHours ?? 72}))
+    ON CONFLICT (action_digest) WHERE status = 'pending' DO NOTHING RETURNING id`;
+  const id = row?.id ?? (await tx<{ id: string }[]>`SELECT id FROM decisions WHERE action_digest = ${dg} AND status = 'pending'`)[0]!.id;
+  await audit(tx, { actor: d.requestedBy, action: 'decision.requested', result: 'pending', caseId: d.caseId, workOrderId: d.workOrderId, detail: { decision: id, kind: d.kind } });
+  return id;
+}
+
+/** Founder-only (enforced at the HTTP layer by role). Approving resumes the waiting work order. */
+export async function decide(sql: Sql, id: string, by: string, approve: boolean, note = ''): Promise<void> {
+  await sql.begin(async (tx) => {
+    const [d] = await tx<{ id: string; kind: string; status: string; expires_at: Date; work_order_id: string | null; proposed_action: any; case_id: string | null }[]>`
+      SELECT * FROM decisions WHERE id = ${id} FOR UPDATE`;
+    if (!d || d.status !== 'pending') throw new Error('decision is not pending');
+    if (d.expires_at < new Date()) {
+      await tx`UPDATE decisions SET status = 'expired' WHERE id = ${id}`;
+      throw new Error('decision expired; the action must be re-requested against current state');
+    }
+    await tx`UPDATE decisions SET status = ${approve ? 'approved' : 'rejected'}, decided_by = ${by}, decided_at = now(), note = ${note},
+      expires_at = CASE WHEN ${approve} THEN now() + interval '24 hours' ELSE expires_at END WHERE id = ${id}`;
+    if (approve && d.kind === 'policy_activation') await activatePolicy(tx, d.proposed_action.policyId, by, `decision ${id}`);
+    if (d.work_order_id) {
+      if (approve) await tx`UPDATE work_orders SET status = 'queued', wait_reason = NULL, not_before = now(), updated_at = now() WHERE id = ${d.work_order_id} AND status = 'waiting'`;
+      else await tx`UPDATE work_orders SET status = 'cancelled', wait_reason = ${`founder rejected: ${note}`}, finished_at = now() WHERE id = ${d.work_order_id} AND status = 'waiting'`;
+    }
+    if (d.case_id) await tx`INSERT INTO case_events (case_id, actor, kind, body) VALUES (${d.case_id}, ${by}, ${approve ? 'decision.approved' : 'decision.rejected'}, ${tx.json({ decision: id, note } as never)})`;
+    await audit(tx, { actor: by, action: 'decision.decided', result: approve ? 'approved' : 'rejected', caseId: d.case_id, workOrderId: d.work_order_id, detail: { decision: id, note } });
+  });
+}
+
+export async function activatePolicy(tx: Tx, policyId: string, by: string, evidence: string): Promise<void> {
+  const [p] = await tx<{ name: string }[]>`SELECT name FROM policies WHERE id = ${policyId}`;
+  if (!p) throw new Error('unknown policy');
+  await tx`UPDATE policies SET status = 'retired' WHERE name = ${p.name} AND status = 'active' AND id <> ${policyId}`;
+  await tx`UPDATE policies SET status = 'active', effective_from = now(), approved_by = ${by}, approval_evidence = ${evidence} WHERE id = ${policyId}`;
+  await audit(tx, { actor: by, action: 'policy.activated', result: 'ok', policy: policyId, detail: { evidence } });
+}
+
+/**
+ * Simulation (spec §4): which recorded tool calls would a policy have allowed or
+ * denied. Replays audit rows of tool.* against the candidate policy's tools,
+ * departments and limits.
+ */
+export async function simulatePolicy(sql: Sql, policyId: string): Promise<{ wouldAllow: number; wouldDeny: number; samples: unknown[] }> {
+  const [p] = await sql<PolicyRow[]>`SELECT * FROM policies WHERE id = ${policyId}`;
+  if (!p) throw new Error('unknown policy');
+  const rows = await sql<{ action: string; actor: string; result: string; at: Date }[]>`
+    SELECT a.action, a.actor, a.result, a.at FROM audit a WHERE a.action LIKE 'tool.%' ORDER BY a.at DESC LIMIT 2000`;
+  const roles = new Map((await sql<{ id: string; department_id: string }[]>`SELECT id, department_id FROM roles`).map((r) => [r.id, r.department_id]));
+  let wouldAllow = 0; let wouldDeny = 0; const samples: unknown[] = [];
+  for (const r of rows) {
+    const tool = r.action.slice(5);
+    const dept = roles.get(r.actor);
+    if (!p.tools.some((t) => matches(t, tool))) continue;
+    const allowed = p.autonomy === 'execute' && !!dept && (p.departments.includes('*') || p.departments.includes(dept));
+    if (allowed) wouldAllow++; else wouldDeny++;
+    if (samples.length < 20) samples.push({ at: r.at, actor: r.actor, tool, recorded: r.result, simulated: allowed ? 'allow' : 'deny' });
+  }
+  return { wouldAllow, wouldDeny, samples };
+}
+
+// ---------------------------------------------------------------- budgets
+
+export function budgetPeriod(at = new Date()): string {
+  const p = zonedParts(at, 'Australia/Sydney');
+  return `${p.y}-${String(p.m).padStart(2, '0')}`;
+}
+
+async function monthlyTotal(tx: Tx): Promise<{ total: number; limits: Record<string, number> }> {
+  const [p] = await tx<{ limits: Record<string, number> }[]>`SELECT limits FROM policies WHERE name = 'ai-budget' AND status = 'active' ORDER BY version DESC LIMIT 1`;
+  const limits = p?.limits ?? { monthlyTotalCents: 30000, warnAt: 0.7, reduceAt: 0.85, pauseAt: 1 };
+  return { total: await getSetting(tx, 'budget.monthly_total_cents', limits.monthlyTotalCents ?? 30000), limits };
+}
+
+export interface BudgetStatus { department: string; period: string; capCents: number; reservedCents: number; actualCents: number; ratio: number; level: 'ok' | 'warn' | 'reduce' | 'paused' }
+
+export async function budgetStatus(tx: Tx, department: string, period = budgetPeriod()): Promise<BudgetStatus> {
+  const { total, limits } = await monthlyTotal(tx);
+  const pool = RESERVE_DEPARTMENTS.includes(department) ? RESERVE_DEPARTMENTS : [department];
+  const [own] = await tx<{ cap_cents: number }[]>`SELECT cap_cents FROM budgets WHERE department = ${department} AND period = ${period}`;
+  let cap: number;
+  if (own) cap = own.cap_cents;
+  else if (pool.length > 1) {
+    const [{ s }] = await tx<{ s: number }[]>`SELECT COALESCE(sum(budget_share_bp),0)::int AS s FROM departments`;
+    cap = Math.floor((total * (10000 - s)) / 10000);
+  } else {
+    const [{ bp }] = await tx<{ bp: number }[]>`SELECT budget_share_bp AS bp FROM departments WHERE id = ${department}`;
+    cap = Math.floor((total * bp) / 10000);
+  }
+  const [{ reserved, actual }] = await tx<{ reserved: number; actual: number }[]>`
+    SELECT COALESCE(sum(amount_cents) FILTER (WHERE state = 'reserved'),0)::int AS reserved,
+           COALESCE(sum(actual_cents) FILTER (WHERE state = 'settled'),0)::int AS actual
+      FROM reservations WHERE department = ANY(${pool}) AND period = ${period}`;
+  const ratio = cap === 0 ? (reserved + actual > 0 ? Infinity : 0) : (reserved + actual) / cap;
+  const level = ratio >= (limits.pauseAt ?? 1) ? 'paused' : ratio >= (limits.reduceAt ?? 0.85) ? 'reduce' : ratio >= (limits.warnAt ?? 0.7) ? 'warn' : 'ok';
+  return { department, period, capCents: cap, reservedCents: reserved, actualCents: actual, ratio, level };
+}
+
+/**
+ * Reserves budget before dispatch so concurrent jobs cannot overspend (spec §14).
+ * Serialised per budget pool by an advisory lock; returns null when the
+ * reservation would exceed the cap.
+ */
+export async function reserve(sql: Sql, department: string, workOrderId: string, amountCents: number): Promise<string | null> {
+  return sql.begin(async (tx) => {
+    const poolKey = RESERVE_DEPARTMENTS.includes(department) ? 'reserve' : department;
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${`budget:${poolKey}`}))`;
+    const s = await budgetStatus(tx, department);
+    if (s.reservedCents + s.actualCents + amountCents > s.capCents) {
+      await audit(tx, { actor: 'budget', action: 'budget.reservation_refused', result: 'denied', workOrderId, detail: { department, amountCents, capCents: s.capCents, usedCents: s.reservedCents + s.actualCents } });
+      return null;
+    }
+    const [row] = await tx<{ id: string }[]>`INSERT INTO reservations (department, period, work_order_id, amount_cents) VALUES (${department}, ${s.period}, ${workOrderId}, ${amountCents}) RETURNING id`;
+    return row!.id;
+  });
+}
+
+export async function settle(tx: Tx, reservationId: string, actualCents: number): Promise<void> {
+  await tx`UPDATE reservations SET state = 'settled', actual_cents = ${actualCents} WHERE id = ${reservationId} AND state = 'reserved'`;
+}
