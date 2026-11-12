@@ -164,7 +164,7 @@ async function markHealth(sql: Sql, provider: string, status: 'ok' | 'limited' |
 }
 
 export interface CallSpec<T> {
-  tier: string; prompt: string; system?: string; schema?: z.ZodType<T>; cwd?: string; allowedTools?: string[]; maxBudgetUsd?: number;
+  tier: string; prompt: string; system?: string; schema?: z.ZodType<T, z.ZodTypeDef, unknown>; cwd?: string; allowedTools?: string[]; maxBudgetUsd?: number;
   permissionMode?: ModelJob['permissionMode']; excludeFamily?: string; timeoutMs?: number; signal?: AbortSignal; label: string;
 }
 export interface CallResult<T> { value: T; text: string; provider: string; family: string; model: string; costCents: number }

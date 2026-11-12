@@ -557,3 +557,16 @@ CREATE TABLE releases (
   rollback_to   uuid REFERENCES releases(id),
   created_at    timestamptz NOT NULL DEFAULT now()
 );
+CREATE UNIQUE INDEX releases_work_order ON releases (work_order_id);
+
+-- Outbound journal: where effects go while the real provider is not configured.
+-- Shown on the dashboard as "recorded, not delivered". Supports lookup by key,
+-- so reconciliation behaves as it will with the real provider.
+CREATE TABLE outbound_journal (
+  idempotency_key text PRIMARY KEY,
+  channel         text NOT NULL,
+  ref             text NOT NULL,
+  payload         jsonb NOT NULL,
+  delivered       boolean NOT NULL DEFAULT false,
+  at              timestamptz NOT NULL DEFAULT now()
+);

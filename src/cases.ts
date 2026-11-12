@@ -82,6 +82,7 @@ export async function mutateCase(sql: Sql, id: string, fn: (c: CaseRow, tx: Tx) 
 // ---------------------------------------------------------------- handoffs
 
 const MAX_HOPS = 4;
+const COALESCE = new Set(['eng.plan']);
 
 /**
  * A department asks another to do linked work while keeping its parent case
@@ -159,6 +160,11 @@ export async function dispatchOutbox(sql: Sql, batch = 50): Promise<number> {
           const dept = targetDepartment(kind, ev);
           const [seen] = await tx`INSERT INTO event_receipts (consumer, event_id) VALUES (${kind}, ${ev.id}) ON CONFLICT DO NOTHING RETURNING 1`;
           if (!seen) continue;
+          // Planner triggers coalesce: one queued planning pass covers every trigger that arrived meanwhile.
+          if (COALESCE.has(kind)) {
+            const [pending] = await tx`SELECT 1 FROM work_orders WHERE kind = ${kind} AND status = 'queued' LIMIT 1`;
+            if (pending) continue;
+          }
           const [c] = ev.case_id ? await tx<{ severity: string }[]>`SELECT severity FROM cases WHERE id = ${ev.case_id}` : [];
           await enqueue(tx, {
             idemKey: `${ev.id}:${kind}`, department: dept, kind, role: roleFor(kind, dept), caseId: ev.case_id,

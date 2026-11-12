@@ -20,7 +20,7 @@
   },
   {
     "name": "staging-release-synthetic", "version": 1, "status": "active", "autonomy": "execute",
-    "departments": ["engineering"], "tools": ["deploy.staging"], "environments": ["synthetic"],
+    "departments": ["engineering"], "tools": ["deploy.staging", "merge.execute"], "environments": ["synthetic"],
     "resource_scope": {"repos": ["fixture"]}, "limits": {"perDay": 20},
     "required_evidence": ["checks", "independent-review", "smoke"],
     "rationale": "Acceptance fixtures deploy to a local synthetic staging target. No real service is touched."
@@ -49,13 +49,13 @@
   {
     "name": "customer-replies", "version": 1, "status": "proposed", "autonomy": "execute",
     "departments": ["support", "complaints"], "tools": ["reply.send"], "environments": ["production"],
-    "resource_scope": {"templates": ["ack", "navigation", "engineering-fix-released"]}, "limits": {"perDay": 200},
+    "resource_scope": {"templates": ["ack", "navigation", "fix-released"]}, "limits": {"perDay": 200},
     "required_evidence": ["approved-template", "knowledge-citation", "shadow-evaluation"],
     "rationale": "Spec §10: start with factual acknowledgements and navigation guidance after shadow evaluation. No remedies, refunds or liability statements."
   },
   {
     "name": "social-posting", "version": 1, "status": "proposed", "autonomy": "execute",
-    "departments": ["growth"], "tools": ["post.publish"], "environments": ["production"],
+    "departments": ["growth"], "tools": ["post.publish", "outreach.send"], "environments": ["production"],
     "limits": {"perWeek": 3, "spendPerWeekCents": 0}, "required_evidence": ["approved-campaign", "claims-check", "image-rights"],
     "rationale": "Spec §13: one social channel; the scheduler publishes eligible posts of an approved campaign within caps."
   },

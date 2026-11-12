@@ -49,7 +49,7 @@ export const ROLES: RoleDef[] = [
   r('eng.qa', 'engineering', 'QA engineer', 'strong', ['checks.run', 'review.write'], 'senior', 'qa'),
   r('eng.reviewer', 'engineering', 'Independent code reviewer', 'critical', ['review.write'], 'senior', 'review'),
   r('eng.security_reviewer', 'engineering', 'Security reviewer', 'critical', ['review.write'], 'senior', 'security'),
-  r('eng.release', 'engineering', 'Release engineer', 'rules', ['deploy.staging', 'deploy.production.request'], 'senior', 'release'),
+  r('eng.release', 'engineering', 'Release engineer', 'rules', ['deploy.staging', 'merge.execute', 'deploy.production'], 'senior', 'release'),
 
   r('rel.ops_lead', 'reliability', 'Operations lead', 'rules', ['incident.create', 'read.signals']),
   r('rel.monitor', 'reliability', 'Monitor analyst', 'rules', ['read.signals']),
@@ -65,7 +65,7 @@ export const ROLES: RoleDef[] = [
   r('cx.knowledge', 'support', 'Knowledge assistant', 'fast', ['read.knowledge', 'reply.draft']),
   r('cx.booking', 'support', 'Booking support assistant', 'fast', ['read.account_minimal', 'reply.draft']),
 
-  r('co.lead', 'complaints', 'Resolution lead', 'strong', ['case.update', 'handoff.create', 'reply.draft']),
+  r('co.lead', 'complaints', 'Resolution lead', 'strong', ['case.update', 'handoff.create', 'reply.draft', 'reply.send', 'refund.apply']),
   r('co.investigator', 'complaints', 'Case investigator', 'fast', ['case.update']),
   r('co.dispute', 'complaints', 'Dispute coordinator', 'fast', ['case.update', 'handoff.create']),
 
@@ -81,7 +81,7 @@ export const ROLES: RoleDef[] = [
   r('lc.drafter', 'compliance', 'Policy drafter', 'strong', ['draft.write']),
   r('lc.privacy', 'compliance', 'Privacy case coordinator', 'strong', ['case.update', 'emergency.notify']),
 
-  r('gr.lead', 'growth', 'Growth lead', 'fast', ['campaign.schedule', 'post.publish']),
+  r('gr.lead', 'growth', 'Growth lead', 'fast', ['campaign.schedule', 'post.publish', 'outreach.send']),
   r('gr.research', 'growth', 'Content researcher', 'fast', ['draft.write']),
   r('gr.copy', 'growth', 'Copywriter', 'fast', ['draft.write']),
   r('gr.channel', 'growth', 'Channel analyst', 'rules', ['read.analytics']),

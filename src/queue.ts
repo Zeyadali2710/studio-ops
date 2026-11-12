@@ -140,7 +140,8 @@ export async function complete(sql: Sql, l: Lease, result: Record<string, unknow
       finished_at = now(), updated_at = now() WHERE id = ${l.wo.id} AND fencing_token = ${l.token} AND lease_owner = ${l.workerId} AND status = 'leased'`);
     await endRun(tx, l, 'succeeded', info);
     await audit(tx, { actor: l.wo.role, action: `${l.wo.kind}.completed`, result: 'ok', workOrderId: l.wo.id, caseId: l.wo.case_id, detail: { summary: result.summary ?? null } });
-    await emit(tx, 'worker.available', { workerId: l.workerId, kind: l.wo.kind }, null);
+    // Only freed coding capacity matters to the engineering planner (M2: "when a worker becomes available").
+    if (CODING_KINDS.includes(l.wo.kind)) await emit(tx, 'worker.available', { workerId: l.workerId, kind: l.wo.kind }, null);
   });
 }
 
