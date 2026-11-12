@@ -538,6 +538,16 @@ async function releaseTask(ctx: Ctx): Promise<Record<string, unknown>> {
     await mutateCase(sql, i.caseId, async () => ({ status: 'release_held', next_action: `Distribution held: ${compat.reason}` }), wo.role, compat.reason);
     return { summary: `Release held: ${compat.reason}`, release: rel!.id, held: true };
   }
+  // A real repo needs a merge integration; without one, say so instead of asking for an approval that could not execute.
+  if (repo.deploy === 'policy' && !process.env.GITHUB_APP_ID) {
+    const bundle = join(varDir(), 'bundles', `${i.branch.replace(/\//g, '_')}.bundle`);
+    mkdirSync(join(varDir(), 'bundles'), { recursive: true });
+    await git(i.workspace, `bundle create ${JSON.stringify(bundle)} ${i.branch}`).catch(() => null);
+    const reason = `Verified and reviewed; ready to merge, but the GitHub integration is not configured (BACKLOG OPS-INT-GH). Branch ${i.branch} at ${i.commit.slice(0, 10)}; git bundle ${bundle}.`;
+    await sql`UPDATE releases SET status = 'held', compat = compat || ${sql.json({ held: reason })} WHERE id = ${rel!.id}`;
+    await mutateCase(sql, i.caseId, async () => ({ status: 'ready_to_merge', next_action: reason, data: { branch: i.branch, commit: i.commit, bundle } }), wo.role, reason);
+    return { summary: reason, release: rel!.id, held: true };
+  }
   // Merge then deploy, each through the policy gate. For Studio both are proposed policies, so they become decisions.
   await ctx.tool('merge.execute', { env: repo.env, resource: { repo: i.repo, paths: i.files }, action: { commit: i.commit, branch: i.branch }, impact: `Merge ${i.branch} (${i.commit.slice(0, 8)}) into ${repo.base ?? 'main'} of ${i.repo}` }, async () => {
     if (repo.deploy === 'local') await git(i.workspace, `push -q origin HEAD:refs/heads/ops-merged/${i.commit.slice(0, 12)}`);

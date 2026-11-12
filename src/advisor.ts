@@ -111,7 +111,8 @@ export async function runCommand(sql: Sql, messageId: string, by: string): Promi
   const [m] = await sql<{ id: string; department: string; command: (Command & { digest: string; state: string }) | null }[]>`SELECT id, department, command FROM chat_messages WHERE id = ${messageId}`;
   if (!m?.command || m.command.state !== 'proposed') return 'no pending command';
   const c = m.command;
-  if (digest({ op: c.op, target: c.target, text: c.text, effect: c.effect }) !== c.digest) return 'command changed since preview';
+  const { digest: stored, state: _state, ...preview } = c;
+  if (digest(preview) !== stored) return 'command changed since preview';
   if (c.op === 'pause' || c.op === 'resume') await sql`UPDATE departments SET paused = ${c.op === 'pause'}, pause_reason = ${c.op === 'pause' ? `chat command by ${by}` : null} WHERE id = ${c.target}`;
   if (c.op === 'retry') { const [w] = await sql<{ id: string }[]>`SELECT id FROM work_orders WHERE id::text LIKE ${c.target + '%'} LIMIT 1`; if (w) await resume(sql, w.id, by); }
   if (c.op === 'task') {

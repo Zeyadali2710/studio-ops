@@ -129,7 +129,7 @@ async function supportIngest(ctx: Ctx): Promise<Record<string, unknown>> {
     const since = cur?.cursor.since ?? '1970-01-01T00:00:00Z';
     // Overlap by 10 minutes; the unique (source, external id) makes re-reads harmless.
     const rows = await studio<{ id: string; app: string; topic: string; message: string; created_at: Date }[]>`
-      SELECT id, app, topic, message, created_at FROM support_requests WHERE created_at > ${since}::timestamptz - interval '10 minutes' ORDER BY created_at LIMIT 200`;
+      SELECT id, app, topic, message, created_at FROM ops_support_requests WHERE created_at > ${since}::timestamptz - interval '10 minutes' ORDER BY created_at LIMIT 200`;
     let created = 0;
     for (const r of rows) created += await intakeSupport(sql, { externalId: r.id, source: 'studio.support_requests', app: r.app, topic: r.topic, message: r.message }) ? 1 : 0;
     const max = rows.at(-1)?.created_at;

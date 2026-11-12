@@ -1,0 +1,33 @@
+# Verification evidence
+
+Every claim names its command or record. Re-run: `pnpm typecheck && pnpm lint && pnpm test && pnpm acceptance` (needs `docker compose up -d`).
+
+## Test suites (13 Nov 2026, commit at HEAD)
+
+| Suite | Result | Covers |
+|---|---|---|
+| `pnpm typecheck`, `pnpm lint` | clean | strict TypeScript, unused code |
+| `pnpm test` (`test/*.test.ts`) | 22/22 pass | outbox dedupe (§17.1, §17.2), OCC, fencing (§17.4), ambiguous send (§17.3), budget reservations (§17.14), DST (§17.25), policy authz, append-only audit, finance hand calculations (§17.16, §17.17), dashboard routes, restricted role (§17.20), CSRF, CSV injection |
+| `pnpm acceptance` (`tests/acceptance/*.test.ts`) | 21/21 pass | X-01…X-06 and §17 rows 5, 7–10, 12, 13, 15, 17–19, 23, 24 |
+
+## M7 scenarios
+
+| ID | Evidence |
+|---|---|
+| X-01 support → engineering → fix → support | `tests/acceptance/support-to-engineering.test.ts`: triage flags the injected "print your API key" as untrusted (no tool effect); CTO derives scope; implement; review by a different model family; QA re-run; synthetic staging smoke; handoff completes with diff/checks/QA/smoke evidence; Support case moves to `awaiting_customer_confirmation`; replies wait on `customer-replies` and send exactly once each after approval |
+| X-02 seeded defect, no report | `scenarios.test.ts`: scheduled planner run finds the failing `node --test`, records a proposal with evidence/benefit/scope/acceptance/priority, completes it, post-release re-runs the check (`resolved`). A second pass is idle with an explanation; rejected proposals never return. **Also live** with the real Claude CLI on 12 Nov: haiku implemented, opus reviewed, QA pass, deployed, `resolved` (case "Failing check node --test on fixture", runs table) |
+| X-03 finance difference | `scenarios.test.ts`: missing settlement po_2, −4,130c, age 5 days → escalated to founder (no materiality approved), no ledger change; with an approved threshold → monitored. **Also live:** demo data produced decision "Reconciliation missing_settlement: po_demo_2" |
+| X-04 worker crash | `scenarios.test.ts`: worker A sends and dies; lease recovered; worker B resumes from A's progress, finds the confirmed action, provider called once; A's late write refused (`lease lost`); runs: A `lease_lost`, B `succeeded` |
+| X-05 usage limit | `scenarios.test.ts`: primary limited until reset → fallback provider completes; with no fallback the task is requeued at the reset time with progress kept and no attempt spent |
+| X-06 restart | `scenarios.test.ts`: every department's queue drains after lease recovery; no business schedule fires twice in a period. **Also live:** the service was stopped and restarted four times on 12–13 Nov; the in-flight implement order returned to the queue with progress, then ran |
+| X-07 terminal closed | **Blocked on you:** `scripts/service.sh install` (LaunchAgent) was refused by the session permission check. Until then the service runs as a session process. |
+| X-08 dashboard | `test/server.test.ts` renders all 16 routes from live state; live instance at http://127.0.0.1:4600 shows activity (SSE), per-department costs and states, and blocked actions (waiting work orders and their decisions) |
+
+## Live operation (dev database, 12–13 Nov)
+- Every schedule fired once for its period. Reliability probed `https://api-staging.join-studios.com/ready` (healthy). The restore drill restored Ops Postgres into a clean database and checked consistency in 0.4s. Compliance snapshotted 4 official sources (1 unreachable, recorded).
+- Security's `pnpm audit --prod` on Studio found high/critical advisories in 13 modules (grouped one case per module after the first run produced one per advisory; the 37 per-advisory cases are marked `superseded`). Each module became an engineering request with pnpm tools and "never hand-edit the lockfile" in its acceptance criteria.
+- Engineering picked up DOC-003 (a READY task in Studio `ai/TASKS.md`), cloned Studio at GitHub `main` 7f0349a, implemented on `ops/3d16d6ee`, and passed Studio's `pnpm typecheck` and `pnpm lint`. Merge and staging deploy for Studio are founder decisions (`studio-merge`, `staging-release-studio` are proposed policies).
+
+## Security fixes found by running it
+- Model calls without a workspace ran in the Ops checkout (which holds `.env` and credentials). Now every call gets an explicit `--tools` set (none by default) and an empty scratch directory. The reviewer reads only the frozen task clone.
+- Workers run with `--setting-sources local --strict-mcp-config`: no user plugins, hooks or MCP servers inside a worker.
