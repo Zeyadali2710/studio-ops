@@ -87,7 +87,8 @@ async function git(cwd: string, args: string): Promise<string> {
 
 /** In a clone only the source's checked-out branch is local; other branches are origin/<name>. */
 export async function resolveBase(ws: string, base: string): Promise<string> {
-  return (await sh(`git rev-parse --verify -q ${base}^{commit}`, ws)).code === 0 ? base : `origin/${base}`;
+  for (const ref of [`upstream/${base}`, base, `origin/${base}`]) if ((await sh(`git rev-parse --verify -q ${ref}^{commit}`, ws)).code === 0) return ref;
+  return base;
 }
 
 /** A disposable clone (not a worktree) so the task cannot touch the source checkout; resumable. */
@@ -98,9 +99,12 @@ export async function prepareWorkspace(repo: RepoConfig, woId: string, branch: s
     return ws;
   }
   mkdirSync(join(varDir(), 'workspaces'), { recursive: true });
-  const source = repo.remote === 'origin' ? await git(repo.path, 'remote get-url origin') : repo.remote ?? repo.path;
-  // --reference reuses the local checkout's objects, --dissociate keeps the clone independent of it.
-  await git(varDir(), `clone -q ${source === repo.path ? '--no-hardlinks' : `--reference-if-able ${JSON.stringify(repo.path)} --dissociate`} ${JSON.stringify(source)} ${JSON.stringify(ws)}`);
+  await git(varDir(), `clone -q --no-hardlinks ${JSON.stringify(repo.path)} ${JSON.stringify(ws)}`);
+  if (repo.remote) {
+    // Local clone is fast; then fetch the real base so the task starts from current main, not a stale local branch.
+    const url = repo.remote === 'origin' ? await git(repo.path, 'remote get-url origin') : repo.remote;
+    await git(ws, `fetch -q ${JSON.stringify(url)} ${base}:refs/remotes/upstream/${base}`);
+  }
   await git(ws, `checkout -q -b ${branch} ${await resolveBase(ws, base)}`);
   await git(ws, 'config user.email ops@studio.local');
   await git(ws, 'config user.name "Studio Ops"');
