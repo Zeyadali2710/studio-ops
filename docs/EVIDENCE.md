@@ -31,3 +31,21 @@ Every claim names its command or record. Re-run: `pnpm typecheck && pnpm lint &&
 ## Security fixes found by running it
 - Model calls without a workspace ran in the Ops checkout (which holds `.env` and credentials). Now every call gets an explicit `--tools` set (none by default) and an empty scratch directory. The reviewer reads only the frozen task clone.
 - Workers run with `--setting-sources local --strict-mcp-config`: no user plugins, hooks or MCP servers inside a worker.
+
+## Independent review of studio-ops (M6), 13 Nov 2026
+A separate security reviewer agent (fresh context, read-only) audited the code. Codex is not installed, so it was the same model family; recorded as such. Findings and outcomes:
+
+| Severity | Finding | Outcome | Regression test |
+|---|---|---|---|
+| High | Activating any policy approved every pending "policy proposed" decision, so unrelated merges and sends could run | Fixed: activation only resumes work orders; each re-checks policy or re-parks on its own decision | `test/security.test.ts` "approving one policy…" |
+| High | Handler writes were not fenced; a worker that slept past its lease could still commit, enqueue a review and drive a release | Fixed: handlers get a fenced DB handle (every transaction starts with `fence()`, every standalone write checks the lease); one workspace per attempt | "a handler whose lease was reassigned…" |
+| High | Model workers could read Ops secrets (workspaces inside the Ops tree; Read allowed outside cwd) and run code through edited `package.json` scripts | Fixed: workspaces in the system temp dir; workers denied Read/Edit/Write/Glob/Grep under `~/**` (verified live: read of the Ops checkout refused); implementers get no shell; script and tooling-config changes are rejected; tasks needing package-manager commands need founder approval; diff/check/QA evidence classified restricted. Remaining: container sandbox (OPS-ENG-08) | "package.json script changes…" |
+| Medium | Renames hid deletions outside owned files | Fixed: `--no-renames` | "a rename cannot hide…" |
+| Medium | Budget cap could be overrun by uncapped calls | Fixed: every model call reserves budget and is capped with `--max-budget-usd` at what remains | core budget test |
+| Medium | First matching policy won (execute could shadow exception) | Fixed: deny-overrides | — |
+| Medium | No login rate limit; timing oracle; TOTP replay | Fixed: dummy scrypt, per-id/IP limit, single-use TOTP step (migration 002) | "a TOTP code works once…" |
+| Medium | Open redirect via `/\evil.com` | Fixed: same-origin check | "login redirect stays on this site" |
+| Low | Referer redirect, webhook signature 500, SSE leaked typed usernames, retry reset leased work, bad UUIDs gave 500s | Fixed | — |
+| Low | Webhook replay (no timestamp/nonce); Resend lookup after 24h; approved decisions reusable for 24h | Open: BACKLOG OPS-SEC-01 | — |
+
+After the fixes: `pnpm test` 30/30 (stable across repeated runs; the earlier flake was a TOTP window), `pnpm acceptance` 21/21. The two Studio tasks whose evidence predates the hardening were reset and rerun under the new pipeline.

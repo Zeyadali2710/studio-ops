@@ -9,6 +9,7 @@ Pick order for the next session: the top READY item, unless a BLOCKED-EXT item w
 |---|---|---|
 | OPS-INFRA-00 | X-07: Ops keeps running after you close Claude and the terminal | Run `! scripts/service.sh install` in this project (a macOS LaunchAgent; remove with `scripts/service.sh uninstall`). It was refused by the session's permission check because it is a persistent change to your machine. |
 | OPS-STUDIO-001 | Automatic Studio support ingestion (spec §10) | Approve decision "Studio migration 0049" in `/decisions`; then create the `ops_reader` role (runbook in `docs/studio-interface/OPS-STUDIO-001.md`) and put `STUDIO_SUPPORT_DATABASE_URL` in `studio-ops/.env` |
+| OPS-ENG-DEP | Dependency fixes for 13 Studio modules (high/critical advisories) | In `/engineering`, Approve the dependency requests you want (they run `pnpm update/install`, so each needs your yes) |
 | OPS-POL-01 | Unattended customer replies, Studio merges and staging deploys, posting and outreach | Review `docs/STANDING_POLICIES.md`, then approve the policies you accept in `/decisions` |
 | OPS-INT-CODEX | Independent review by a second model family (today: same family, different model, recorded as such) | `npm i -g @openai/codex && codex login`. The router picks it up automatically for critical reviews. |
 | OPS-INT-GH | Ops opens Studio PRs (merge stays a decision) | Register a GitHub App on `Zeyadali2710/Studio` only (pull_requests: write, checks: read, contents: write on `ops/*`); set `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY` |
@@ -27,11 +28,12 @@ Pick order for the next session: the top READY item, unless a BLOCKED-EXT item w
 |---|---|---|
 | OPS-ENG-06 | Studio PR creation in `eng.release` behind a proposed `studio-pull-requests` policy (needs OPS-INT-GH) | A verified Studio task opens a PR with diff, review and QA evidence in the body |
 | OPS-ENG-07 | Run Studio's DB suites (`TZ=UTC pnpm --filter @studio/db test`, then api) sequentially against the synthetic test DB inside task clones | Ops checks match Studio CI for touched packages |
-| OPS-ENG-08 | Container sandbox for coding workers (a worktree/clone does not isolate the shell; spec §4) | `docker run` with a read-only mount of the clone, no network except the npm registry, memory limit |
+| OPS-ENG-08 | Container sandbox for checks and coding workers (today: temp-dir clones, home-folder deny rules, no model shell, tamper checks; checks still run as your user; spec §4) | `docker run` with a read-only mount of the clone, no network except the npm registry, memory limit |
 | OPS-ENG-09 | Approve/reject of in-flight Studio tasks from `/engineering` pushes results back into Studio `ai/TASKS.md` (after INSTRUCTION_CONFLICTS C2 is accepted) | Merged Ops work appears in Studio state |
 | OPS-PRIV-01 | Retention for restricted customer evidence in Ops (erasure parity with Studio) | Your privacy decision recorded; an erasure event purges Ops copies |
 | OPS-EVAL-01 | Evaluation set from redacted historical Studio cases (spec §7): UI bug, payment anomaly, privacy complaint, ambiguous ticket, injection, provider outage | Routing accuracy, false escalations, cost, recorded weekly by `knowledge.scorecards` |
 | OPS-GROWTH-01 | Analytics source (Search Console) and attributed test conversion (spec §13) | Needs the Search Console grant |
+| OPS-SEC-01 | Webhook timestamp + nonce; Resend ambiguous sends older than 24h reconcile via the email list API; bind approved decisions to the work order that requested them | Replayed webhook is ignored; late ambiguous send not duplicated |
 | OPS-SCALE-01 | Raise `coding_concurrency` to 2 only if `docs/MEASUREMENTS.md` shows headroom | Peak tree RSS under 50% of free RAM with one job |
 
 ## Done in this session
