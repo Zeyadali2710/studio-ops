@@ -7,6 +7,9 @@
  * Invalid structured output is retried once with the validation error.
  */
 import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { z } from 'zod';
 import type { Sql, Tx } from './db.ts';
 import { audit, getSetting } from './db.ts';
@@ -65,10 +68,16 @@ export function claudeCli(bin = process.env.CLAUDE_BIN ?? 'claude'): ModelProvid
       // local settings only: no user plugins, hooks or MCP servers inside a worker; project CLAUDE.md still loads.
       const args = ['-p', '--output-format', 'json', '--model', job.model, '--no-session-persistence', '--permission-mode', job.permissionMode ?? 'default',
         '--setting-sources', 'local', '--strict-mcp-config'];
+      // Built-in tools are limited to what the job allows (none by default), so a worker can never read beyond its brief.
+      const tools = [...new Set((job.allowedTools ?? []).map((t) => t.replace(/\(.*$/, '')))];
+      args.push('--tools', tools.join(','));
       if (job.allowedTools?.length) args.push('--allowedTools', job.allowedTools.join(','));
       if (job.maxBudgetUsd) args.push('--max-budget-usd', String(job.maxBudgetUsd));
       if (job.system) args.push('--append-system-prompt', job.system);
-      const r = await exec(bin, args, { cwd: job.cwd, timeoutMs: job.timeoutMs, signal: job.signal, input: job.prompt });
+      // No workspace means an empty scratch directory, never the Ops checkout (which holds .env and credentials).
+      const scratch = job.cwd ? null : mkdtempSync(join(tmpdir(), 'ops-call-'));
+      const r = await exec(bin, args, { cwd: job.cwd ?? scratch!, timeoutMs: job.timeoutMs, signal: job.signal, input: job.prompt })
+        .finally(() => { if (scratch) rmSync(scratch, { recursive: true, force: true }); });
       let out: any = null;
       try { out = JSON.parse(r.stdout); } catch { /* not JSON: CLI failure below */ }
       const text = String(out?.result ?? r.stdout + r.stderr);
@@ -87,10 +96,11 @@ export function codexCli(bin = process.env.CODEX_BIN ?? 'codex'): ModelProvider 
     id: 'codex-cli', family: 'openai',
     async available() { try { return (await exec(bin, ['--version'], { timeoutMs: 15_000 })).code === 0; } catch { return false; } },
     async run(job) {
-      const args = ['exec', '--skip-git-repo-check', '--model', job.model, '--sandbox', job.permissionMode === 'plan' ? 'read-only' : 'workspace-write'];
-      if (job.cwd) args.push('-C', job.cwd);
-      args.push('-');
-      const r = await exec(bin, args, { cwd: job.cwd, timeoutMs: job.timeoutMs, signal: job.signal, input: (job.system ? `${job.system}\n\n` : '') + job.prompt, env: workerEnv(process.env.OPENAI_API_KEY ? { OPENAI_API_KEY: process.env.OPENAI_API_KEY } : {}) });
+      const scratch = job.cwd ? null : mkdtempSync(join(tmpdir(), 'ops-call-'));
+      const cwd = job.cwd ?? scratch!;
+      const args = ['exec', '--skip-git-repo-check', '--model', job.model, '--sandbox', job.permissionMode === 'plan' ? 'read-only' : 'workspace-write', '-C', cwd, '-'];
+      const r = await exec(bin, args, { cwd, timeoutMs: job.timeoutMs, signal: job.signal, input: (job.system ? `${job.system}\n\n` : '') + job.prompt, env: workerEnv(process.env.OPENAI_API_KEY ? { OPENAI_API_KEY: process.env.OPENAI_API_KEY } : {}) })
+        .finally(() => { if (scratch) rmSync(scratch, { recursive: true, force: true }); });
       const text = r.stdout.trim();
       if (r.code !== 0) {
         if (LIMIT_RE.test(r.stderr + text)) throw new ProviderLimited('codex-cli', limitReset(r.stderr), r.stderr.slice(0, 300));

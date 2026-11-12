@@ -38,7 +38,7 @@ async function handoffReview(ctx: Ctx): Promise<Record<string, unknown>> {
       const id = await acceptHandoff(tx, h.id, {
         kind: 'engineering', department: 'engineering', owner: 'eng.cto', title: `[${h.from_dept}] ${String(req.symptom).slice(0, 120)}`,
         summary: String(req.impact), severity: req.severity ?? 'P2', actor: lead,
-        data: { repo: req.repo ?? 'studio', scope: req.scope ?? [], evidence: `Symptom: ${req.symptom}\nSteps: ${req.steps ?? 'n/a'}\nExpected: ${req.expected ?? 'n/a'}\nApp/build: ${req.app ?? 'n/a'}\nImpact: ${req.impact}`,
+        data: { repo: req.repo ?? 'studio', scope: req.scope ?? [], tools: req.tools ?? [], evidence: `Symptom: ${req.symptom}\nSteps: ${req.steps ?? 'n/a'}\nExpected: ${req.expected ?? 'n/a'}\nApp/build: ${req.app ?? 'n/a'}\nImpact: ${req.impact}`,
           acceptance: req.acceptance ?? [`Expected outcome: ${req.expected ?? 'symptom no longer reproduces'}`], risk: req.risk ?? 'low', priority: 20, source: 'department_request', check: req.check ?? null },
         nextAction: 'Planner: scope and schedule',
       });
@@ -460,15 +460,23 @@ async function securityScan(ctx: Ctx): Promise<Record<string, unknown>> {
       const j = JSON.parse(r.out) as { advisories?: Record<string, { github_advisory_id?: string; id: number; title: string; severity: string; module_name: string }> };
       advisories = Object.values(j.advisories ?? {}).map((a) => ({ id: a.github_advisory_id ?? String(a.id), title: a.title, severity: a.severity, module: a.module_name }));
     } catch { findings.push(`audit output not parseable (exit ${r.code})`); }
-    for (const a of advisories.filter((x) => x.severity === 'high' || x.severity === 'critical')) {
+    // One case per module: a single dependency change usually clears all of a module's advisories.
+    const byModule = new Map<string, typeof advisories>();
+    for (const a of advisories.filter((x) => x.severity === 'high' || x.severity === 'critical')) byModule.set(a.module, [...(byModule.get(a.module) ?? []), a]);
+    for (const [module, list] of byModule) {
+      const ids = list.map((a) => a.id).sort();
+      const worst = list.some((a) => a.severity === 'critical') ? 'critical' : 'high';
       const created = await sql.begin(async (tx) => {
-        const { case: c, created } = await openCase(tx, { kind: 'security', source: 'security.scan', sourceExternalId: `advisory:${a.id}`, fingerprint: `advisory:${a.id}`, department: 'security', owner: 'sec.triager',
-          title: `${a.severity} advisory in ${a.module}: ${a.title}`, severity: a.severity === 'critical' ? 'P1' : 'P2', sensitivity: 'restricted', data: a, actor: 'sec.triager' });
+        const { case: c, created } = await openCase(tx, { kind: 'security', source: 'security.scan', sourceExternalId: `advisories:${module}:${sha256(ids.join(',')).slice(0, 12)}`, fingerprint: `advisories:${module}:${sha256(ids.join(',')).slice(0, 12)}`,
+          department: 'security', owner: 'sec.triager', title: `${list.length} ${worst} advisor${list.length > 1 ? 'ies' : 'y'} in ${module}`, severity: worst === 'critical' ? 'P1' : 'P2', sensitivity: 'internal', data: { module, advisories: list }, actor: 'sec.triager' });
         if (created) await proposeHandoff(tx, { parentCaseId: c.id, from: 'security', to: 'engineering', kind: 'dependency', actor: 'sec.lead',
-          request: { symptom: `Dependency ${a.module} has ${a.severity} advisory ${a.id}`, impact: a.title, repo: 'studio', scope: ['package.json', 'pnpm-lock.yaml'], severity: 'P2', acceptance: [`pnpm audit --prod reports no ${a.id}`, 'pnpm typecheck && pnpm lint pass'] } });
+          request: { symptom: `Dependency ${module} has ${list.length} ${worst} advisor${list.length > 1 ? 'ies' : 'y'}: ${ids.join(', ')}`, impact: list.map((a) => a.title).join('; ').slice(0, 600),
+            repo: 'studio', scope: ['package.json', 'pnpm-lock.yaml'], severity: 'P2', risk: 'medium',
+            tools: ['Bash(pnpm why:*)', 'Bash(pnpm update:*)', 'Bash(pnpm install:*)', 'Bash(pnpm audit:*)'],
+            acceptance: [`pnpm audit --prod no longer reports ${ids.join(', ')}`, 'Upgrade via pnpm (update or a root pnpm.overrides entry), never by hand-editing the lockfile', 'pnpm typecheck && pnpm lint pass'] } });
         return created;
       });
-      if (created) findings.push(`${a.id} ${a.module}`);
+      if (created) findings.push(`${module} (${ids.length})`);
     }
   }
   // Access review: what can act, with which identities.
