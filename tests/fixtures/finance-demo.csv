@@ -1,0 +1,10 @@
+source,ref,kind,amount_cents,occurred_on
+ledger,pi_demo_1,charge,5500,2026-11-09
+stripe,pi_demo_1,charge,5500,2026-11-09
+ledger,pi_demo_2,charge,8000,2026-11-09
+stripe,pi_demo_2,charge,8000,2026-11-09
+ledger,pi_demo_3,charge,4500,2026-11-10
+stripe,pi_demo_3,charge,4500,2026-11-10
+stripe,po_demo_1,payout,13500,2026-11-10
+bank,po_demo_1,deposit,13500,2026-11-11
+stripe,po_demo_2,payout,4500,2026-11-11

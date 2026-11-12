@@ -1,0 +1,249 @@
+/**
+ * Ops API and dashboard (spec §14). Authorization is server-side on every
+ * route and on the live stream; hidden UI controls are never relied on.
+ * POSTs require the session's CSRF token. Inbound webhooks are HMAC-verified.
+ */
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import type { Sql } from './db.ts';
+import { audit, setSetting, sha256 } from './db.ts';
+import { login, logout, sessionFor, canOpen, type Session } from './auth.ts';
+import { layout, html } from './ui.ts';
+import * as P from './dashboard.ts';
+import { decide, activatePolicy, simulatePolicy } from './policy.ts';
+import { enqueue, requestCancel, resume } from './queue.ts';
+import { mutateCase, note } from './cases.ts';
+import { intakeSupport } from './departments.ts';
+import { parseBankCsv } from './finance.ts';
+import { DEPARTMENTS } from './org.ts';
+
+declare module 'fastify' { interface FastifyRequest { session: Session | null; token?: string } }
+
+const cookies = (h?: string) => Object.fromEntries((h ?? '').split(';').map((c) => c.trim().split('=')).filter((p) => p.length === 2).map(([k, v]) => [k, decodeURIComponent(v!)]));
+
+export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
+  const app = Fastify({ logger: false, bodyLimit: 2_000_000, trustProxy: true });
+  app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_r, body, done) => done(null, Object.fromEntries(new URLSearchParams(body as string))));
+  app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => { (req as any).rawBody = body; try { done(null, JSON.parse(body as string || '{}')); } catch (e) { done(e as Error); } });
+
+  app.addHook('onRequest', async (req) => {
+    req.token = cookies(req.headers.cookie).ops_sid;
+    req.session = await sessionFor(sql, req.token);
+  });
+  app.addHook('onSend', async (_req, reply) => {
+    reply.header('X-Content-Type-Options', 'nosniff'); reply.header('Referrer-Policy', 'same-origin'); reply.header('X-Frame-Options', 'DENY');
+    reply.header('Content-Security-Policy', "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'");
+  });
+
+  const page = (title: string, fn: (req: FastifyRequest) => Promise<unknown>, live = false) => async (req: FastifyRequest, reply: FastifyReply) => {
+    const s = req.session;
+    if (!s) return reply.redirect(`/login?next=${encodeURIComponent(req.url)}`);
+    if (!canOpen(s.role, req.url.split('?')[0]!)) return reply.code(404).type('text/html').send(layout('Not found', s, req.url, html`<p>Not found.</p>`));
+    const body = await fn(req);
+    if (body === null) return reply.code(404).type('text/html').send(layout('Not found', s, req.url, html`<p>Not found.</p>`));
+    const [{ n }] = await sql<{ n: number }[]>`SELECT count(*)::int n FROM decisions WHERE status = 'pending'`;
+    return reply.type('text/html').send(layout(title, s, req.url.split('?')[0]!, body, { live, badges: { '/decisions': n } }));
+  };
+
+  /** Founder-only mutations with CSRF; every one is audited. */
+  const act = (fn: (req: FastifyRequest, s: Session) => Promise<string | void>, roles: Session['role'][] = ['founder']) => async (req: FastifyRequest, reply: FastifyReply) => {
+    const s = req.session;
+    const body = (req.body ?? {}) as Record<string, string>;
+    if (!s || !roles.includes(s.role)) return reply.code(404).send('Not found');
+    if (!body.csrf || body.csrf !== s.csrf) return reply.code(403).send('CSRF token missing or wrong');
+    const back = await fn(req, s);
+    return reply.redirect(back ?? (req.headers.referer && new URL(req.headers.referer).pathname) ?? '/overview', 303);
+  };
+
+  app.get('/health', async () => ({ status: 'ok' }));
+  app.get('/ready', async (_r, reply) => {
+    try { await sql`SELECT 1`; const [hb] = await sql<{ at: Date }[]>`SELECT at FROM heartbeats WHERE component = 'supervisor'`; return { status: 'ready', supervisorHeartbeat: hb?.at ?? null }; }
+    catch { return reply.code(503).send({ status: 'not-ready' }); }
+  });
+
+  app.get('/', async (_r, reply) => reply.redirect('/overview'));
+  app.get('/login', async (req, reply) => reply.type('text/html').send(layout('Sign in', null, '/login', html`<section style="max-width:360px">
+    <form method="post" action="/login"><input type="hidden" name="next" value="${(req.query as any).next ?? '/overview'}">
+    <p><label>User<br><input name="id" autocomplete="username" required></label></p><p><label>Password<br><input name="password" type="password" autocomplete="current-password" required></label></p>
+    <p><label>Authenticator code<br><input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required></label></p><button class="primary">Sign in</button></form></section>`)));
+  app.post('/login', async (req, reply) => {
+    const b = req.body as Record<string, string>;
+    const r = await login(sql, String(b.id ?? ''), String(b.password ?? ''), String(b.code ?? ''));
+    if (!r) return reply.code(401).type('text/html').send(layout('Sign in', null, '/login', html`<p>Those details did not match. <a href="/login">Try again</a>.</p>`));
+    reply.header('Set-Cookie', `ops_sid=${r.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${o.secureCookies ? '; Secure' : ''}`);
+    const next = String(b.next ?? '/overview');
+    return reply.redirect(next.startsWith('/') && !next.startsWith('//') ? next : '/overview', 303);
+  });
+  app.post('/logout', act(async (req) => { if (req.token) await logout(sql, req.token); return '/login'; }, ['founder', 'accountant', 'legal', 'viewer']));
+
+  app.get('/overview', page('Overview', (req) => P.overview(sql, req.session!), true));
+  app.get('/departments', page('Departments', () => P.departments(sql), true));
+  app.get('/departments/:id', page('Department', (req) => P.department(sql, req.session!, (req.params as any).id), true));
+  app.get('/work', page('Work', (req) => P.work(sql, req.query as any, req.session!)));
+  app.get('/work/:id', page('Case', (req) => P.caseDetail(sql, req.session!, (req.params as any).id), true));
+  app.get('/agents', page('Employees', (req) => P.agents(sql, req.session!), true));
+  app.get('/engineering', page('Engineering', (req) => P.engineering(sql, req.session!), true));
+  app.get('/releases', page('Releases', () => P.releases(sql)));
+  app.get('/incidents', page('Incidents', () => P.incidents(sql), true));
+  app.get('/support', page('Support', (req) => P.support(sql, req.session!), true));
+  app.get('/finance', page('Finance', (req) => P.finance(sql, req.session!)));
+  app.get('/compliance', page('Compliance', () => P.compliance(sql)));
+  app.get('/growth', page('Growth & sales', () => P.growth(sql)));
+  app.get('/knowledge', page('Knowledge', () => P.knowledge(sql)));
+  app.get('/decisions', page('Decisions', (req) => P.decisionsPage(sql, req.session!), true));
+  app.get('/audit', page('Audit', (req) => P.audit(sql, req.query as any)));
+  app.get('/settings', page('Settings', (req) => P.settings(sql, req.session!)));
+  app.get('/policies/:id/simulate', page('Policy simulation', async (req) => {
+    const r = await simulatePolicy(sql, (req.params as any).id);
+    return html`<p>Replaying the last 2,000 recorded tool calls against this policy: <strong>${r.wouldAllow}</strong> would be allowed, <strong>${r.wouldDeny}</strong> denied.</p><pre class="json">${JSON.stringify(r.samples, null, 2)}</pre>`;
+  }));
+  app.get('/artifacts/:id', async (req, reply) => {
+    const s = req.session;
+    if (!s) return reply.redirect('/login');
+    const [a] = await sql<{ location: string; classification: string; case_id: string | null }[]>`SELECT location, classification, case_id FROM artifacts WHERE id = ${(req.params as any).id}`;
+    if (!a || (a.classification === 'restricted' && s.role !== 'founder') || s.role === 'viewer') return reply.code(404).send('Not found');
+    await audit(sql, { actor: s.userId, action: 'artifact.downloaded', result: 'ok', caseId: a.case_id, resource: (req.params as any).id });
+    return reply.type('text/plain; charset=utf-8').send(readFileSync(a.location, 'utf8'));
+  });
+  app.get('/audit.csv', async (req, reply) => {
+    const s = req.session;
+    if (!s || !canOpen(s.role, '/audit')) return reply.code(404).send('Not found');
+    const q = req.query as Record<string, string>;
+    const rows = await sql<Record<string, unknown>[]>`SELECT id, at, actor, action, result, policy, resource, case_id, work_order_id, evidence_digest FROM audit
+      WHERE (${q.actor ?? null}::text IS NULL OR actor ILIKE ${'%' + (q.actor ?? '') + '%'}) AND (${q.action ?? null}::text IS NULL OR action ILIKE ${'%' + (q.action ?? '') + '%'}) ORDER BY id DESC LIMIT 50000`;
+    await audit(sql, { actor: s.userId, action: 'audit.exported', result: 'ok', detail: { rows: rows.length } });
+    const cols = ['id', 'at', 'actor', 'action', 'result', 'policy', 'resource', 'case_id', 'work_order_id', 'evidence_digest'];
+    const cell = (v: unknown) => { const t = v instanceof Date ? v.toISOString() : String(v ?? ''); return /[",\n]|^[=+\-@]/.test(t) ? `"${t.replace(/"/g, '""').replace(/^([=+\-@])/, "'$1")}"` : t; };
+    return reply.type('text/csv').header('Content-Disposition', 'attachment; filename="audit.csv"').send([cols.join(','), ...rows.map((r) => cols.map((c) => cell(r[c])).join(','))].join('\n'));
+  });
+
+  // Live stream: redacted audit events, resumable with Last-Event-ID.
+  app.get('/events/stream', async (req, reply) => {
+    const s = req.session;
+    if (!s) return reply.code(401).send();
+    reply.hijack();
+    reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    let last = Number(req.headers['last-event-id'] ?? 0);
+    if (!last) last = Number((await sql<{ m: string | null }[]>`SELECT max(id) m FROM audit`)[0]!.m ?? 0);
+    reply.raw.write('retry: 3000\n\n');
+    const timer = setInterval(async () => {
+      try {
+        const rows = await sql<{ id: string; at: Date; actor: string; action: string; result: string; case_id: string | null }[]>`SELECT id, at, actor, action, result, case_id FROM audit WHERE id > ${last} ORDER BY id LIMIT 50`;
+        for (const r of rows) { last = Number(r.id); reply.raw.write(`id: ${r.id}\nevent: activity\ndata: ${JSON.stringify({ at: r.at, actor: r.actor, action: r.action, result: r.result, case: s.role === 'founder' ? r.case_id : null })}\n\n`); }
+        reply.raw.write(': ping\n\n');
+      } catch { /* the next tick retries */ }
+    }, 2000);
+    req.raw.on('close', () => clearInterval(timer));
+  });
+
+  // ---- founder actions
+  app.post('/decisions/:id/approve', act(async (req, s) => { await decide(sql, (req.params as any).id, s.userId, true, (req.body as any).note ?? ''); }));
+  app.post('/decisions/:id/reject', act(async (req, s) => { await decide(sql, (req.params as any).id, s.userId, false, (req.body as any).note ?? ''); }));
+  app.post('/policies/:id/activate', act(async (req, s) => { await sql.begin((tx) => activatePolicy(tx, (req.params as any).id, s.userId, `dashboard approval by ${s.userId}`)); await resumeWaitingFor(sql, s.userId); }));
+  app.post('/pause/global/:state', act(async (req, s) => {
+    const on = (req.params as any).state === 'on';
+    await setSetting(sql, 'pause.global', on, s.userId);
+    if (on) await sql`UPDATE work_orders SET cancel_requested = true WHERE status = 'leased'`;
+    await audit(sql, { actor: s.userId, action: on ? 'pause.global' : 'resume.global', result: 'ok' });
+  }));
+  app.post('/departments/:id/:op', act(async (req, s) => {
+    const { id, op } = req.params as { id: string; op: string };
+    if (!DEPARTMENTS.some((d) => d.id === id)) return;
+    if (op === 'pause' || op === 'resume') {
+      await sql`UPDATE departments SET paused = ${op === 'pause'}, pause_reason = ${op === 'pause' ? `by ${s.userId}` : null} WHERE id = ${id}`;
+      if (op === 'pause') await sql`UPDATE work_orders SET cancel_requested = true WHERE status = 'leased' AND department = ${id}`;
+      await audit(sql, { actor: s.userId, action: `department.${op}`, result: 'ok', resource: id });
+    } else if (op === 'chat') {
+      const body = String((req.body as any).body ?? '').slice(0, 4000);
+      if (!body.trim()) return;
+      const [m] = await sql<{ id: string }[]>`INSERT INTO chat_messages (department, author, body) VALUES (${id}, ${s.userId}, ${body}) RETURNING id`;
+      const lead = DEPARTMENTS.find((d) => d.id === id)!.lead;
+      await enqueue(sql, { idemKey: `advisor:${m!.id}`, department: id, kind: 'advisor.answer', role: lead, priority: 5, input: { messageId: m!.id, question: body, asker: s.userId } });
+    }
+  }));
+  app.post('/chat/:id/confirm', act(async (req, s) => { const { runCommand } = await import('./advisor.ts'); await runCommand(sql, (req.params as any).id, s.userId); }));
+  app.post('/roles/:id/:op', act(async (req, s) => {
+    const { id, op } = req.params as { id: string; op: string };
+    await sql`UPDATE roles SET paused = ${op === 'pause'} WHERE id = ${id}`;
+    await audit(sql, { actor: s.userId, action: `role.${op}`, result: 'ok', resource: id });
+  }));
+  app.post('/integrations/:id/:op', act(async (req, s) => {
+    const { id, op } = req.params as { id: string; op: string };
+    await sql`UPDATE integrations SET paused = ${op === 'pause'} WHERE id = ${id}`;
+    await audit(sql, { actor: s.userId, action: `integration.${op}`, result: 'ok', resource: id });
+  }));
+  app.post('/work-orders/:id/retry', act(async (req, s) => { await resume(sql, (req.params as any).id, s.userId); await sql`UPDATE work_orders SET attempts = 0 WHERE id = ${(req.params as any).id}`; }));
+  app.post('/work-orders/:id/cancel', act(async (req, s) => { await requestCancel(sql, (req.params as any).id, s.userId); }));
+  app.post('/cases/:id/assign', act(async (req, s) => { await mutateCase(sql, (req.params as any).id, async () => ({ owner: String((req.body as any).owner).slice(0, 64) }), s.userId, 'assigned by founder'); }));
+  app.post('/cases/:id/reject', act(async (req, s) => {
+    const id = (req.params as any).id;
+    await mutateCase(sql, id, async () => ({ status: 'rejected', next_action: null }), s.userId, `rejected: ${(req.body as any).reason}`);
+    await sql`UPDATE work_orders SET cancel_requested = true, status = CASE WHEN status IN ('queued','waiting','blocked') THEN 'cancelled' ELSE status END WHERE case_id = ${id} AND status NOT IN ('succeeded','failed','cancelled')`;
+    await sql`DELETE FROM file_reservations WHERE work_order_id IN (SELECT id FROM work_orders WHERE case_id = ${id})`;
+  }));
+  app.post('/cases/:id/link', act(async (req, s) => {
+    const other = String((req.body as any).other ?? '');
+    const [o] = await sql<{ id: string }[]>`SELECT id FROM cases WHERE id::text LIKE ${other + '%'} LIMIT 1`;
+    if (o) { await note(sql, (req.params as any).id, s.userId, 'linked', { case: o.id }); await note(sql, o.id, s.userId, 'linked', { case: (req.params as any).id }); }
+  }));
+  app.post('/engineering/plan', act(async (_req, s) => { await enqueue(sql, { idemKey: `manual-plan:${Date.now()}`, department: 'engineering', kind: 'eng.plan', role: 'eng.cto', priority: 5, input: { discover: true, by: s.userId } }); }));
+  app.post('/settings/budget', act(async (req, s) => { await setSetting(sql, 'budget.monthly_total_cents', Math.max(0, Number((req.body as any).cents) | 0), s.userId); await audit(sql, { actor: s.userId, action: 'budget.changed', result: 'ok', detail: { cents: (req.body as any).cents } }); }));
+  app.post('/settings/concurrency', act(async (req, s) => { await setSetting(sql, 'coding_concurrency', Math.min(4, Math.max(1, Number((req.body as any).n) | 0)), s.userId); }));
+  app.post('/support/intake', act(async (req, s) => {
+    const b = req.body as Record<string, string>;
+    await intakeSupport(sql, { externalId: `manual:${sha256(b.message + Date.now()).slice(0, 16)}`, source: 'dashboard', app: b.app, topic: b.topic, message: String(b.message).slice(0, 4000) });
+    await audit(sql, { actor: s.userId, action: 'support.manual_intake', result: 'ok' });
+    return '/support';
+  }));
+  app.post('/finance/import', act(async (req, s) => {
+    const b = req.body as Record<string, string>;
+    const { lines, errors } = parseBankCsv(String(b.csv ?? ''));
+    if (errors.length) { await audit(sql, { actor: s.userId, action: 'finance.import', result: 'rejected', detail: { errors: errors.slice(0, 10) } }); return '/finance?import=rejected'; }
+    await sql.begin(async (tx) => {
+      const [imp] = await tx<{ id: string }[]>`INSERT INTO fin_imports (source, period, checksum, rows) VALUES ('bank', ${String(b.period).slice(0, 7)}, ${sha256(String(b.csv))}, ${lines.length}) ON CONFLICT (source, checksum) DO NOTHING RETURNING id`;
+      if (!imp) return;
+      for (const l of lines) await tx`INSERT INTO fin_lines (import_id, source, ref, kind, amount_cents, occurred_on) VALUES (${imp.id}, 'bank', ${l.ref}, ${l.kind}, ${l.amountCents}, ${l.occurredOn}) ON CONFLICT DO NOTHING`;
+      await audit(tx, { actor: s.userId, action: 'finance.import', result: 'ok', detail: { rows: lines.length } });
+    });
+    return '/finance';
+  }, ['founder', 'accountant']));
+
+  // ---- signed inbound webhooks (spec §5.6, §9)
+  const verified = (req: FastifyRequest, secretEnv: string, header: string) => {
+    const secret = process.env[secretEnv];
+    const sig = String(req.headers[header] ?? '');
+    if (!secret || !sig) return false;
+    const want = createHmac('sha256', secret).update((req as any).rawBody ?? '').digest('hex');
+    return want.length === sig.replace(/^sha256=/, '').length && timingSafeEqual(Buffer.from(want), Buffer.from(sig.replace(/^sha256=/, '')));
+  };
+  app.post('/hooks/inbound-email', async (req, reply) => {
+    if (!verified(req, 'INBOUND_WEBHOOK_SECRET', 'x-ops-signature')) return reply.code(401).send();
+    const b = req.body as { messageId: string; inReplyTo?: string; text: string; subject?: string };
+    // Replies to an existing thread attach to the same case via the provider thread reference.
+    const [thread] = b.inReplyTo ? await sql<{ case_id: string }[]>`SELECT case_id FROM actions WHERE provider_ref = ${b.inReplyTo}` : [];
+    if (thread) { await note(sql, thread.case_id, 'customer', 'customer.reply', { messageId: b.messageId, text: String(b.text).slice(0, 4000) }); return { attached: thread.case_id }; }
+    await intakeSupport(sql, { externalId: b.messageId, source: 'email', topic: 'other', message: `${b.subject ?? ''}\n${b.text}`.slice(0, 4000) });
+    return { ok: true };
+  });
+  app.post('/hooks/sentry', async (req, reply) => {
+    if (!verified(req, 'SENTRY_WEBHOOK_SECRET', 'sentry-hook-signature')) return reply.code(401).send();
+    const b = req.body as { data?: { issue?: { id: string; title: string; project?: { slug: string }; level?: string } } };
+    const issue = b.data?.issue;
+    if (!issue) return { ignored: true };
+    const { recordSignal } = await import('./departments.ts');
+    await recordSignal(sql, `sentry:${issue.project?.slug ?? 'unknown'}`, `issue:${issue.id}`, false, { title: issue.title, level: issue.level }, issue.level === 'fatal' ? 'P1' : 'P2');
+    return { ok: true };
+  });
+
+  return app;
+}
+
+/** After a policy is approved, work that was waiting only on that policy can run. */
+async function resumeWaitingFor(sql: Sql, by: string) {
+  const rows = await sql<{ id: string }[]>`SELECT id FROM work_orders WHERE status = 'waiting' AND wait_reason LIKE '%is proposed, not approved%'`;
+  for (const r of rows) {
+    await sql`UPDATE decisions SET status = 'approved', decided_by = ${by}, decided_at = now(), note = 'covered by the newly approved standing policy' WHERE work_order_id = ${r.id} AND status = 'pending'`;
+    await resume(sql, r.id, by);
+  }
+}

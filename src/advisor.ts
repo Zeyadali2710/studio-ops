@@ -1,0 +1,130 @@
+/**
+ * Department advisors (spec §2, §14). An answer is a work order, so it uses the
+ * same routing, budget, leases and audit as any other job. Answers are built
+ * from current records and cite their IDs. A request to act becomes a
+ * structured command with an effect preview; the founder confirms it, and it
+ * then runs through the same permission checks as scheduled work.
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Sql } from './db.ts';
+import { audit, digest } from './db.ts';
+import { registerHandler, type Ctx } from './supervisor.ts';
+import { companySnapshot } from './departments.ts';
+import { repos } from './engineering.ts';
+import { DEPARTMENTS } from './org.ts';
+import { resume } from './queue.ts';
+
+export interface Command { op: 'pause' | 'resume' | 'retry' | 'task'; target: string; text?: string; effect: string }
+
+export function parseCommand(q: string): Command | null {
+  const t = q.trim();
+  let m = t.match(/^(pause|resume)\s+(?:the\s+)?(\w+)(?:\s+department)?$/i);
+  if (m && DEPARTMENTS.some((d) => d.id === m![2]!.toLowerCase())) {
+    const op = m[1]!.toLowerCase() as 'pause' | 'resume';
+    return { op, target: m[2]!.toLowerCase(), effect: op === 'pause' ? `Stop new claims in ${m[2]}; running work receives cancellation; queued work is kept.` : `Let ${m[2]} claim work again.` };
+  }
+  m = t.match(/^retry\s+([0-9a-f]{8,36})$/i);
+  if (m) return { op: 'retry', target: m[1]!, effect: `Requeue work order ${m[1]} with a fresh attempt budget.` };
+  m = t.match(/^(?:create|open|add)\s+(?:an?\s+)?(?:engineering\s+)?task:?\s+(.{10,})$/i);
+  if (m) return { op: 'task', target: 'engineering', text: m[1]!, effect: `Open an engineering request: "${m[1]!.slice(0, 120)}". The planner scopes it and schedules it under the engineering policy.` };
+  return null;
+}
+
+async function launchBlockers(sql: Sql): Promise<string[]> {
+  const out: string[] = [];
+  const obligations = await sql<{ id: string; title: string; responsible: string; studio_ref: string | null }[]>`SELECT id, title, responsible, studio_ref FROM obligations WHERE status <> 'closed' ORDER BY id`;
+  for (const o of obligations) out.push(`${o.title} (owner: ${o.responsible}; ${o.studio_ref ?? o.id}) [obligation:${o.id}]`);
+  const studio = (await repos(sql)).studio;
+  if (studio && existsSync(join(studio.path, 'ai/BLOCKERS.md'))) {
+    for (const line of readFileSync(join(studio.path, 'ai/BLOCKERS.md'), 'utf8').split('\n')) {
+      const m = line.match(/^\| (B\d+) \| (.+?) \| (EXTERNAL PLATFORM|PRODUCT OWNER|LEGAL\/ACCOUNTING)/);
+      if (m && !/CLOSED|DECIDED/.test(line.slice(0, 400)) && !/~~/.test(m[2]!.slice(0, 4))) out.push(`${m[2]!.replace(/\*\*/g, '').slice(0, 140)} (${m[3]}) [Studio ai/BLOCKERS.md ${m[1]}]`);
+    }
+  }
+  const integ = await sql<{ id: string; next_action: string }[]>`SELECT id, next_action FROM integrations WHERE status = 'not_configured' AND next_action IS NOT NULL AND environment = 'production'`;
+  for (const i of integ) out.push(`${i.next_action} [integration:${i.id}]`);
+  return out;
+}
+
+async function costComparison(sql: Sql) {
+  return sql<{ department: string; provider: string | null; this_week: number; last_week: number }[]>`
+    SELECT w.department, r.provider,
+           COALESCE(sum(r.cost_cents) FILTER (WHERE r.started_at > now() - interval '7 days'),0)::int this_week,
+           COALESCE(sum(r.cost_cents) FILTER (WHERE r.started_at <= now() - interval '7 days' AND r.started_at > now() - interval '14 days'),0)::int last_week
+      FROM runs r JOIN work_orders w ON w.id = r.work_order_id WHERE r.started_at > now() - interval '14 days' GROUP BY 1, 2 ORDER BY 3 DESC`;
+}
+
+/** The records an answer may draw on, with their IDs. */
+export async function advisorContext(sql: Sql, dept: string) {
+  const snapshot = await companySnapshot(sql);
+  const decisions = await sql<{ id: string; title: string; impact: string }[]>`SELECT id, title, impact FROM decisions WHERE status = 'pending' ORDER BY created_at`;
+  const complaints = await sql<{ id: string; title: string; status: string; next_action: string | null; created_at: Date }[]>`SELECT id, title, status, next_action, created_at FROM cases WHERE kind = 'complaint' AND closed_at IS NULL`;
+  const blocked = await sql<{ id: string; title: string; department: string; next_action: string | null }[]>`SELECT id, title, department, next_action FROM cases WHERE closed_at IS NULL AND status IN ('blocked','escalated','needs_scope','release_held') LIMIT 20`;
+  const deptCases = await sql<{ id: string; title: string; status: string; severity: string; next_action: string | null }[]>`SELECT id, title, status, severity, next_action FROM cases WHERE department = ${dept} AND closed_at IS NULL ORDER BY severity, created_at LIMIT 20`;
+  const priorities = await sql<{ id: string; title: string; department: string; severity: string }[]>`SELECT id, title, department, severity FROM cases WHERE closed_at IS NULL ORDER BY severity, created_at LIMIT 12`;
+  return { snapshot, decisions, complaints, blocked, deptCases, priorities, launchBlockers: await launchBlockers(sql), costs: await costComparison(sql) };
+}
+
+const money = (c: number) => `A$${(c / 100).toFixed(2)}`;
+
+/** Deterministic answers to the founder's standard questions; used when no model is available and as the model's grounding. */
+export function groundedAnswer(q: string, c: Awaited<ReturnType<typeof advisorContext>>): string | null {
+  if (/block(ing|s)? launch/i.test(q)) return `As of ${c.snapshot.asOf}, ${c.launchBlockers.length} item(s) block launch:\n${c.launchBlockers.map((b) => `- ${b}`).join('\n')}${c.decisions.length ? `\n\nDecisions waiting on you: ${c.decisions.map((d) => `${d.title} [decision:${d.id.slice(0, 8)}]`).join('; ')}` : ''}`;
+  if (/cost|spend/i.test(q)) {
+    const tw = c.costs.reduce((a, r) => a + r.this_week, 0); const lw = c.costs.reduce((a, r) => a + r.last_week, 0);
+    const top = c.costs.filter((r) => r.this_week > r.last_week).slice(0, 5);
+    return `AI spend: ${money(tw)} in the last 7 days vs ${money(lw)} the 7 days before (source: runs.cost_cents, as of ${c.snapshot.asOf}).${top.length ? `\nLargest increases:\n${top.map((r) => `- ${r.department} via ${r.provider ?? 'rules'}: ${money(r.last_week)} → ${money(r.this_week)}`).join('\n')}` : '\nNo department increased.'}`;
+  }
+  if (/complaint/i.test(q)) return c.complaints.length ? `${c.complaints.length} unresolved complaint(s):\n${c.complaints.map((x) => `- ${x.title} — ${x.status}; next: ${x.next_action ?? 'none'} [case:${x.id.slice(0, 8)}]`).join('\n')}` : `No unresolved complaints (as of ${c.snapshot.asOf}).`;
+  if (/priorit/i.test(q)) return `Proposed priorities for next week (you approve objectives):\n${c.priorities.map((p, i) => `${i + 1}. [${p.severity}] ${p.department}: ${p.title} [case:${p.id.slice(0, 8)}]`).join('\n')}${c.decisions.length ? `\nFirst, ${c.decisions.length} decision(s) are waiting on you.` : ''}`;
+  return null;
+}
+
+async function answer(ctx: Ctx): Promise<Record<string, unknown>> {
+  const { sql, wo } = ctx;
+  const q = String(wo.input.question);
+  const cmd = parseCommand(q);
+  if (cmd) {
+    await sql`INSERT INTO chat_messages (department, author, body, command) VALUES (${wo.department}, ${wo.role}, ${`Proposed action: ${cmd.effect}\nConfirm below to run it under the usual permission checks.`}, ${sql.json({ ...cmd, digest: digest(cmd), state: 'proposed' } as never)})`;
+    return { summary: `command preview: ${cmd.op} ${cmd.target}` };
+  }
+  const c = await advisorContext(sql, wo.department);
+  let body = groundedAnswer(q, c);
+  let by = 'records';
+  try {
+    const r = await ctx.model({ label: 'advisor', tier: wo.department === 'executive' ? 'strong' : 'fast', allowedTools: [], permissionMode: 'plan',
+      system: `You are the ${wo.department} advisor for Studio, a salon booking marketplace. Answer only from the records provided. Cite every fact with its bracketed id, e.g. [case:1a2b3c4d]. If the records do not answer the question, say so. Do not take or promise actions.`,
+      prompt: `Question: ${q}\n\nRecords (as of ${c.snapshot.asOf}):\n${JSON.stringify({ ...c, grounded: body }, null, 1).slice(0, 40_000)}` });
+    body = r.text; by = `${r.provider}/${r.model}`;
+  } catch (e) {
+    if (!/no eligible provider/i.test((e as Error).message)) throw e;
+  }
+  body ??= `I could not answer that from current records, and no model is available right now. Records I can read: ${c.deptCases.length} open ${wo.department} case(s), ${c.decisions.length} pending decision(s).`;
+  const refs = [...body.matchAll(/\[(case|decision|obligation|integration):([\w-]+)\]/g)].map((m) => ({ [m[1]!]: m[2] }));
+  await sql`INSERT INTO chat_messages (department, author, body, refs) VALUES (${wo.department}, ${wo.role}, ${`${body}\n\n— ${by}, as of ${c.snapshot.asOf}`}, ${sql.json(refs as never)})`;
+  return { summary: `answered (${by})`, refs: refs.length };
+}
+
+/** Runs a confirmed command. Called from the dashboard with the founder's identity. */
+export async function runCommand(sql: Sql, messageId: string, by: string): Promise<string> {
+  const [m] = await sql<{ id: string; department: string; command: (Command & { digest: string; state: string }) | null }[]>`SELECT id, department, command FROM chat_messages WHERE id = ${messageId}`;
+  if (!m?.command || m.command.state !== 'proposed') return 'no pending command';
+  const c = m.command;
+  if (digest({ op: c.op, target: c.target, text: c.text, effect: c.effect }) !== c.digest) return 'command changed since preview';
+  if (c.op === 'pause' || c.op === 'resume') await sql`UPDATE departments SET paused = ${c.op === 'pause'}, pause_reason = ${c.op === 'pause' ? `chat command by ${by}` : null} WHERE id = ${c.target}`;
+  if (c.op === 'retry') { const [w] = await sql<{ id: string }[]>`SELECT id FROM work_orders WHERE id::text LIKE ${c.target + '%'} LIMIT 1`; if (w) await resume(sql, w.id, by); }
+  if (c.op === 'task') {
+    const { openCase } = await import('./cases.ts');
+    await sql.begin((tx) => openCase(tx, { kind: 'engineering', source: 'chat', sourceExternalId: `chat:${m.id}`, department: 'engineering', owner: 'eng.cto', title: c.text!.slice(0, 140), summary: c.text!,
+      data: { repo: 'studio', evidence: `Founder request via chat: ${c.text}`, acceptance: ['As described by the founder'], risk: 'low', source: 'department_request' }, event: 'engineering.request.accepted', actor: by }));
+  }
+  await sql`UPDATE chat_messages SET command = command || '{"state":"executed"}' WHERE id = ${m.id}`;
+  await audit(sql, { actor: by, action: `chat.command.${c.op}`, result: 'ok', resource: c.target });
+  await sql`INSERT INTO chat_messages (department, author, body) VALUES (${m.department}, 'system', ${`Done: ${c.effect}`})`;
+  return 'executed';
+}
+
+export function registerAdvisor() {
+  registerHandler('advisor.answer', answer);
+}

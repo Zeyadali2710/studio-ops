@@ -142,9 +142,9 @@ async function supportIngest(ctx: Ctx): Promise<Record<string, unknown>> {
   } finally { await studio.end(); }
 }
 
-export async function intakeSupport(sql: Sql, r: { externalId: string; source: string; app?: string; topic?: string; message: string; threadOf?: string; demo?: boolean; repo?: string; scope?: string[]; check?: string }): Promise<boolean> {
+export async function intakeSupport(sql: Sql, r: { externalId: string; source: string; app?: string; topic?: string; message: string; demo?: boolean; repo?: string; scope?: string[]; check?: string }): Promise<boolean> {
   return sql.begin(async (tx) => {
-    const { case: c, created } = await openCase(tx, {
+    const { created } = await openCase(tx, {
       kind: 'support', source: r.source, sourceExternalId: r.externalId, department: 'support', owner: 'cx.triager', title: `${r.topic ?? 'message'}: ${r.message.slice(0, 80)}`,
       // Raw customer text is restricted evidence; engineering only ever sees the redacted summary.
       sensitivity: 'restricted', data: { app: r.app ?? null, topic: r.topic ?? 'other', message: r.message, repo: r.repo ?? null, scope: r.scope ?? null, check: r.check ?? null },
@@ -615,8 +615,8 @@ export async function companySnapshot(sql: Sql) {
            (SELECT count(*)::int FROM work_orders WHERE status = 'leased') running,
            (SELECT count(*)::int FROM work_orders WHERE status IN ('waiting','blocked')) waiting,
            (SELECT count(*)::int FROM work_orders WHERE status = 'failed' AND finished_at > now() - interval '24 hours') failed`;
-  const [spend] = await sql<{ today: number; month: number }[]>`SELECT COALESCE(sum(cost_cents) FILTER (WHERE started_at > now() - interval '24 hours'),0)::int today, COALESCE(sum(cost_cents) FILTER (WHERE started_at > date_trunc('month', now())),0)::int month FROM runs`;
-  return { ...counts!, spendTodayCents: spend!.today, spendMonthCents: spend!.month, asOf: new Date().toISOString() };
+  const [spend] = await sql<{ today: number; this_month: number }[]>`SELECT COALESCE(sum(cost_cents) FILTER (WHERE started_at > now() - interval '24 hours'),0)::int today, COALESCE(sum(cost_cents) FILTER (WHERE started_at > date_trunc('month', now())),0)::int this_month FROM runs`;
+  return { ...counts!, spendTodayCents: spend!.today, spendMonthCents: spend!.this_month, asOf: new Date().toISOString() };
 }
 
 async function executiveBrief(ctx: Ctx): Promise<Record<string, unknown>> {

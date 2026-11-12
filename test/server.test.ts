@@ -1,0 +1,92 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import type { Sql } from '../src/db.ts';
+import { freshDb } from './helpers.ts';
+import { buildServer } from '../src/server.ts';
+import { createUser, totp } from '../src/auth.ts';
+import { openCase } from '../src/cases.ts';
+import { registerEngineering } from '../src/engineering.ts';
+
+let sql: Sql;
+let app: ReturnType<typeof buildServer>;
+const secrets: Record<string, string> = {};
+
+async function signIn(id: string) {
+  const r = await app.inject({ method: 'POST', url: '/login', payload: `id=${id}&password=pw-${id}&code=${totp(secrets[id]!)}`, headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+  assert.equal(r.statusCode, 303, `login ${id}`);
+  const cookie = String(r.headers['set-cookie']).split(';')[0]!;
+  const page = await app.inject({ method: 'GET', url: '/overview', headers: { cookie } });
+  const csrf = page.body.match(/name="csrf" value="([^"]+)"/)?.[1];
+  return { cookie, csrf };
+}
+
+before(async () => {
+  sql = await freshDb(); registerEngineering();
+  app = buildServer(sql);
+  for (const [id, role] of [['founder', 'founder'], ['acct', 'accountant'], ['view', 'viewer']] as const) {
+    process.env.OPS_NEW_PASSWORD = `pw-${id}`;
+    secrets[id] = (await createUser(sql, id, role, `pw-${id}`)).secret;
+  }
+  await sql.begin((tx) => openCase(tx, { kind: 'support', source: 't', sourceExternalId: 'secret-case', department: 'support', owner: 'cx.lead', title: 'Jane Citizen jane@example.com card problem', sensitivity: 'restricted', data: { message: 'my card 4242' }, actor: 't' }));
+});
+after(async () => { await app.close(); await sql.end(); });
+
+test('unauthenticated requests are redirected; wrong code gets one generic failure', async () => {
+  assert.equal((await app.inject('/overview')).statusCode, 302);
+  const bad = await app.inject({ method: 'POST', url: '/login', payload: 'id=founder&password=pw-founder&code=000000', headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+  const unknown = await app.inject({ method: 'POST', url: '/login', payload: 'id=nobody&password=x&code=000000', headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+  assert.equal(bad.statusCode, 401); assert.equal(bad.body, unknown.body);
+});
+
+test('every dashboard route renders for the founder from live state', async () => {
+  const { cookie } = await signIn('founder');
+  const routes = ['/overview', '/departments', '/departments/engineering', '/work', '/agents', '/engineering', '/releases', '/incidents', '/support', '/finance', '/compliance', '/growth', '/knowledge', '/decisions', '/audit', '/settings'];
+  for (const url of routes) {
+    const r = await app.inject({ method: 'GET', url, headers: { cookie } });
+    assert.equal(r.statusCode, 200, `${url}: ${r.body.slice(0, 300)}`);
+    assert.match(r.body, /<h1>/);
+  }
+  const [c] = await sql<{ id: string }[]>`SELECT id FROM cases LIMIT 1`;
+  const detail = await app.inject({ method: 'GET', url: `/work/${c!.id}`, headers: { cookie } });
+  assert.equal(detail.statusCode, 200); assert.match(detail.body, /my card 4242/, 'founder sees restricted evidence');
+});
+
+test('§17.20 a restricted role is scoped by the server, not the UI', async () => {
+  const acct = await signIn('acct');
+  assert.equal((await app.inject({ method: 'GET', url: '/finance', headers: { cookie: acct.cookie } })).statusCode, 200);
+  assert.equal((await app.inject({ method: 'GET', url: '/support', headers: { cookie: acct.cookie } })).statusCode, 404);
+  assert.equal((await app.inject({ method: 'GET', url: '/settings', headers: { cookie: acct.cookie } })).statusCode, 404);
+  const view = await signIn('view');
+  assert.equal((await app.inject({ method: 'GET', url: '/finance', headers: { cookie: view.cookie } })).statusCode, 404);
+  const [c] = await sql<{ id: string }[]>`SELECT id FROM cases LIMIT 1`;
+  assert.equal((await app.inject({ method: 'GET', url: `/work/${c!.id}`, headers: { cookie: view.cookie } })).statusCode, 404);
+  // A founder-only action called directly by the accountant is refused even with a valid CSRF token.
+  const r = await app.inject({ method: 'POST', url: '/pause/global/on', payload: `csrf=${acct.csrf}`, headers: { cookie: acct.cookie, 'content-type': 'application/x-www-form-urlencoded' } });
+  assert.equal(r.statusCode, 404);
+  const [{ value }] = await sql<{ value: unknown }[]>`SELECT COALESCE((SELECT value FROM settings WHERE key = 'pause.global'), 'false'::jsonb) value`;
+  assert.equal(value, false);
+});
+
+test('POSTs without the CSRF token are refused', async () => {
+  const { cookie } = await signIn('founder');
+  const r = await app.inject({ method: 'POST', url: '/pause/global/on', payload: 'csrf=wrong', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' } });
+  assert.equal(r.statusCode, 403);
+});
+
+test('founder pause works through the dashboard and is audited', async () => {
+  const { cookie, csrf } = await signIn('founder');
+  const r = await app.inject({ method: 'POST', url: '/departments/growth/pause', payload: `csrf=${csrf}`, headers: { cookie, 'content-type': 'application/x-www-form-urlencoded', referer: 'http://x/departments/growth' } });
+  assert.equal(r.statusCode, 303);
+  const [d] = await sql<{ paused: boolean }[]>`SELECT paused FROM departments WHERE id = 'growth'`;
+  assert.equal(d!.paused, true);
+  const page = await app.inject({ method: 'GET', url: '/departments/growth', headers: { cookie } });
+  assert.match(page.body, /Paused by the founder/);
+});
+
+test('audit CSV neutralises spreadsheet formulas', async () => {
+  const { cookie } = await signIn('founder');
+  await sql`INSERT INTO audit (actor, action, result) VALUES ('=HYPERLINK("x")', 'test', 'ok')`;
+  const r = await app.inject({ method: 'GET', url: '/audit.csv', headers: { cookie } });
+  assert.equal(r.statusCode, 200);
+  assert.match(r.body, /"'=HYPERLINK\(""x""\)"/);
+});
