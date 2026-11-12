@@ -69,3 +69,14 @@ test('approving one policy does not approve unrelated pending decisions', async 
   assert.equal(after!.status, 'pending');
   await app.close();
 });
+
+test('docker sandbox: checks run in the workspace with no network and no view of the host', { timeout: 180_000 }, async () => {
+  const { runChecks } = await import('../src/engineering.ts');
+  const d = repo({ 'test/a.test.js': "import { test } from 'node:test'; test('ok', () => {});\n", 'package.json': '{"type":"module"}' });
+  const ok = await runChecks(d, ['node --test'], { sandbox: 'docker' });
+  assert.equal(ok.ok, true, ok.results.at(-1)?.tail);
+  const net = await runChecks(d, ["node -e \"fetch('https://registry.npmjs.org').then(()=>process.exit(0),()=>process.exit(3))\""], { sandbox: 'docker' });
+  assert.equal(net.results[0]!.code, 3, 'no network for checks');
+  const host = await runChecks(d, [`test -e ${process.env.HOME}/.ssh || test -e ${process.env.HOME}`], { sandbox: 'docker' });
+  assert.notEqual(host.results[0]!.code, 0, 'host home folder not mounted');
+});

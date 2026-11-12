@@ -36,6 +36,8 @@ export interface RepoConfig {
   /** Clone source for task workspaces. 'origin' = the local checkout's origin remote, so tasks start from current main, not a stale local branch. */
   remote?: string;
   setup?: string[]; checks: string[]; smoke?: string;
+  /** 'docker': setup and checks run in a container instead of as the host user (OPS-ENG-08). */
+  sandbox?: 'docker';
   discover?: { id: string; cmd: string }[]; scanners?: string[]; deploy: 'local' | 'policy';
 }
 export const DEFAULT_REPOS: Record<string, RepoConfig> = {
@@ -138,10 +140,23 @@ export async function executableChanges(ws: string, base: string, files: string[
 
 export const outOfScope = (files: string[], owned: string[]) => files.filter((f) => !owned.some((o) => f === o || f.startsWith(o.endsWith('/') ? o : `${o}/`) || (o.endsWith('/') && f.startsWith(o))));
 
-export async function runChecks(ws: string, cmds: string[]): Promise<{ ok: boolean; results: { cmd: string; code: number; tail: string }[] }> {
+const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
+/**
+ * Runs a repo command. With sandbox 'docker' it runs in a throwaway container:
+ * only the workspace is mounted, memory and CPU are capped, and checks get no
+ * network (setup may fetch packages but still cannot touch the host).
+ */
+export function sandboxed(cmd: string, ws: string, network: boolean): string {
+  const image = process.env.OPS_SANDBOX_IMAGE ?? 'node:22.23.2-bookworm-slim';
+  return ['docker run --rm', network ? '--network bridge' : '--network none', `--memory ${process.env.OPS_SANDBOX_MEMORY ?? '4g'}`, `--cpus ${process.env.OPS_SANDBOX_CPUS ?? '4'}`,
+    `-v ${q(ws)}:/w -w /w -v studio-ops-pnpm-store:/pnpm-store -e npm_config_store_dir=/pnpm-store -e CI=1 -e TZ=UTC`, image,
+    'sh -c', q(`corepack enable >/dev/null 2>&1; ${cmd}`)].join(' ');
+}
+
+export async function runChecks(ws: string, cmds: string[], o: { sandbox?: 'docker'; network?: boolean } = {}): Promise<{ ok: boolean; results: { cmd: string; code: number; tail: string }[] }> {
   const results = [];
   for (const cmd of cmds) {
-    const r = await sh(cmd, ws, 20 * 60_000);
+    const r = await sh(o.sandbox === 'docker' ? sandboxed(cmd, ws, !!o.network) : cmd, ws, 20 * 60_000);
     results.push({ cmd, code: r.code, tail: r.out.slice(-3000) });
     if (r.code !== 0) return { ok: false, results };
   }
@@ -417,7 +432,7 @@ async function implement(ctx: Ctx): Promise<Record<string, unknown>> {
   const fresh = p.workspace !== ws;
   if (fresh) await saveProgress(sql, lease, { baseSha: base, workspace: ws, setupDone: false });
   if ((fresh || !p.setupDone) && repo.setup?.length) {
-    const s = await runChecks(ws, repo.setup);
+    const s = await runChecks(ws, repo.setup, { sandbox: repo.sandbox, network: true });
     if (!s.ok) throw new Error(`setup failed: ${s.results.at(-1)?.tail.slice(-500)}`);
     await saveProgress(sql, lease, { setupDone: true });
   }
@@ -449,7 +464,7 @@ async function implement(ctx: Ctx): Promise<Record<string, unknown>> {
       throw new ToolDenied('repo.write.owned', `change would alter code that runs during checks: ${tampered.join('; ')}`);
     }
     if (!files.length) { feedback = 'No files were changed. Make the change in the owned files.'; continue; }
-    checks = await runChecks(ws, wo.scope.checks);
+    checks = await runChecks(ws, wo.scope.checks, { sandbox: repo.sandbox });
     await saveProgress(sql, lease, { implementRound: round, files, checksOk: checks.ok });
     if (checks.ok) break;
     feedback = `Checks failed:\n${checks.results.at(-1)?.cmd}\n${checks.results.at(-1)?.tail.slice(-2000)}`;
@@ -498,8 +513,8 @@ async function review(ctx: Ctx): Promise<Record<string, unknown>> {
   rmSync(qaDir, { recursive: true, force: true }); mkdirSync(join(varDir(), 'qa'), { recursive: true });
   await git(varDir(), `clone -q --no-hardlinks ${JSON.stringify(ws)} ${JSON.stringify(qaDir)}`);
   await git(qaDir, `checkout -q ${wo.scope.commit}`);
-  if (repo.setup?.length) await runChecks(qaDir, repo.setup);
-  const qa = await runChecks(qaDir, wo.scope.checks);
+  if (repo.setup?.length) await runChecks(qaDir, repo.setup, { sandbox: repo.sandbox, network: true });
+  const qa = await runChecks(qaDir, wo.scope.checks, { sandbox: repo.sandbox });
   const qaArtifact = await saveArtifact(sql, { caseId: wo.case_id, workOrderId: wo.id, kind: 'qa', classification: 'restricted', body: qa.results.map((x) => `$ ${x.cmd}\n(exit ${x.code})\n${x.tail}`).join('\n\n') });
   rmSync(qaDir, { recursive: true, force: true });
 
