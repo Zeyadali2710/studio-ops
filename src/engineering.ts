@@ -44,7 +44,7 @@ export const DEFAULT_REPOS: Record<string, RepoConfig> = {
   studio: {
     path: process.env.STUDIO_REPO ?? '/Users/zeyad/Desktop/Projects/Studio', env: 'staging', base: 'main', remote: 'origin',
     setup: ['pnpm install --frozen-lockfile --prefer-offline'], checks: ['pnpm typecheck', 'pnpm lint'],
-    scanners: ['studio-tasks', 'a11y'], deploy: 'policy',
+    scanners: ['studio-tasks', 'a11y'], deploy: 'policy', sandbox: 'docker',
   },
 };
 /** Settings override defaults; a repo set to null is disabled. */
@@ -149,7 +149,7 @@ const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
 export function sandboxed(cmd: string, ws: string, network: boolean): string {
   const image = process.env.OPS_SANDBOX_IMAGE ?? 'node:22.23.2-bookworm-slim';
   return ['docker run --rm', network ? '--network bridge' : '--network none', `--memory ${process.env.OPS_SANDBOX_MEMORY ?? '4g'}`, `--cpus ${process.env.OPS_SANDBOX_CPUS ?? '4'}`,
-    `-v ${q(ws)}:/w -w /w -v studio-ops-pnpm-store:/pnpm-store -e npm_config_store_dir=/pnpm-store -e CI=1 -e TZ=UTC`, image,
+    `-v ${q(ws)}:/w -w /w -v studio-ops-pnpm-store:/pnpm-store -e npm_config_store_dir=/pnpm-store -v studio-ops-corepack:/corepack -e COREPACK_HOME=/corepack -e CI=1 -e TZ=UTC`, image,
     'sh -c', q(`corepack enable >/dev/null 2>&1; ${cmd}`)].join(' ');
 }
 
