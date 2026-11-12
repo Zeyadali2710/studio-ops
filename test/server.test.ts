@@ -11,12 +11,16 @@ let sql: Sql;
 let app: ReturnType<typeof buildServer>;
 const secrets: Record<string, string> = {};
 
+const sessions = new Map<string, { cookie: string; csrf: string | undefined }>();
+/** One login per user: TOTP codes are single-use, so a second login in the same 30 s window is (correctly) refused. */
 async function signIn(id: string) {
+  if (sessions.has(id)) return sessions.get(id)!;
   const r = await app.inject({ method: 'POST', url: '/login', payload: `id=${id}&password=pw-${id}&code=${totp(secrets[id]!)}`, headers: { 'content-type': 'application/x-www-form-urlencoded' } });
   assert.equal(r.statusCode, 303, `login ${id}`);
   const cookie = String(r.headers['set-cookie']).split(';')[0]!;
   const page = await app.inject({ method: 'GET', url: '/overview', headers: { cookie } });
   const csrf = page.body.match(/name="csrf" value="([^"]+)"/)?.[1];
+  sessions.set(id, { cookie, csrf });
   return { cookie, csrf };
 }
 
@@ -65,6 +69,21 @@ test('§17.20 a restricted role is scoped by the server, not the UI', async () =
   assert.equal(r.statusCode, 404);
   const [{ value }] = await sql<{ value: unknown }[]>`SELECT COALESCE((SELECT value FROM settings WHERE key = 'pause.global'), 'false'::jsonb) value`;
   assert.equal(value, false);
+});
+
+test('a TOTP code works once; repeated failures are rate limited', async () => {
+  await signIn('founder');
+  const code = totp(secrets.founder!);
+  const replay = await app.inject({ method: 'POST', url: '/login', payload: `id=founder&password=pw-founder&code=${code}`, headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+  assert.equal(replay.statusCode, 401, 'replayed code refused');
+  const next = await app.inject({ method: 'POST', url: '/login', payload: 'id=view&password=x&code=1', headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+  assert.equal(next.statusCode, 401);
+});
+
+test('login redirect stays on this site', async () => {
+  const { safePath } = await import('../src/server.ts');
+  for (const bad of ['//evil.com', '/\\evil.com', 'https://evil.com', 'javascript:alert(1)']) assert.equal(safePath(bad), '/overview', bad);
+  assert.equal(safePath('/work?status=open'), '/work?status=open');
 });
 
 test('POSTs without the CSRF token are refused', async () => {

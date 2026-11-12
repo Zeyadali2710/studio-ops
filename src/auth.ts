@@ -33,10 +33,16 @@ export function totp(secret: string, at = Date.now(), step = 30): string {
   const o = h[h.length - 1]! & 0xf;
   return String((h.readUInt32BE(o) & 0x7fffffff) % 1_000_000).padStart(6, '0');
 }
-/** Accepts the current step and one step either side for clock drift. */
-export function verifyTotp(secret: string, code: string, at = Date.now()): boolean {
-  return [-1, 0, 1].some((d) => totp(secret, at + d * 30_000) === code.trim());
+/** Accepts the current step and one either side for clock drift; returns the matched step, or null. */
+export function verifyTotp(secret: string, code: string, at = Date.now()): number | null {
+  for (const d of [-1, 0, 1]) if (totp(secret, at + d * 30_000) === code.trim()) return Math.floor((at + d * 30_000) / 30_000);
+  return null;
 }
+const DUMMY = hashPassword('timing-equaliser');
+// ponytail: in-memory limiter, resets on restart; move to the DB if Ops runs several API processes.
+const failures = new Map<string, number[]>();
+const limited = (key: string) => (failures.get(key) ?? []).filter((t) => t > Date.now() - 15 * 60_000).length >= 5;
+const fail = (key: string) => failures.set(key, [...(failures.get(key) ?? []).filter((t) => t > Date.now() - 15 * 60_000), Date.now()]);
 
 export async function createUser(sql: Sql, id: string, role: Role, password: string): Promise<{ secret: string; uri: string }> {
   const secret = newTotpSecret();
@@ -47,11 +53,15 @@ export async function createUser(sql: Sql, id: string, role: Role, password: str
 }
 
 /** One identical failure for unknown user, wrong password or wrong code (no existence oracle). */
-export async function login(sql: Sql, id: string, password: string, code: string): Promise<{ token: string; session: Session } | null> {
-  const [u] = await sql<{ id: string; role: Role; password_hash: string; totp_secret: string }[]>`SELECT * FROM users WHERE id = ${id}`;
-  const ok = !!u && verifyPassword(password, u.password_hash) && verifyTotp(u.totp_secret, code);
-  await audit(sql, { actor: id.slice(0, 64), action: 'auth.login', result: ok ? 'ok' : 'denied' });
-  if (!ok) return null;
+export async function login(sql: Sql, id: string, password: string, code: string, ip = 'unknown'): Promise<{ token: string; session: Session } | null> {
+  if (limited(`id:${id}`) || limited(`ip:${ip}`)) { await audit(sql, { actor: 'auth', action: 'auth.login', result: 'rate_limited' }); return null; }
+  const [u] = await sql<{ id: string; role: Role; password_hash: string; totp_secret: string; last_totp_step: string }[]>`SELECT * FROM users WHERE id = ${id}`;
+  const pwOk = verifyPassword(password, u?.password_hash ?? DUMMY) && !!u; // unknown users still pay for scrypt
+  const step = u ? verifyTotp(u.totp_secret, code) : null;
+  const ok = pwOk && step !== null && step > Number(u!.last_totp_step); // each code works once
+  await audit(sql, { actor: ok ? u!.id : 'auth', action: 'auth.login', result: ok ? 'ok' : 'denied' });
+  if (!ok) { fail(`id:${id}`); fail(`ip:${ip}`); return null; }
+  await sql`UPDATE users SET last_totp_step = ${step} WHERE id = ${u!.id}`;
   const token = randomBytes(32).toString('base64url');
   const csrf = randomBytes(24).toString('base64url');
   await sql`INSERT INTO sessions (id, user_id, csrf, expires_at) VALUES (${sha256(token)}, ${u!.id}, ${csrf}, now() + interval '12 hours')`;

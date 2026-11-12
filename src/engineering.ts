@@ -18,6 +18,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { tmpdir } from 'node:os';
 import { z } from 'zod';
 import type { Sql, Tx } from './db.ts';
 import { audit, emit, getSetting, heartbeat, sha256 } from './db.ts';
@@ -92,14 +93,17 @@ export async function resolveBase(ws: string, base: string): Promise<string> {
 }
 
 /** A disposable clone (not a worktree) so the task cannot touch the source checkout; resumable. */
+/** Outside the Ops checkout and outside $HOME, so workers' home-folder deny rules never block their own workspace. */
+export const workspaceRoot = () => process.env.OPS_WORKSPACE_DIR ?? join(tmpdir(), 'studio-ops-ws');
+
 export async function prepareWorkspace(repo: RepoConfig, woId: string, branch: string, base: string): Promise<string> {
-  const ws = join(varDir(), 'workspaces', woId);
+  const ws = join(workspaceRoot(), woId);
   if (existsSync(join(ws, '.git'))) {
     await git(ws, `checkout -q ${branch}`).catch(async () => git(ws, `checkout -q -b ${branch} ${await resolveBase(ws, base)}`));
     return ws;
   }
-  mkdirSync(join(varDir(), 'workspaces'), { recursive: true });
-  await git(varDir(), `clone -q --no-hardlinks ${JSON.stringify(repo.path)} ${JSON.stringify(ws)}`);
+  mkdirSync(workspaceRoot(), { recursive: true });
+  await git(workspaceRoot(), `clone -q --no-hardlinks ${JSON.stringify(repo.path)} ${JSON.stringify(ws)}`);
   if (repo.remote) {
     // Local clone is fast; then fetch the real base so the task starts from current main, not a stale local branch.
     const url = repo.remote === 'origin' ? await git(repo.path, 'remote get-url origin') : repo.remote;
@@ -112,13 +116,26 @@ export async function prepareWorkspace(repo: RepoConfig, woId: string, branch: s
 }
 
 export async function changedFiles(ws: string, base: string): Promise<string[]> {
-  const committed = await git(ws, `diff --name-only ${base}...HEAD`).catch(() => '');
+  const committed = await git(ws, `diff --no-renames --name-only ${base}...HEAD`).catch(() => '');
   // -z: NUL-separated, unquoted, and no trimming that would eat the status column.
-  const working = (await sh('git status --porcelain -z --untracked-files=all', ws)).out;
+  const working = (await sh('git status --porcelain -z --no-renames --untracked-files=all', ws)).out;
   const files = new Set(committed.split('\n').filter(Boolean));
   for (const entry of working.split('\0').filter(Boolean)) if (/^[ MADRCU?!]{2} /.test(entry)) files.add(entry.slice(3));
   return [...files].sort();
 }
+/** Files whose change makes `pnpm install/typecheck/lint` run new code on the host. Never accepted from a model. */
+const TOOLING = /(^|\/)(\.pnpmfile\.c?js|\.npmrc|\.yarnrc\.yml|pnpm-workspace\.yaml|turbo\.json|[\w.-]*\.config\.(c?js|mjs|ts|cts|mts)|\.husky\/.*|\.github\/.*)$/;
+export async function executableChanges(ws: string, base: string, files: string[]): Promise<string[]> {
+  const out: string[] = files.filter((f) => TOOLING.test(f)).map((f) => `${f} (tooling config)`);
+  for (const f of files.filter((x) => x === 'package.json' || x.endsWith('/package.json'))) {
+    const before = await sh(`git show ${base}:${JSON.stringify(f).slice(1, -1)}`, ws);
+    const pick = (t: string) => { try { const j = JSON.parse(t); return JSON.stringify({ scripts: j.scripts ?? {}, pnpm: { hooks: j.pnpm?.hooks, onlyBuiltDependencies: j.pnpm?.onlyBuiltDependencies } }); } catch { return 'unparseable'; } };
+    const after = existsSync(join(ws, f)) ? readFileSync(join(ws, f), 'utf8') : '';
+    if (pick(before.code === 0 ? before.out : '{}') !== pick(after)) out.push(`${f} (scripts or build permissions)`);
+  }
+  return out;
+}
+
 export const outOfScope = (files: string[], owned: string[]) => files.filter((f) => !owned.some((o) => f === o || f.startsWith(o.endsWith('/') ? o : `${o}/`) || (o.endsWith('/') && f.startsWith(o))));
 
 export async function runChecks(ws: string, cmds: string[]): Promise<{ ok: boolean; results: { cmd: string; code: number; tail: string }[] }> {
@@ -277,6 +294,7 @@ async function planner(ctx: Ctx): Promise<Record<string, unknown>> {
   let slots = Math.max(0, maxActive - active);
   for (const { c } of ranked) {
     if (slots === 0) break;
+    if ((c.data.tools ?? []).length && !c.data.approvedBy) { skipped.push(`${c.id.slice(0, 8)}: runs package-manager commands; awaits founder approval`); continue; }
     if (c.kind === 'eng_proposal' && !c.data.approvedBy) {
       if (!autoProactive) { skipped.push(`${c.id.slice(0, 8)}: proactive auto-approval is off`); continue; }
       if ((RANK[c.data.risk] ?? 1) > (RANK[maxRisk] ?? 0)) { skipped.push(`${c.id.slice(0, 8)}: ${c.data.risk}-risk proposal awaits founder approval`); continue; }
@@ -386,10 +404,12 @@ async function implement(ctx: Ctx): Promise<Record<string, unknown>> {
   // Policy gate before any write (owned files, repo, seniority, size).
   await ctx.tool('repo.write.owned', { env, resource: { repo: wo.scope.repo, paths: owned }, action: { case: wo.case_id, branch: wo.scope.branch, owned } }, async () => null);
 
-  const ws = await prepareWorkspace(repo, wo.id, wo.scope.branch, wo.scope.base);
+  // One workspace per attempt (fencing token): a worker that lost its lease can never touch the clone its successor uses.
+  const ws = await prepareWorkspace(repo, `${wo.id}-t${lease.token}`, wo.scope.branch, wo.scope.base);
   const base = p.baseSha ?? await git(ws, `rev-parse ${await resolveBase(ws, wo.scope.base)}`);
-  if (!p.baseSha) await saveProgress(sql, lease, { baseSha: base, workspace: ws });
-  if (!p.setupDone && repo.setup?.length) {
+  const fresh = p.workspace !== ws;
+  if (fresh) await saveProgress(sql, lease, { baseSha: base, workspace: ws, setupDone: false });
+  if ((fresh || !p.setupDone) && repo.setup?.length) {
     const s = await runChecks(ws, repo.setup);
     if (!s.ok) throw new Error(`setup failed: ${s.results.at(-1)?.tail.slice(-500)}`);
     await saveProgress(sql, lease, { setupDone: true });
@@ -402,7 +422,8 @@ async function implement(ctx: Ctx): Promise<Record<string, unknown>> {
   for (let round = 1; round <= 2; round++) {
     const r = await ctx.model({
       label: `implement.r${round}`, tier: wo.tier, cwd: ws, permissionMode: 'acceptEdits',
-      allowedTools: ['Read', 'Edit', 'Write', 'Glob', 'Grep', ...wo.scope.checks.map((c: string) => `Bash(${c}:*)`), ...(wo.scope.tools ?? [])],
+      // No model-side shell: Ops runs the checks itself after validating the diff, and feeds failures back.
+      allowedTools: ['Read', 'Edit', 'Write', 'Glob', 'Grep', ...(wo.scope.tools ?? [])],
       maxBudgetUsd: Math.max(0.5, wo.budget_cents / 100 / 1.55), system: IMPLEMENT_RULES, timeoutMs: 30 * 60_000,
       prompt: `Task: ${wo.mission}\n\nOwned files (edit only these):\n${owned.join('\n')}\n\nAcceptance criteria:\n${(wo.acceptance as string[]).map((a) => `- ${a}`).join('\n')}\n\nChecks that must pass:\n${wo.scope.checks.join('\n')}${feedback ? `\n\nFeedback to address:\n${feedback}` : ''}`,
     });
@@ -413,6 +434,12 @@ async function implement(ctx: Ctx): Promise<Record<string, unknown>> {
       await audit(sql, { actor: wo.role, action: 'scope.violation', result: 'denied', workOrderId: wo.id, caseId: wo.case_id, detail: { outside, owned } });
       await sh('git checkout -- . && git clean -fdq', ws);
       throw new ToolDenied('repo.write.owned', `out-of-scope write rejected: ${outside.join(', ')} (owned: ${owned.join(', ')})`);
+    }
+    const tampered = await executableChanges(ws, base, files);
+    if (tampered.length) {
+      await audit(sql, { actor: wo.role, action: 'scope.violation', result: 'denied', workOrderId: wo.id, caseId: wo.case_id, detail: { tampered } });
+      await sh('git checkout -- . && git clean -fdq', ws);
+      throw new ToolDenied('repo.write.owned', `change would alter code that runs during checks: ${tampered.join('; ')}`);
     }
     if (!files.length) { feedback = 'No files were changed. Make the change in the owned files.'; continue; }
     checks = await runChecks(ws, wo.scope.checks);
@@ -426,9 +453,9 @@ async function implement(ctx: Ctx): Promise<Record<string, unknown>> {
   await git(ws, 'add -A');
   await git(ws, `commit -q -m ${JSON.stringify(wo.mission.split('\n')[0]!.slice(0, 70).replace(/[`$\\]/g, ''))} -m ${JSON.stringify(`Studio Ops work order ${wo.id}`)}`);
   const commit = await git(ws, 'rev-parse HEAD');
-  const evidence = await saveArtifact(sql, { caseId: wo.case_id, workOrderId: wo.id, kind: 'checks', body: checks.results.map((x) => `$ ${x.cmd}\n(exit ${x.code})\n${x.tail}`).join('\n\n') });
+  const evidence = await saveArtifact(sql, { caseId: wo.case_id, workOrderId: wo.id, kind: 'checks', classification: 'restricted', body: checks.results.map((x) => `$ ${x.cmd}\n(exit ${x.code})\n${x.tail}`).join('\n\n') });
   const diff = await git(ws, `diff ${base}..${commit}`);
-  const diffArtifact = await saveArtifact(sql, { caseId: wo.case_id, workOrderId: wo.id, kind: 'diff', body: diff });
+  const diffArtifact = await saveArtifact(sql, { caseId: wo.case_id, workOrderId: wo.id, kind: 'diff', classification: 'restricted', body: diff });
 
   await sql.begin(async (tx) => {
     const round = Number(wo.input.reviewRound ?? 0) + 1;
@@ -466,7 +493,7 @@ async function review(ctx: Ctx): Promise<Record<string, unknown>> {
   await git(qaDir, `checkout -q ${wo.scope.commit}`);
   if (repo.setup?.length) await runChecks(qaDir, repo.setup);
   const qa = await runChecks(qaDir, wo.scope.checks);
-  const qaArtifact = await saveArtifact(sql, { caseId: wo.case_id, workOrderId: wo.id, kind: 'qa', body: qa.results.map((x) => `$ ${x.cmd}\n(exit ${x.code})\n${x.tail}`).join('\n\n') });
+  const qaArtifact = await saveArtifact(sql, { caseId: wo.case_id, workOrderId: wo.id, kind: 'qa', classification: 'restricted', body: qa.results.map((x) => `$ ${x.cmd}\n(exit ${x.code})\n${x.tail}`).join('\n\n') });
   rmSync(qaDir, { recursive: true, force: true });
 
   // Independent reviewer: prefer a different model family from the implementer.

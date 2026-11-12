@@ -72,6 +72,8 @@ export function claudeCli(bin = process.env.CLAUDE_BIN ?? 'claude'): ModelProvid
       const tools = [...new Set((job.allowedTools ?? []).map((t) => t.replace(/\(.*$/, '')))];
       args.push('--tools', tools.join(','));
       if (job.allowedTools?.length) args.push('--allowedTools', job.allowedTools.join(','));
+      // Nothing under the home folder (Ops checkout, .env, credentials, ~/.ssh) is readable or writable by a worker.
+      args.push('--settings', JSON.stringify({ permissions: { deny: ['Read', 'Edit', 'Write', 'Glob', 'Grep'].map((t) => `${t}(~/**)`) } }));
       if (job.maxBudgetUsd) args.push('--max-budget-usd', String(job.maxBudgetUsd));
       if (job.system) args.push('--append-system-prompt', job.system);
       // No workspace means an empty scratch directory, never the Ops checkout (which holds .env and credentials).

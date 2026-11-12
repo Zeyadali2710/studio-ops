@@ -214,3 +214,13 @@ export async function recoverLeases(sql: Sql): Promise<number> {
     return rows.length;
   });
 }
+
+/**
+ * First statement of every handler transaction that writes state: locks the
+ * work order row and proves this worker still holds the lease. A worker that
+ * slept past its lease (laptop lid closed) gets LeaseLost before it writes.
+ */
+export async function fence(tx: Tx, l: Lease): Promise<void> {
+  const [w] = await tx<{ ok: boolean }[]>`SELECT (fencing_token = ${l.token} AND lease_owner = ${l.workerId} AND status = 'leased') AS ok FROM work_orders WHERE id = ${l.wo.id} FOR UPDATE`;
+  if (!w?.ok) throw new LeaseLost(l.wo.id);
+}

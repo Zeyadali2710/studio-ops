@@ -5,7 +5,7 @@
 import { hostname } from 'node:os';
 import type { Sql } from './db.ts';
 import { heartbeat, audit, getSetting } from './db.ts';
-import { claim, renew, complete, fail, park, release, recoverLeases, LeaseLost, Cancelled, CODING_KINDS, type Lease, type ClaimOpts } from './queue.ts';
+import { claim, renew, complete, fail, park, release, recoverLeases, fence, LeaseLost, Cancelled, CODING_KINDS, type Lease, type ClaimOpts } from './queue.ts';
 import { dispatchOutbox, sweepHandoffs } from './cases.ts';
 import { runDueSchedules } from './scheduler.ts';
 import { callModel, NoProvider, InvalidOutput, TIER_ESTIMATE_CENTS, type CallSpec, type CallResult } from './agents.ts';
@@ -17,6 +17,7 @@ export interface Ctx {
   model<T = string>(s: CallSpec<T>): Promise<CallResult<T>>;
   tool<T>(tool: string, req: Omit<AuthzRequest, 'role' | 'department' | 'tool'> & { integration?: string; action: Record<string, unknown>; impact?: string }, effect: () => Promise<T>): Promise<T>;
 }
+export class BudgetRefused extends Error {}
 export type Handler = (ctx: Ctx) => Promise<Record<string, unknown>>;
 
 const handlers = new Map<string, Handler>();
@@ -27,6 +28,32 @@ export interface WorkerOpts extends ClaimOpts { id?: string; kind?: 'department'
 
 export function workerId(n: number | string) { return `${hostname()}:${process.pid}:${n}`; }
 
+/**
+ * The database handle a handler sees. Every transaction begins with fence();
+ * every standalone write is preceded by a lease check. A worker that lost its
+ * lease therefore cannot write state or reach an external send (performAction
+ * writes its action row immediately before sending).
+ */
+export function fencedSql(sql: Sql, l: Lease): Sql {
+  const WRITE = /^\s*(INSERT|UPDATE|DELETE)\b/i;
+  const check = async () => {
+    const [w] = await sql<{ ok: boolean }[]>`SELECT (fencing_token = ${l.token} AND lease_owner = ${l.workerId} AND status = 'leased') AS ok FROM work_orders WHERE id = ${l.wo.id}`;
+    if (!w?.ok) throw new LeaseLost(l.wo.id);
+  };
+  return new Proxy(sql, {
+    apply(target, self, args) {
+      const strings = args[0] as TemplateStringsArray | undefined;
+      if (Array.isArray(strings) && 'raw' in strings && WRITE.test(strings[0] ?? '')) return check().then(() => Reflect.apply(target, self, args));
+      return Reflect.apply(target, self, args);
+    },
+    get(target, prop, recv) {
+      if (prop === 'begin') return (fn: (tx: any) => Promise<unknown>) => target.begin(async (tx) => { await fence(tx, l); return fn(tx); });
+      const v = Reflect.get(target, prop, recv);
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  }) as Sql;
+}
+
 /** Executes one claimed work order. Exported for tests that drive workers step by step. */
 export async function execute(sql: Sql, l: Lease, leaseSeconds = 120): Promise<string> {
   const ac = new AbortController();
@@ -35,7 +62,10 @@ export async function execute(sql: Sql, l: Lease, leaseSeconds = 120): Promise<s
     renew(sql, l, leaseSeconds).then((ok) => { if (!ok) ac.abort(new Cancelled(l.wo.id)); })
       .catch((e) => { if (e instanceof LeaseLost) { lost = true; ac.abort(e); } });
   }, Math.max(1000, (leaseSeconds * 1000) / 3));
-  let reservation: string | null = null;
+  const reservations: { id: string; cents: number }[] = [];
+  const spent = async () => (await sql<{ cost: number }[]>`SELECT cost_cents AS cost FROM runs WHERE id = ${l.runId}`)[0]!.cost;
+  /** Actual spend is settled against reservations in order; reservations it did not use are released at 0. */
+  const settleAll = async () => { let left = await spent(); for (const r of reservations) { const take = Math.min(left, r.cents); await settle(sql, r.id, take); left -= take; } };
   try {
     const h = handlers.get(l.wo.kind);
     if (!h) { await fail(sql, l, `no handler registered for ${l.wo.kind}`, { retryable: false }); return 'failed'; }
@@ -48,32 +78,44 @@ export async function execute(sql: Sql, l: Lease, leaseSeconds = 120): Promise<s
         await park(sql, l, 'blocked', `budget at ${Math.round(b.ratio * 100)}%: non-urgent scheduled work deferred (spec §15)`);
         return 'blocked';
       }
-      reservation = await reserve(sql, l.wo.department, l.wo.id, estimate);
-      if (!reservation) {
+      const reservation = await reserve(sql, l.wo.department, l.wo.id, estimate);
+      if (reservation) reservations.push({ id: reservation, cents: estimate });
+      else {
         await park(sql, l, 'blocked', `budget cap reached for ${l.wo.department} (${b.period}); reservation of ${estimate}c refused`);
         return 'blocked';
       }
     }
+    const hsql = fencedSql(sql, l);
     const ctx: Ctx = {
-      sql, lease: l, wo: l.wo, signal: ac.signal,
-      model: (s) => callModel(sql, l, { ...s, signal: ac.signal }),
+      sql: hsql, lease: l, wo: l.wo, signal: ac.signal,
+      // Every call is budgeted: reserve more if this work order's reservations are used up, and cap the call at what remains.
+      model: async (s) => {
+        const fx = await getSetting(sql, 'fx.usd_aud', 1.55);
+        let remaining = reservations.reduce((a, r) => a + r.cents, 0) - await spent();
+        const need = Math.max(TIER_ESTIMATE_CENTS[s.tier] ?? 10, 5);
+        if (remaining < need) {
+          const extra = await reserve(sql, l.wo.department, l.wo.id, need);
+          if (!extra) throw new BudgetRefused(`budget cap reached for ${l.wo.department}; a ${need}c reservation for a ${s.tier} call was refused`);
+          reservations.push({ id: extra, cents: need }); remaining += need;
+        }
+        return callModel(sql, l, { ...s, signal: ac.signal, maxBudgetUsd: Math.min(s.maxBudgetUsd ?? Infinity, Math.max(0.01, remaining / 100 / fx)) });
+      },
       tool: (tool, req, effect) => useTool(sql, l, tool, req, effect),
     };
     const result = await h(ctx);
     if (lost) throw new LeaseLost(l.wo.id);
-    const [{ cost }] = await sql<{ cost: number }[]>`SELECT cost_cents AS cost FROM runs WHERE id = ${l.runId}`;
     await complete(sql, l, result);
-    if (reservation) await settle(sql, reservation, cost);
+    await settleAll();
     return 'succeeded';
   } catch (e) {
-    const actual = reservation ? (await sql<{ cost: number }[]>`SELECT cost_cents AS cost FROM runs WHERE id = ${l.runId}`)[0]!.cost : 0;
-    if (reservation) await settle(sql, reservation, actual);
+    await settleAll().catch(() => {});
     if (e instanceof LeaseLost || lost) {
       await audit(sql, { actor: l.workerId, action: 'lease.lost', result: 'abandoned', workOrderId: l.wo.id, detail: { token: l.token } }).catch(() => {});
       return 'lease_lost';
     }
     try {
       if (e instanceof Cancelled || ac.signal.reason instanceof Cancelled) { await release(sql, l); return 'cancelled'; }
+      if (e instanceof BudgetRefused) { await park(sql, l, 'blocked', e.message); return 'blocked'; }
       if (e instanceof NeedsDecision) { await park(sql, l, 'waiting', `founder decision ${e.decisionId}: ${e.reason}`); return 'waiting'; }
       if (e instanceof ToolDenied) { await fail(sql, l, e.message, { retryable: false, outcome: 'denied' }); return 'denied'; }
       if (e instanceof NoProvider) { await fail(sql, l, e.message, { retryAt: e.retryAt, refundAttempt: true, outcome: 'provider_limited' }); return 'provider_wait'; }

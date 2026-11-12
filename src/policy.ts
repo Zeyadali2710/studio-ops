@@ -61,7 +61,8 @@ export async function authorize(tx: Tx, q: AuthzRequest): Promise<AuthzResult> {
     AND (effective_from IS NULL OR effective_from <= now()) AND (expires_at IS NULL OR expires_at > now())
     AND (${q.department} = ANY(departments) OR '*' = ANY(departments)) AND ${q.env} = ANY(environments) ORDER BY version DESC`;
   const fit = candidates.filter((p) => p.tools.some((t) => matches(t, q.tool)) && scopeFits(p, q, role.seniority));
-  const active = fit.filter((p) => p.status === 'active');
+  // Deny-overrides: an exception policy covering the action wins over any execute policy.
+  const active = fit.filter((p) => p.status === 'active').sort((a, b) => Number(b.autonomy === 'exception') - Number(a.autonomy === 'exception'));
   for (const p of active) {
     if (p.autonomy === 'observe' || p.autonomy === 'draft') continue;
     if (p.autonomy === 'exception') return { ok: false, reason: `policy ${p.name}@${p.version} requires a founder decision for each action`, proposed: p };

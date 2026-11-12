@@ -20,6 +20,10 @@ import { DEPARTMENTS } from './org.ts';
 
 declare module 'fastify' { interface FastifyRequest { session: Session | null; token?: string } }
 
+/** Same-origin path only; anything else (//host, /\host, absolute URLs, junk) goes to the overview. */
+export function safePath(p: string | undefined, fallback = '/overview'): string {
+  try { const u = new URL(String(p ?? ''), 'http://ops.local'); return u.origin === 'http://ops.local' ? u.pathname + u.search : fallback; } catch { return fallback; }
+}
 const cookies = (h?: string) => Object.fromEntries((h ?? '').split(';').map((c) => c.trim().split('=')).filter((p) => p.length === 2).map(([k, v]) => [k, decodeURIComponent(v!)]));
 
 export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
@@ -30,6 +34,11 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   app.addHook('onRequest', async (req) => {
     req.token = cookies(req.headers.cookie).ops_sid;
     req.session = await sessionFor(sql, req.token);
+  });
+  app.setErrorHandler((err: any, _req, reply) => {
+    if (err?.code === '22P02') return reply.code(404).send('Not found');
+    console.error('[http]', err?.message);
+    return reply.code(err?.statusCode ?? 500).send(err?.statusCode && err.statusCode < 500 ? err.message : 'Internal error');
   });
   app.addHook('onSend', async (_req, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff'); reply.header('Referrer-Policy', 'same-origin'); reply.header('X-Frame-Options', 'DENY');
@@ -53,7 +62,7 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     if (!s || !roles.includes(s.role)) return reply.code(404).send('Not found');
     if (!body.csrf || body.csrf !== s.csrf) return reply.code(403).send('CSRF token missing or wrong');
     const back = await fn(req, s);
-    return reply.redirect(back ?? (req.headers.referer && new URL(req.headers.referer).pathname) ?? '/overview', 303);
+    return reply.redirect(back ?? safePath(req.headers.referer ? (() => { try { return new URL(req.headers.referer!).pathname; } catch { return undefined; } })() : undefined), 303);
   };
 
   app.get('/health', async () => ({ status: 'ok' }));
@@ -69,11 +78,10 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     <p><label>Authenticator code<br><input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required></label></p><button class="primary">Sign in</button></form></section>`)));
   app.post('/login', async (req, reply) => {
     const b = req.body as Record<string, string>;
-    const r = await login(sql, String(b.id ?? ''), String(b.password ?? ''), String(b.code ?? ''));
+    const r = await login(sql, String(b.id ?? ''), String(b.password ?? ''), String(b.code ?? ''), req.ip);
     if (!r) return reply.code(401).type('text/html').send(layout('Sign in', null, '/login', html`<p>Those details did not match. <a href="/login">Try again</a>.</p>`));
     reply.header('Set-Cookie', `ops_sid=${r.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${o.secureCookies ? '; Secure' : ''}`);
-    const next = String(b.next ?? '/overview');
-    return reply.redirect(next.startsWith('/') && !next.startsWith('//') ? next : '/overview', 303);
+    return reply.redirect(safePath(b.next), 303);
   });
   app.post('/logout', act(async (req) => { if (req.token) await logout(sql, req.token); return '/login'; }, ['founder', 'accountant', 'legal', 'viewer']));
 
@@ -130,7 +138,7 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     const timer = setInterval(async () => {
       try {
         const rows = await sql<{ id: string; at: Date; actor: string; action: string; result: string; case_id: string | null }[]>`SELECT id, at, actor, action, result, case_id FROM audit WHERE id > ${last} ORDER BY id LIMIT 50`;
-        for (const r of rows) { last = Number(r.id); reply.raw.write(`id: ${r.id}\nevent: activity\ndata: ${JSON.stringify({ at: r.at, actor: r.actor, action: r.action, result: r.result, case: s.role === 'founder' ? r.case_id : null })}\n\n`); }
+        for (const r of rows) { last = Number(r.id); reply.raw.write(`id: ${r.id}\nevent: activity\ndata: ${JSON.stringify({ at: r.at, actor: r.action.startsWith('auth.') ? 'auth' : r.actor, action: r.action, result: r.result, case: s.role === 'founder' ? r.case_id : null })}\n\n`); }
         reply.raw.write(': ping\n\n');
       } catch { /* the next tick retries */ }
     }, 2000);
@@ -173,7 +181,10 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     await sql`UPDATE integrations SET paused = ${op === 'pause'} WHERE id = ${id}`;
     await audit(sql, { actor: s.userId, action: `integration.${op}`, result: 'ok', resource: id });
   }));
-  app.post('/work-orders/:id/retry', act(async (req, s) => { await resume(sql, (req.params as any).id, s.userId); await sql`UPDATE work_orders SET attempts = 0 WHERE id = ${(req.params as any).id}`; }));
+  app.post('/work-orders/:id/retry', act(async (req, s) => {
+    const [w] = await sql`UPDATE work_orders SET attempts = 0 WHERE id = ${(req.params as any).id} AND status IN ('failed','blocked','waiting') RETURNING 1`;
+    if (w) await resume(sql, (req.params as any).id, s.userId);
+  }));
   app.post('/work-orders/:id/cancel', act(async (req, s) => { await requestCancel(sql, (req.params as any).id, s.userId); }));
   app.post('/cases/:id/assign', act(async (req, s) => { await mutateCase(sql, (req.params as any).id, async () => ({ owner: String((req.body as any).owner).slice(0, 64) }), s.userId, 'assigned by founder'); }));
   app.post('/cases/:id/reject', act(async (req, s) => {
@@ -218,8 +229,9 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     const secret = process.env[secretEnv];
     const sig = String(req.headers[header] ?? '');
     if (!secret || !sig) return false;
-    const want = createHmac('sha256', secret).update((req as any).rawBody ?? '').digest('hex');
-    return want.length === sig.replace(/^sha256=/, '').length && timingSafeEqual(Buffer.from(want), Buffer.from(sig.replace(/^sha256=/, '')));
+    const want = Buffer.from(createHmac('sha256', secret).update((req as any).rawBody ?? '').digest('hex'));
+    const got = Buffer.from(sig.replace(/^sha256=/, ''));
+    return want.length === got.length && timingSafeEqual(want, got);
   };
   app.post('/hooks/inbound-email', async (req, reply) => {
     if (!verified(req, 'INBOUND_WEBHOOK_SECRET', 'x-ops-signature')) return reply.code(401).send();
@@ -246,8 +258,6 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
 /** After a policy is approved, work that was waiting only on that policy can run. */
 async function resumeWaitingFor(sql: Sql, by: string) {
   const rows = await sql<{ id: string }[]>`SELECT id FROM work_orders WHERE status = 'waiting' AND wait_reason LIKE '%is proposed, not approved%'`;
-  for (const r of rows) {
-    await sql`UPDATE decisions SET status = 'approved', decided_by = ${by}, decided_at = now(), note = 'covered by the newly approved standing policy' WHERE work_order_id = ${r.id} AND status = 'pending'`;
-    await resume(sql, r.id, by);
-  }
+  // Only resume: authorize() passes where the new policy covers the action; anything else re-parks on its own pending decision.
+  for (const r of rows) await resume(sql, r.id, by);
 }
