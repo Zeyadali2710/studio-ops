@@ -85,6 +85,8 @@ export function claudeCli(bin = process.env.CLAUDE_BIN ?? 'claude'): ModelProvid
       const text = String(out?.result ?? r.stdout + r.stderr);
       if (!out || out.is_error || r.code !== 0) {
         if (LIMIT_RE.test(text)) throw new ProviderLimited('claude-cli', limitReset(text), text.slice(0, 300));
+        // Killed by us (shutdown, cancellation, job timeout): the provider is fine; the step is retried.
+        if (r.code === 143 || r.code === 130 || job.signal?.aborted) throw new Error(`claude-cli interrupted (exit ${r.code})`);
         throw new ProviderDown('claude-cli', text.slice(0, 300) || `exit ${r.code}`);
       }
       return { text, costUsd: Number(out.total_cost_usd ?? 0), tokensIn: Number(out.usage?.input_tokens ?? 0), tokensOut: Number(out.usage?.output_tokens ?? 0), model: job.model };
