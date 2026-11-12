@@ -42,7 +42,11 @@ export const DEFAULT_REPOS: Record<string, RepoConfig> = {
     scanners: ['studio-tasks', 'a11y'], deploy: 'policy',
   },
 };
-export async function repos(tx: Tx): Promise<Record<string, RepoConfig>> { return { ...DEFAULT_REPOS, ...(await getSetting(tx, 'repos', {})) }; }
+/** Settings override defaults; a repo set to null is disabled. */
+export async function repos(tx: Tx): Promise<Record<string, RepoConfig>> {
+  const merged: Record<string, RepoConfig | null> = { ...DEFAULT_REPOS, ...(await getSetting(tx, 'repos', {})) };
+  return Object.fromEntries(Object.entries(merged).filter(([, v]) => v)) as Record<string, RepoConfig>;
+}
 
 const CRITICAL = /(^|\/)(payments?|auth|migrations?|ledger|refunds?|payouts?|webhooks?)(\/|\.|$)/i;
 const FRONTEND = /^(apps\/(customer|business)|packages\/ui)\/|\.tsx$/;

@@ -25,7 +25,7 @@ export function makeFixtureRepo(o: { fixHours?: boolean } = {}): string {
 
 export async function useFixture(sql: Sql, path: string) {
   process.env.OPS_VAR_DIR ??= mkdtempSync(join(tmpdir(), 'ops-var-'));
-  await setSetting(sql, 'repos', { fixture: { path, env: 'synthetic', base: 'main', checks: ['node --test'], smoke: 'node scripts/smoke.mjs', discover: [{ id: 'tests', cmd: 'node --test' }], deploy: 'local' } }, 'test');
+  await setSetting(sql, 'repos', { studio: null, fixture: { path, env: 'synthetic', base: 'main', checks: ['node --test'], smoke: 'node scripts/smoke.mjs', discover: [{ id: 'tests', cmd: 'node --test' }], deploy: 'local' } }, 'test');
   await setSetting(sql, 'support.default_repo', 'fixture', 'test');
 }
 

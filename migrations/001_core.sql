@@ -449,7 +449,7 @@ CREATE TABLE fin_lines (
   amount_cents bigint NOT NULL,
   currency    text NOT NULL DEFAULT 'AUD',
   occurred_on date NOT NULL,
-  UNIQUE (import_id, ref, kind)
+  UNIQUE (import_id, source, ref, kind)
 );
 CREATE TABLE financial_snapshots (
   id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
