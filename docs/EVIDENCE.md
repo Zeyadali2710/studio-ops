@@ -49,3 +49,8 @@ A separate security reviewer agent (fresh context, read-only) audited the code. 
 | Low | Webhook replay (no timestamp/nonce); Resend lookup after 24h; approved decisions reusable for 24h | Open: BACKLOG OPS-SEC-01 | — |
 
 After the fixes: `pnpm test` 30/30 (stable across repeated runs; the earlier flake was a TOTP window), `pnpm acceptance` 21/21. The two Studio tasks whose evidence predates the hardening were reset and rerun under the new pipeline.
+
+## After hardening (13 Nov 2026)
+- **DOC-003 reran under the hardened pipeline** (fresh workspace in the temp dir, no model shell, home-folder deny rules) and reached `ready_to_merge`: branch `ops/3d16d6ee` at 48c7a84 on top of GitHub `main` 7f0349a, saved as `var/bundles/ops_3d16d6ee.bundle`. The change sets the inventory headline to 146 screens (69 customer, 67 business, 10 shared). I checked it by counting the document's screen headings: main's 147/70 was wrong. It merges once the GitHub integration exists (OPS-INT-GH).
+- **Docker sandbox on Studio:** `pnpm install --frozen-lockfile` (network allowed) then `pnpm typecheck` and `pnpm lint` (no network), all inside `node:22.23.2-bookworm-slim` with only the clone mounted: pass in 105 s. Studio tasks now default to the sandbox (`test/security.test.ts` checks no network and no host home folder).
+- Bugs fixed while running: reused idempotency keys on rescheduling (stuck case; now self-healed and tested); release retries failed to find their row (now an upsert); our own SIGTERM recorded as a provider outage (now treated as an interruption).

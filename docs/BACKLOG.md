@@ -28,7 +28,7 @@ Pick order for the next session: the top READY item, unless a BLOCKED-EXT item w
 |---|---|---|
 | OPS-ENG-06 | Studio PR creation in `eng.release` behind a proposed `studio-pull-requests` policy (needs OPS-INT-GH) | A verified Studio task opens a PR with diff, review and QA evidence in the body |
 | OPS-ENG-07 | Run Studio's DB suites (`TZ=UTC pnpm --filter @studio/db test`, then api) sequentially against the synthetic test DB inside task clones | Ops checks match Studio CI for touched packages |
-| OPS-ENG-08 | Container sandbox for checks and coding workers (today: temp-dir clones, home-folder deny rules, no model shell, tamper checks; checks still run as your user; spec §4) | `docker run` with a read-only mount of the clone, no network except the npm registry, memory limit |
+| OPS-ENG-08 | DONE for checks (Docker sandbox, Studio default). Remaining: run the Claude CLI session itself in a container (needs a container-side login) | `docker run` with a read-only mount of the clone, no network except the npm registry, memory limit |
 | OPS-ENG-09 | Approve/reject of in-flight Studio tasks from `/engineering` pushes results back into Studio `ai/TASKS.md` (after INSTRUCTION_CONFLICTS C2 is accepted) | Merged Ops work appears in Studio state |
 | OPS-PRIV-01 | Retention for restricted customer evidence in Ops (erasure parity with Studio) | Your privacy decision recorded; an erasure event purges Ops copies |
 | OPS-EVAL-01 | Evaluation set from redacted historical Studio cases (spec §7): UI bug, payment anomaly, privacy complaint, ambiguous ticket, injection, provider outage | Routing accuracy, false escalations, cost, recorded weekly by `knowledge.scorecards` |
