@@ -229,7 +229,10 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     const secret = process.env[secretEnv];
     const sig = String(req.headers[header] ?? '');
     if (!secret || !sig) return false;
-    const want = Buffer.from(createHmac('sha256', secret).update((req as any).rawBody ?? '').digest('hex'));
+    // Signature covers "<unix seconds>.<raw body>"; requests older than 5 minutes are replays.
+    const ts = Number(req.headers['x-ops-timestamp']);
+    if (!Number.isFinite(ts) || Math.abs(Date.now() / 1000 - ts) > 300) return false;
+    const want = Buffer.from(createHmac('sha256', secret).update(`${ts}.${(req as any).rawBody ?? ''}`).digest('hex'));
     const got = Buffer.from(sig.replace(/^sha256=/, ''));
     return want.length === got.length && timingSafeEqual(want, got);
   };
@@ -238,7 +241,11 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     const b = req.body as { messageId: string; inReplyTo?: string; text: string; subject?: string };
     // Replies to an existing thread attach to the same case via the provider thread reference.
     const [thread] = b.inReplyTo ? await sql<{ case_id: string }[]>`SELECT case_id FROM actions WHERE provider_ref = ${b.inReplyTo}` : [];
-    if (thread) { await note(sql, thread.case_id, 'customer', 'customer.reply', { messageId: b.messageId, text: String(b.text).slice(0, 4000) }); return { attached: thread.case_id }; }
+    if (thread) {
+      const [seen] = await sql`SELECT 1 FROM case_events WHERE case_id = ${thread.case_id} AND kind = 'customer.reply' AND body->>'messageId' = ${b.messageId}`;
+      if (!seen) await note(sql, thread.case_id, 'customer', 'customer.reply', { messageId: b.messageId, text: String(b.text).slice(0, 4000) });
+      return { attached: thread.case_id, duplicate: !!seen };
+    }
     await intakeSupport(sql, { externalId: b.messageId, source: 'email', topic: 'other', message: `${b.subject ?? ''}\n${b.text}`.slice(0, 4000) });
     return { ok: true };
   });

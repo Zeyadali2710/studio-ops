@@ -109,3 +109,18 @@ test('audit CSV neutralises spreadsheet formulas', async () => {
   assert.equal(r.statusCode, 200);
   assert.match(r.body, /"'=HYPERLINK\(""x""\)"/);
 });
+
+test('signed webhooks: valid once inside the window, stale or unsigned refused, replies deduped', async () => {
+  const { createHmac } = await import('node:crypto');
+  process.env.INBOUND_WEBHOOK_SECRET = 'whsec-test';
+  const send = (body: object, ts = Math.floor(Date.now() / 1000), secret = 'whsec-test') => {
+    const raw = JSON.stringify(body);
+    return app.inject({ method: 'POST', url: '/hooks/inbound-email', payload: raw, headers: { 'content-type': 'application/json', 'x-ops-timestamp': String(ts), 'x-ops-signature': createHmac('sha256', secret).update(`${ts}.${raw}`).digest('hex') } });
+  };
+  assert.equal((await send({ messageId: 'm1', text: 'my booking is wrong' })).statusCode, 200);
+  assert.equal((await send({ messageId: 'm2', text: 'x' }, Math.floor(Date.now() / 1000) - 600)).statusCode, 401, 'stale');
+  assert.equal((await send({ messageId: 'm3', text: 'x' }, undefined, 'wrong')).statusCode, 401, 'bad signature');
+  await send({ messageId: 'm1', text: 'my booking is wrong' });
+  const [{ n }] = await sql<{ n: number }[]>`SELECT count(*)::int n FROM cases WHERE source = 'email' AND source_external_id = 'm1'`;
+  assert.equal(n, 1);
+});
