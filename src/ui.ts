@@ -118,7 +118,7 @@ pre.json, pre.log { background:var(--muted-bg); padding:10px; border-radius:8px;
 .timeline { list-style:none; padding:0; margin:0; } .timeline li { padding:6px 0; border-bottom:1px solid var(--line); }
 .chat { display:flex; flex-direction:column; gap:8px; } .msg { padding:8px 10px; border-radius:8px; background:var(--muted-bg); white-space:pre-wrap; } .msg.me { background:var(--info-bg); }
 .filters { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
-.explain { padding:8px 10px; border-left:3px solid var(--accent); background:var(--muted-bg); border-radius:4px; }
+.explain { padding:8px 10px; border:1px solid var(--line); background:var(--muted-bg); border-radius:8px; }
 @media (max-width: 760px) {
   .shell { grid-template-columns: 1fr; } .side { position:static; height:auto; border-right:0; border-bottom:1px solid var(--line); }
   .side ul { display:flex; flex-wrap:wrap; gap:4px; } main { padding:16px; }
