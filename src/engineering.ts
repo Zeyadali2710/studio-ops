@@ -32,12 +32,14 @@ export const varDir = () => process.env.OPS_VAR_DIR ?? join(import.meta.dirname,
 
 export interface RepoConfig {
   path: string; env: 'synthetic' | 'staging'; base?: string;
+  /** Clone source for task workspaces. 'origin' = the local checkout's origin remote, so tasks start from current main, not a stale local branch. */
+  remote?: string;
   setup?: string[]; checks: string[]; smoke?: string;
   discover?: { id: string; cmd: string }[]; scanners?: string[]; deploy: 'local' | 'policy';
 }
 export const DEFAULT_REPOS: Record<string, RepoConfig> = {
   studio: {
-    path: process.env.STUDIO_REPO ?? '/Users/zeyad/Desktop/Projects/Studio', env: 'staging', base: 'main',
+    path: process.env.STUDIO_REPO ?? '/Users/zeyad/Desktop/Projects/Studio', env: 'staging', base: 'main', remote: 'origin',
     setup: ['pnpm install --frozen-lockfile --prefer-offline'], checks: ['pnpm typecheck', 'pnpm lint'],
     scanners: ['studio-tasks', 'a11y'], deploy: 'policy',
   },
@@ -83,16 +85,23 @@ async function git(cwd: string, args: string): Promise<string> {
   return r.out.trim();
 }
 
+/** In a clone only the source's checked-out branch is local; other branches are origin/<name>. */
+export async function resolveBase(ws: string, base: string): Promise<string> {
+  return (await sh(`git rev-parse --verify -q ${base}^{commit}`, ws)).code === 0 ? base : `origin/${base}`;
+}
+
 /** A disposable clone (not a worktree) so the task cannot touch the source checkout; resumable. */
 export async function prepareWorkspace(repo: RepoConfig, woId: string, branch: string, base: string): Promise<string> {
   const ws = join(varDir(), 'workspaces', woId);
   if (existsSync(join(ws, '.git'))) {
-    await git(ws, `checkout -q ${branch}`).catch(() => git(ws, `checkout -q -b ${branch} ${base}`));
+    await git(ws, `checkout -q ${branch}`).catch(async () => git(ws, `checkout -q -b ${branch} ${await resolveBase(ws, base)}`));
     return ws;
   }
   mkdirSync(join(varDir(), 'workspaces'), { recursive: true });
-  await git(varDir(), `clone -q --no-hardlinks ${JSON.stringify(repo.path)} ${JSON.stringify(ws)}`);
-  await git(ws, `checkout -q -b ${branch} ${base}`);
+  const source = repo.remote === 'origin' ? await git(repo.path, 'remote get-url origin') : repo.remote ?? repo.path;
+  // --reference reuses the local checkout's objects, --dissociate keeps the clone independent of it.
+  await git(varDir(), `clone -q ${source === repo.path ? '--no-hardlinks' : `--reference-if-able ${JSON.stringify(repo.path)} --dissociate`} ${JSON.stringify(source)} ${JSON.stringify(ws)}`);
+  await git(ws, `checkout -q -b ${branch} ${await resolveBase(ws, base)}`);
   await git(ws, 'config user.email ops@studio.local');
   await git(ws, 'config user.name "Studio Ops"');
   return ws;
@@ -374,7 +383,7 @@ async function implement(ctx: Ctx): Promise<Record<string, unknown>> {
   await ctx.tool('repo.write.owned', { env, resource: { repo: wo.scope.repo, paths: owned }, action: { case: wo.case_id, branch: wo.scope.branch, owned } }, async () => null);
 
   const ws = await prepareWorkspace(repo, wo.id, wo.scope.branch, wo.scope.base);
-  const base = p.baseSha ?? await git(ws, `rev-parse ${wo.scope.base}`);
+  const base = p.baseSha ?? await git(ws, `rev-parse ${await resolveBase(ws, wo.scope.base)}`);
   if (!p.baseSha) await saveProgress(sql, lease, { baseSha: base, workspace: ws });
   if (!p.setupDone && repo.setup?.length) {
     const s = await runChecks(ws, repo.setup);
