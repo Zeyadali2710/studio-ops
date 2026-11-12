@@ -539,15 +539,18 @@ async function growthPublish(ctx: Ctx): Promise<Record<string, unknown>> {
       FROM campaign_items i JOIN campaigns c ON c.id = i.campaign_id LEFT JOIN contacts ct ON ct.id = i.contact_id
      WHERE i.state IN ('scheduled','ambiguous') AND i.scheduled_for <= now() AND c.status IN ('approved','running') ORDER BY i.scheduled_for LIMIT 50`;
   let sent = 0; let rejected = 0;
+  // Rejections first, for every due item, so a send that waits on a decision cannot hide a suppression.
+  const eligible = [];
   for (const i of due) {
     const reason = i.contact_id && i.suppressed ? 'contact is suppressed' : i.contact_id && (!i.consent_basis || i.consent_basis === 'none') ? 'no recorded consent or lawful basis' : !i.claims_checked ? 'claims not checked' : null;
-    if (reason) {
-      await sql`UPDATE campaign_items SET state = 'rejected', reject_reason = ${reason} WHERE id = ${i.id}`;
-      await audit(sql, { actor: wo.role, action: 'campaign.send_rejected', result: 'denied', workOrderId: wo.id, resource: i.id, detail: { reason } });
-      rejected++; continue;
-    }
+    if (!reason) { eligible.push(i); continue; }
+    await sql`UPDATE campaign_items SET state = 'rejected', reject_reason = ${reason} WHERE id = ${i.id}`;
+    await audit(sql, { actor: wo.role, action: 'campaign.send_rejected', result: 'denied', workOrderId: wo.id, resource: i.id, detail: { reason } });
+    rejected++;
+  }
+  for (const i of eligible) {
     const tool = i.channel === 'email' ? 'outreach.send' : 'post.publish';
-    const r = await ctx.tool(tool, { env: 'production', integration: i.channel === 'email' ? 'resend' : 'social-channel', action: { campaign: i.campaign_id, item: i.id }, impact: `Publish campaign item ${i.id.slice(0, 8)}` },
+    const r = await ctx.tool(tool, { env: 'production', integration: i.channel === 'email' ? 'resend' : 'social-channel', action: { campaign: i.campaign_id }, impact: `Publish items of campaign ${i.campaign_id.slice(0, 8)} under its approved policy` },
       () => performAction(sql, { key: `campaign:${i.id}`, kind: tool, target: i.channel, payload: { content: i.content, contact: i.contact_id }, workOrderId: wo.id, actor: wo.role }, i.channel === 'email' ? emailProvider(sql) : socialProvider(sql)));
     await sql`UPDATE campaign_items SET state = 'sent', action_id = (SELECT id FROM actions WHERE idempotency_key = ${`campaign:${i.id}`}) WHERE id = ${i.id}`;
     if (!r.duplicate) sent++;
