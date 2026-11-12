@@ -182,6 +182,10 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     await sql`UPDATE work_orders SET cancel_requested = true, status = CASE WHEN status IN ('queued','waiting','blocked') THEN 'cancelled' ELSE status END WHERE case_id = ${id} AND status NOT IN ('succeeded','failed','cancelled')`;
     await sql`DELETE FROM file_reservations WHERE work_order_id IN (SELECT id FROM work_orders WHERE case_id = ${id})`;
   }));
+  app.post('/cases/:id/approve', act(async (req, s) => {
+    await mutateCase(sql, (req.params as any).id, async (c) => c.kind === 'eng_proposal' ? { data: { approvedBy: s.userId } } : null, s.userId, 'proposal approved by founder');
+    await enqueue(sql, { idemKey: `approve-plan:${(req.params as any).id}`, department: 'engineering', kind: 'eng.plan', role: 'eng.cto', priority: 5, input: { trigger: 'founder approval' } });
+  }));
   app.post('/cases/:id/link', act(async (req, s) => {
     const other = String((req.body as any).other ?? '');
     const [o] = await sql<{ id: string }[]>`SELECT id FROM cases WHERE id::text LIKE ${other + '%'} LIMIT 1`;

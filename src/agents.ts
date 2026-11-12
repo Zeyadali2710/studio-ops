@@ -62,7 +62,9 @@ export function claudeCli(bin = process.env.CLAUDE_BIN ?? 'claude'): ModelProvid
     id: 'claude-cli', family: 'anthropic',
     async available() { try { return (await exec(bin, ['--version'], { timeoutMs: 15_000 })).code === 0; } catch { return false; } },
     async run(job) {
-      const args = ['-p', '--output-format', 'json', '--model', job.model, '--no-session-persistence', '--permission-mode', job.permissionMode ?? 'default'];
+      // local settings only: no user plugins, hooks or MCP servers inside a worker; project CLAUDE.md still loads.
+      const args = ['-p', '--output-format', 'json', '--model', job.model, '--no-session-persistence', '--permission-mode', job.permissionMode ?? 'default',
+        '--setting-sources', 'local', '--strict-mcp-config'];
       if (job.allowedTools?.length) args.push('--allowedTools', job.allowedTools.join(','));
       if (job.maxBudgetUsd) args.push('--max-budget-usd', String(job.maxBudgetUsd));
       if (job.system) args.push('--append-system-prompt', job.system);
@@ -134,7 +136,7 @@ export const DEFAULT_ROUTING: Record<string, Candidate[]> = {
   critical: [{ provider: 'claude-cli', model: 'opus' }, { provider: 'codex-cli', model: 'gpt-5-codex' }],
 };
 /** Estimated reservation per call, AUD cents; settled to actual after the call. */
-export const TIER_ESTIMATE_CENTS: Record<string, number> = { rules: 0, local: 0, fast: 5, strong: 60, critical: 200 };
+export const TIER_ESTIMATE_CENTS: Record<string, number> = { rules: 0, local: 0, fast: 10, strong: 60, critical: 200 };
 
 export async function candidates(tx: Tx, tier: string, o: { excludeFamily?: string; requireFamilyOtherThan?: string } = {}): Promise<{ eligible: (Candidate & { family: string })[]; skipped: string[]; earliestReset: Date | null }> {
   const routing = await getSetting(tx, 'routing', DEFAULT_ROUTING);

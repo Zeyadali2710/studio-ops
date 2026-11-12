@@ -253,6 +253,9 @@ async function planner(ctx: Ctx): Promise<Record<string, unknown>> {
   // 3. Candidates: open engineering requests (from departments) and open proposals.
   const maxActive = await getSetting(sql, 'engineering.max_active', 2);
   const autoProactive = await getSetting(sql, 'engineering.auto_approve_proactive', true);
+  // Proactive work above this risk waits for the founder's Approve in /engineering; department requests are not limited.
+  const RANK: Record<string, number> = { low: 0, medium: 1, high: 2, critical: 3 };
+  const maxRisk = await getSetting(sql, 'engineering.auto_approve_max_risk', 'low');
   const [{ active }] = await sql<{ active: number }[]>`SELECT count(*)::int AS active FROM cases WHERE department = 'engineering' AND status IN ('scheduled','in_review','verified')`;
   const open = await sql<CaseRow[]>`SELECT * FROM cases WHERE department = 'engineering' AND kind IN ('engineering','eng_proposal') AND status IN ('open','waiting_files') ORDER BY created_at`;
   const ranked = open.map((c) => ({ c, score: (c.kind === 'engineering' ? SOURCE_WEIGHT.department_request! : SOURCE_WEIGHT[c.data.source] ?? 40) + Number(c.data.priority ?? 50) / 10 + ({ P0: -50, P1: -30, P2: 0, P3: 10 } as Record<string, number>)[c.severity]! }))
@@ -261,7 +264,10 @@ async function planner(ctx: Ctx): Promise<Record<string, unknown>> {
   let slots = Math.max(0, maxActive - active);
   for (const { c } of ranked) {
     if (slots === 0) break;
-    if (c.kind === 'eng_proposal' && !autoProactive) { skipped.push(`${c.id}: proactive auto-approval is off`); continue; }
+    if (c.kind === 'eng_proposal' && !c.data.approvedBy) {
+      if (!autoProactive) { skipped.push(`${c.id.slice(0, 8)}: proactive auto-approval is off`); continue; }
+      if ((RANK[c.data.risk] ?? 1) > (RANK[maxRisk] ?? 0)) { skipped.push(`${c.id.slice(0, 8)}: ${c.data.risk}-risk proposal awaits founder approval`); continue; }
+    }
     if (!all[c.data.repo ?? 'studio']) { skipped.push(`${c.id}: unknown repo ${c.data.repo}`); continue; }
     const ok = await scheduleTask(ctx, c);
     if (ok === 'scheduled') { scheduled.push(c.id); slots--; } else { waiting.push(`${c.id}: ${ok}`); }
