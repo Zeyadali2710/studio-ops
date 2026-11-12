@@ -424,7 +424,7 @@ async function implement(ctx: Ctx): Promise<Record<string, unknown>> {
 
   const files = await changedFiles(ws, base);
   await git(ws, 'add -A');
-  await git(ws, `commit -q -m ${JSON.stringify(`${wo.mission.split('\n')[0]!.slice(0, 70)}\n\nStudio Ops work order ${wo.id}`)}`);
+  await git(ws, `commit -q -m ${JSON.stringify(wo.mission.split('\n')[0]!.slice(0, 70).replace(/[`$\\]/g, ''))} -m ${JSON.stringify(`Studio Ops work order ${wo.id}`)}`);
   const commit = await git(ws, 'rev-parse HEAD');
   const evidence = await saveArtifact(sql, { caseId: wo.case_id, workOrderId: wo.id, kind: 'checks', body: checks.results.map((x) => `$ ${x.cmd}\n(exit ${x.code})\n${x.tail}`).join('\n\n') });
   const diff = await git(ws, `diff ${base}..${commit}`);
