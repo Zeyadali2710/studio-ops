@@ -76,3 +76,12 @@ What the setup already gives:
 - The coding worker (`opsworker`) cannot read `.env` or the GitHub App key. It has its own rootless Docker, so `docker run -v /:/host` reaches only its own files.
 - It does hold the Ops database URL. A model with a shell could read work orders, though not secrets: integrations store env-var names, never values. A narrower Postgres role for the worker is a follow-up.
 - `studio-lab`'s `pg_hba` rule for `ops_reader` must change to the VM's Tailscale IP (`tailscale ip -4` on the VM). See `docs/studio-interface/OPS-STUDIO-001.md`.
+
+## Alternative: the homelab (GMKtec NucBox M8), A$0
+
+Host: Ryzen 5 PRO 6650H (6 cores / 12 threads), **16 GB soldered LPDDR5 (cannot be upgraded)**, 512 GB NVMe, one spare M.2 slot. Proxmox runs `studio-lab` as a 4 GB LXC (it uses about 0.4 GB).
+Measured Ops need (`docs/MEASUREMENTS.md`): service 60 MB, Postgres ~200 MB, Claude CLI ~190 MB per session, one coding job peaks at 1.8 GB, and Studio's jest suite ~1 GB per sandbox container.
+
+Plan: one **Proxmox VM** (a VM rather than an LXC, so rootless Docker works without nesting tweaks). Ubuntu 24.04 amd64, **6 GB RAM, 4 vCPU, 64 GB disk**, `OPS_SANDBOX_MEMORY=3g`. Then follow steps 2–4 above (setup.sh handles amd64).
+Fit: Proxmox ~1.5 GB + studio-lab 4 GB + Ops 6 GB = 11.5 GB, leaving ~4.5 GB for the other guests (lifeos, lifeos-vm, job-agent). If those need more, shrink studio-lab to 3 GB first.
+What you give up compared with the cloud: it stops during home power or internet outages (a UPS for the mini PC and router covers short ones), and a heavy job can slow staging (both run on the same 6 cores).

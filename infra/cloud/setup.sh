@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-time setup of a fresh Ubuntu 24.04 arm64 VM for Studio Ops (see README.md).
+# One-time setup of a fresh Ubuntu 24.04 VM (arm64 cloud, or amd64 e.g. a Proxmox VM on the homelab) for Studio Ops (see README.md).
 #   sudo bash setup.sh            # safe to re-run
 # Two unix users:
 #   ops       dashboard, supervisor, department workers. Owns .env and the GitHub App key.
@@ -13,13 +13,15 @@ NODE_VERSION=22.23.2
 ROOT=/srv/studio-ops            # code + .env (owner ops)
 SHARED=/srv/ops-shared          # var/ (artifacts) and ws/ (task clones), group ops
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+ARCH=$(dpkg --print-architecture)   # arm64 | amd64
+case "$ARCH" in arm64) NODE_ARCH=arm64 ;; amd64) NODE_ARCH=x64 ;; *) echo "unsupported arch $ARCH"; exit 1 ;; esac
 
 apt-get update -q
 apt-get install -yq ca-certificates curl git jq uidmap dbus-user-session postgresql postgresql-contrib unattended-upgrades
 
 # Node (pinned, official arm64 build) and pnpm via corepack.
 if [ "$(node -v 2>/dev/null)" != "v$NODE_VERSION" ]; then
-  curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-arm64.tar.xz" | tar -xJ -C /usr/local --strip-components=1
+  curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-$NODE_ARCH.tar.xz" | tar -xJ -C /usr/local --strip-components=1
 fi
 corepack enable
 
@@ -27,7 +29,7 @@ corepack enable
 if ! command -v dockerd-rootless-setuptool.sh >/dev/null; then
   install -m 0755 -d /etc/apt/keyrings
   curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-  echo "deb [arch=arm64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release; echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list
+  echo "deb [arch=$ARCH signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release; echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list
   apt-get update -q && apt-get install -yq docker-ce docker-ce-cli docker-ce-rootless-extras
   systemctl disable --now docker.service docker.socket
 fi
