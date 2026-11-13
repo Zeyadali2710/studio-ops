@@ -7,7 +7,7 @@
  *   node src/main.ts enqueue <kind> [json-input]
  *   node src/main.ts demo           load labelled demo fixtures
  */
-import { existsSync } from 'node:fs';
+import { accessSync, constants } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { connect } from './db.ts';
@@ -24,7 +24,9 @@ import { KIND_DEPARTMENT, KIND_ROLE } from './org.ts';
 
 const envFile = join(import.meta.dirname, '..', '.env');
 // The coding worker runs as a user that cannot read .env (infra/cloud); it gets its env from systemd instead.
-if (existsSync(envFile)) try { process.loadEnvFile(envFile); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EACCES') throw e; }
+// loadEnvFile reports an unreadable file as ENOENT, so check readability first.
+const readable = (f: string) => { try { accessSync(f, constants.R_OK); return true; } catch { return false; } };
+if (readable(envFile)) process.loadEnvFile(envFile);
 
 const [mode = 'all', ...args] = process.argv.slice(2);
 const sql = connect(undefined, Number(process.env.OPS_DB_POOL ?? 12));
