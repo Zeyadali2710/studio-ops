@@ -20,7 +20,7 @@ Every claim names its command or record. Re-run: `pnpm typecheck && pnpm lint &&
 | X-04 worker crash | `scenarios.test.ts`: worker A sends and dies; lease recovered; worker B resumes from A's progress, finds the confirmed action, provider called once; A's late write refused (`lease lost`); runs: A `lease_lost`, B `succeeded` |
 | X-05 usage limit | `scenarios.test.ts`: primary limited until reset → fallback provider completes; with no fallback the task is requeued at the reset time with progress kept and no attempt spent |
 | X-06 restart | `scenarios.test.ts`: every department's queue drains after lease recovery; no business schedule fires twice in a period. **Also live:** the service was stopped and restarted four times on 12–13 Nov; the in-flight implement order returned to the queue with progress, then ran |
-| X-07 terminal closed | **Blocked on you:** `scripts/service.sh install` (LaunchAgent) was refused by the session permission check. Until then the service runs as a session process. |
+| X-07 terminal closed | Founder installed the LaunchAgent on 13 Nov (`scripts/service.sh install`). Service runs under launchd (`state = running`), restarts on crash/login, and is independent of any terminal or Claude session; an advisor question answered from launchd via the Claude CLI (`answered (claude-cli/haiku)`). First attempt exited 78 (macOS privacy blocks launchd opening files in ~/Desktop); logs and working directory moved to `~/Library/Logs/studio-ops` and `$HOME`. |
 | X-08 dashboard | `test/server.test.ts` renders all 16 routes from live state; live instance at http://127.0.0.1:4600 shows activity (SSE), per-department costs and states, and blocked actions (waiting work orders and their decisions) |
 
 ## Live operation (dev database, 12–13 Nov)

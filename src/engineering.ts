@@ -112,6 +112,8 @@ export async function prepareWorkspace(repo: RepoConfig, woId: string, branch: s
     await git(ws, `fetch -q ${JSON.stringify(url)} ${base}:refs/remotes/upstream/${base}`);
   }
   await git(ws, `checkout -q -b ${branch} ${await resolveBase(ws, base)}`);
+  // Package-manager output is never part of a change (pnpm may put its store inside the clone on another volume).
+  writeFileSync(join(ws, '.git', 'info', 'exclude'), '.pnpm-store/\nnode_modules/\n.turbo/\n', { flag: 'a' });
   await git(ws, 'config user.email ops@studio.local');
   await git(ws, 'config user.name "Studio Ops"');
   return ws;

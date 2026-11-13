@@ -7,7 +7,6 @@ Pick order for the next session: the top READY item, unless a BLOCKED-EXT item w
 
 | ID | What it unblocks | Your next action |
 |---|---|---|
-| OPS-INFRA-00 | X-07: Ops keeps running after you close Claude and the terminal | Run `! scripts/service.sh install` in this project (a macOS LaunchAgent; remove with `scripts/service.sh uninstall`). It was refused by the session's permission check because it is a persistent change to your machine. |
 | OPS-STUDIO-001 | Automatic Studio support ingestion (spec §10) | Approve decision "Studio migration 0049" in `/decisions`; then create the `ops_reader` role (runbook in `docs/studio-interface/OPS-STUDIO-001.md`) and put `STUDIO_SUPPORT_DATABASE_URL` in `studio-ops/.env` |
 | OPS-ENG-DEP | Dependency fixes for 13 Studio modules (high/critical advisories) | In `/engineering`, Approve the dependency requests you want (they run `pnpm update/install`, so each needs your yes) |
 | OPS-POL-01 | Unattended customer replies, Studio merges and staging deploys, posting and outreach | Review `docs/STANDING_POLICIES.md`, then approve the policies you accept in `/decisions` |

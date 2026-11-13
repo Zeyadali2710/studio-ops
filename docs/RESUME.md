@@ -7,7 +7,7 @@
 docker compose up -d            # Ops Postgres on 127.0.0.1:54330
 node src/main.ts migrate        # idempotent
 node src/main.ts all            # dashboard http://127.0.0.1:4600 + supervisor + 3 department workers + 1 coding worker
-scripts/service.sh install      # run as a LaunchAgent (survives closing the terminal) — needs your go-ahead
+scripts/service.sh status|restart|logs   # installed 13 Nov as a LaunchAgent; logs in ~/Library/Logs/studio-ops
 ```
 Login: `var/founder-credentials.txt` (mode 600). Add users with `node src/main.ts user:add <id> <founder|accountant|legal|viewer>`.
 
@@ -18,12 +18,12 @@ Login: `var/founder-credentials.txt` (mode 600). Add users with `node src/main.t
 - `src/server.ts`, `src/dashboard.ts`, `src/ui.ts`, `src/auth.ts` dashboard · `policies/standing.json` policy defaults · `migrations/` schema
 
 ## State at handoff (13 Nov 2026)
-- All local suites green (`EVIDENCE.md`). X-01…X-06 proven by tests, X-02 and X-06 also live. X-07 waits on `scripts/service.sh install`.
+- All local suites green (`EVIDENCE.md`). X-01…X-06 proven by tests, X-02 and X-06 also live. X-07 done: the LaunchAgent runs it.
 - Live work: Engineering is working through Studio READY tasks and 13 grouped dependency-advisory requests, one coding job at a time. Nothing reaches Studio `main` or staging without your decision.
 - Decisions waiting: OPS-STUDIO-001, the demo reconciliation difference, policy exceptions for proposed policies (replies, posting).
 
 ## Next
-1. Founder actions in `BACKLOG.md` "Blocked on you" (top: service install, policies, Codex, GitHub App).
+1. Founder actions in `BACKLOG.md` "Blocked on you" (top: policies, Codex, GitHub App).
 2. Then the READY items in `BACKLOG.md` in order.
 3. Proposed Studio instruction changes: `INSTRUCTION_CONFLICTS.md` (C1–C3 need your yes).
 

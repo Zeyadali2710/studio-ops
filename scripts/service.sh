@@ -6,7 +6,8 @@ set -eu
 LABEL=com.studio-ops.service
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-LOGDIR="$ROOT/var/log"
+# Outside ~/Desktop: macOS privacy controls stop background agents opening files there.
+LOGDIR="$HOME/Library/Logs/studio-ops"
 NODE=$(realpath "$(command -v node)")  # resolve fnm/nvm per-shell shims to the real binary
 PATHS="$(dirname "$NODE"):$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 case "${1:-status}" in
@@ -18,7 +19,7 @@ case "${1:-status}" in
 <plist version="1.0"><dict>
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key><array><string>$NODE</string><string>$ROOT/src/main.ts</string><string>all</string></array>
-  <key>WorkingDirectory</key><string>$ROOT</string>
+  <key>WorkingDirectory</key><string>$HOME</string>
   <key>EnvironmentVariables</key><dict><key>PATH</key><string>$PATHS</string><key>HOME</key><string>$HOME</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

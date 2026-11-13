@@ -34,12 +34,12 @@ Evidence names a test (`test/…`), an acceptance scenario (`tests/acceptance/�
 |---|---|---|---|
 | P-01 | Every department: persistent queue, subscriptions, schedules, owner, heartbeat, retry policy, recovery | `/departments` shows all 7 fields per department; `test/departments.test.ts` | DONE |
 | P-02 | Work resumes after restart, worker failure, provider interruption | acceptance "restart recovers", "worker crash", "provider limit" | DONE |
-| P-03 | Orchestrators accept work at any hour without a founder session | supervisor runs as a launchd/systemd service | BLOCKED-EXT (OPS-INFRA-00) |
+| P-03 | Orchestrators accept work at any hour without a founder session | supervisor runs as a launchd/systemd service | DONE (LaunchAgent installed 13 Nov; runs from launchd, Claude login works) |
 | P-04 | Supervisor dispatches bounded jobs from durable work orders; progress outside chat context | `work_orders.progress`, `runs` | DONE |
 | P-05 | Bounded retries, health checks, provider fallback preserving completed actions | acceptance "provider limit" | DONE |
 | P-06 | One coding job at a time by default; concurrency configurable; resource measurement recorded | `settings.coding_concurrency`; `docs/MEASUREMENTS.md` | DONE (measurement in MEASUREMENTS.md) |
 | P-07 | Hosted worker fallback, configurable | `HOSTED_WORKER_*` config; hosted target BLOCKED-EXT | BLOCKED-EXT (OPS-INFRA-02; worker mode exists) |
-| P-08 | Founder can close local Claude terminal; deployed workers continue | launchd service evidence in `docs/EVIDENCE.md` | BLOCKED-EXT (OPS-INFRA-00) |
+| P-08 | Founder can close local Claude terminal; deployed workers continue | launchd service evidence in `docs/EVIDENCE.md` | DONE (LaunchAgent installed 13 Nov; runs from launchd, Claude login works) |
 | P-09 | Provider adapters: Claude (CLI/Agent SDK), Codex exec, fake for tests; model selection in config | `src/agents/providers.ts`; adapter tests | DONE (Claude CLI live; Codex adapter unexercised until installed) |
 | P-10 | Router: risk → complexity → availability → cost; invalid output retried once with validation error; tier escalation; attempt cap | `test/router.test.ts`, acceptance "malformed output" | DONE |
 ## C. Engineering (§8, M2)
@@ -122,7 +122,7 @@ Every page: real backend state, as-of time + source per KPI, empty states, demo 
 | X-04 | Worker crash; another resumes; no duplicate external action | `…/worker-crash.test.ts` | DONE |
 | X-05 | Provider usage limit; resumes via eligible fallback | `…/provider-fallback.test.ts` | DONE |
 | X-06 | Restart; all departments recover queues and schedules | `…/restart-recovery.test.ts` | DONE |
-| X-07 | Local Claude terminal closed; deployed workers continue | launchd evidence | BLOCKED-EXT (OPS-INFRA-00) |
+| X-07 | Local Claude terminal closed; deployed workers continue | launchd evidence | DONE (LaunchAgent installed 13 Nov; runs from launchd, Claude login works) |
 | X-08 | Dashboard shows live activity, costs, blocked actions | `…/dashboard.test.ts` + screenshot | DONE |
 | S-01…S-25 | Every row of §17 | core.test.ts, scenarios.test.ts, suite.test.ts, server.test.ts (see EVIDENCE.md) | DONE except S-21 |
 | S-21 | External alert with Ops unavailable | BLOCKED-EXT (uptime monitor account) | BLOCKED-EXT (OPS-INT-UPTIME) |

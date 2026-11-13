@@ -80,3 +80,12 @@ test('docker sandbox: checks run in the workspace with no network and no view of
   const host = await runChecks(d, [`test -e ${process.env.HOME}/.ssh || test -e ${process.env.HOME}`], { sandbox: 'docker' });
   assert.notEqual(host.results[0]!.code, 0, 'host home folder not mounted');
 });
+
+test('package-manager output inside a task clone is not counted as a change', async () => {
+  const { prepareWorkspace, changedFiles } = await import('../src/engineering.ts');
+  const src = repo({ 'a.txt': 'a' });
+  process.env.OPS_WORKSPACE_DIR = mkdtempSync(join(tmpdir(), 'ws-'));
+  const ws = await prepareWorkspace({ path: src, env: 'synthetic', checks: [], deploy: 'local' }, 'pm', 'ops/pm', 'main');
+  mkdirSync(join(ws, '.pnpm-store/v11'), { recursive: true }); writeFileSync(join(ws, '.pnpm-store/v11/x'), 'x');
+  assert.deepEqual(await changedFiles(ws, 'main'), []);
+});
