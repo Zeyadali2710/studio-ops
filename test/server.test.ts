@@ -137,3 +137,19 @@ test('dependency requests show Approve, and approving records the founder', asyn
   const [row] = await sql<{ data: any }[]>`SELECT data FROM cases WHERE id = ${c.id}`;
   assert.equal(row!.data.approvedBy, 'founder');
 });
+
+test('accountant sets and clears materiality on /finance; viewer cannot; change is audited', async () => {
+  const acct = await signIn('acct');
+  const post = (who: { cookie: string; csrf?: string }, dollars: string) => app.inject({ method: 'POST', url: '/finance/materiality', payload: `csrf=${who.csrf}&dollars=${dollars}`, headers: { cookie: who.cookie, 'content-type': 'application/x-www-form-urlencoded' } });
+  assert.match((await app.inject({ method: 'GET', url: '/finance', headers: { cookie: acct.cookie } })).body, /action="\/finance\/materiality"/);
+  assert.equal((await post(acct, '125.50')).statusCode, 303);
+  const get = async () => (await sql<{ value: unknown }[]>`SELECT value FROM settings WHERE key = 'finance.materiality_cents'`)[0]?.value ?? null;
+  assert.equal(await get(), 12550);
+  await post(acct, '-1');
+  assert.equal(await get(), 12550, 'negative refused');
+  assert.equal((await post(await signIn('view'), '1')).statusCode, 404);
+  await post(acct, '');
+  assert.equal(await get(), null, 'blank clears');
+  const [a] = await sql<{ detail: { before: number; after: null } }[]>`SELECT detail FROM audit WHERE action = 'finance.materiality_changed' ORDER BY id DESC LIMIT 1`;
+  assert.deepEqual([a!.detail.before, a!.detail.after], [12550, null]);
+});

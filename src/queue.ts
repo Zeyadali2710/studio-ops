@@ -162,7 +162,10 @@ export async function fail(sql: Sql, l: Lease, error: string, o: { retryable?: b
       finished_at = ${retry ? null : new Date()} WHERE id = ${l.wo.id} AND fencing_token = ${l.token} AND lease_owner = ${l.workerId} AND status = 'leased'`);
     await endRun(tx, l, o.outcome ?? (retry ? 'retry' : 'failed'), o.info, error);
     await audit(tx, { actor: l.wo.role, action: `${l.wo.kind}.failed`, result: retry ? 'retry_scheduled' : 'failed', workOrderId: l.wo.id, caseId: l.wo.case_id, detail: { error: error.slice(0, 500) } });
-    if (!retry && l.wo.case_id) await tx`UPDATE cases SET next_action = ${`Work order ${l.wo.kind} failed after ${attempts} attempts: ${error.slice(0, 200)}`}, updated_at = now(), version = version + 1 WHERE id = ${l.wo.case_id}`;
+    // Engineering cases go to blocked so the planner's orphan self-heal does not reschedule a permanent failure forever.
+    if (!retry && l.wo.case_id) await tx`UPDATE cases SET next_action = ${`Work order ${l.wo.kind} failed after ${attempts} attempts: ${error.slice(0, 200)}`},
+      status = CASE WHEN department = 'engineering' AND status IN ('scheduled','in_review','verified') THEN 'blocked' ELSE status END,
+      updated_at = now(), version = version + 1 WHERE id = ${l.wo.case_id}`;
     return retry ? 'retry' : 'failed';
   });
 }

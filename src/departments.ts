@@ -461,6 +461,8 @@ async function securityScan(ctx: Ctx): Promise<Record<string, unknown>> {
       advisories = Object.values(j.advisories ?? {}).map((a) => ({ id: a.github_advisory_id ?? String(a.id), title: a.title, severity: a.severity, module: a.module_name }));
     } catch { findings.push(`audit output not parseable (exit ${r.code})`); }
     // One case per module: a single dependency change usually clears all of a module's advisories.
+    // A real upgrade touches workspace manifests too; the scripts/tamper check still guards every package.json.
+    const manifests = (await sh(`git ls-files 'package.json' '*/package.json'`, studio.path)).out.split('\n').filter(Boolean);
     const byModule = new Map<string, typeof advisories>();
     for (const a of advisories.filter((x) => x.severity === 'high' || x.severity === 'critical')) byModule.set(a.module, [...(byModule.get(a.module) ?? []), a]);
     for (const [module, list] of byModule) {
@@ -471,7 +473,7 @@ async function securityScan(ctx: Ctx): Promise<Record<string, unknown>> {
           department: 'security', owner: 'sec.triager', title: `${list.length} ${worst} advisor${list.length > 1 ? 'ies' : 'y'} in ${module}`, severity: worst === 'critical' ? 'P1' : 'P2', sensitivity: 'internal', data: { module, advisories: list }, actor: 'sec.triager' });
         if (created) await proposeHandoff(tx, { parentCaseId: c.id, from: 'security', to: 'engineering', kind: 'dependency', actor: 'sec.lead',
           request: { symptom: `Dependency ${module} has ${list.length} ${worst} advisor${list.length > 1 ? 'ies' : 'y'}: ${ids.join(', ')}`, impact: list.map((a) => a.title).join('; ').slice(0, 600),
-            repo: 'studio', scope: ['package.json', 'pnpm-lock.yaml'], severity: 'P2', risk: 'medium',
+            repo: 'studio', scope: [...new Set(['package.json', ...manifests, 'pnpm-lock.yaml'])], severity: 'P2', risk: 'medium',
             tools: ['Bash(pnpm why:*)', 'Bash(pnpm update:*)', 'Bash(pnpm install:*)', 'Bash(pnpm audit:*)'],
             acceptance: [`pnpm audit --prod no longer reports ${ids.join(', ')}`, 'Upgrade via pnpm (update or a root pnpm.overrides entry), never by hand-editing the lockfile', 'pnpm typecheck && pnpm lint pass'] } });
         return created;

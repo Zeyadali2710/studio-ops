@@ -230,10 +230,12 @@ export async function discoverCi(repoId: string, repo: RepoConfig): Promise<Find
       const [, dir, script] = m as unknown as [string, string, string];
       const check = `pnpm --dir ${dir} run ${script}`;
       const ws = await prepareWorkspace(repo, `ci-${run.head_sha.slice(0, 12)}`, `ops/ci-${run.head_sha.slice(0, 8)}`, base);
-      if (repo.setup?.length) await runChecks(ws, repo.setup, { sandbox: repo.sandbox, network: true });
-      const r = await runChecks(ws, [check], { sandbox: repo.sandbox });
+      const setup = repo.setup?.length ? await runChecks(ws, repo.setup, { sandbox: repo.sandbox, network: true }) : { ok: true, results: [] };
+      const r = setup.ok ? await runChecks(ws, [check], { sandbox: repo.sandbox }) : null;
       rmSync(ws, { recursive: true, force: true });
-      if (r.ok) continue; // passes here: environment-specific, not a reproducible defect
+      // Setup failure is ours, not the repo's; a pass here means flaky or environment-specific. Both are logged, neither is proposed.
+      if (!r) { console.error(`[ci scanner] ${run.name}: setup failed, cannot reproduce: ${setup.results.at(-1)?.tail.slice(-300)}`); continue; }
+      if (r.ok) { console.error(`[ci scanner] ${run.name} failed on ${base} at ${run.head_sha.slice(0, 10)} but \`${check}\` passes in the sandbox (flaky or environment-specific); not proposed`); continue; }
       const tail = r.results.at(-1)!.tail;
       const failing = [...new Set([...tail.matchAll(/FAIL\s+(\S+\.(?:tsx?|jsx?))/g)].map((x) => `${dir}/${x[1]}`))];
       out.push({

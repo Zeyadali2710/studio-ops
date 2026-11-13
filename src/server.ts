@@ -7,7 +7,7 @@ import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { Sql } from './db.ts';
-import { audit, setSetting, sha256 } from './db.ts';
+import { audit, getSetting, setSetting, sha256 } from './db.ts';
 import { login, logout, sessionFor, canOpen, type Session } from './auth.ts';
 import { layout, html } from './ui.ts';
 import * as P from './dashboard.ts';
@@ -217,6 +217,19 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     await audit(sql, { actor: s.userId, action: 'support.manual_intake', result: 'ok' });
     return '/support';
   }));
+  // Accountant-approved threshold; blank clears it, so every reconciliation difference escalates again.
+  app.post('/finance/materiality', act(async (req, s) => {
+    const raw = String((req.body as any).dollars ?? '').trim();
+    const cents = raw === '' ? null : Math.round(Number(raw) * 100);
+    if (cents !== null && !(Number.isSafeInteger(cents) && cents >= 0)) return '/finance?materiality=rejected';
+    await sql.begin(async (tx) => {
+      await tx`SELECT pg_advisory_xact_lock(hashtext('finance.materiality_cents'))`; // serialises changes so the audited "before" is exact
+      const before = await getSetting<number | null>(tx, 'finance.materiality_cents', null);
+      if (cents === null) await tx`DELETE FROM settings WHERE key = 'finance.materiality_cents'`;
+      else await setSetting(tx, 'finance.materiality_cents', cents, s.userId);
+      await audit(tx, { actor: s.userId, action: 'finance.materiality_changed', result: 'ok', detail: { before, after: cents, role: s.role } });
+    });
+  }, ['founder', 'accountant']));
   app.post('/finance/import', act(async (req, s) => {
     const b = req.body as Record<string, string>;
     const { lines, errors } = parseBankCsv(String(b.csv ?? ''));

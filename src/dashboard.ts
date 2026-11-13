@@ -290,6 +290,11 @@ export async function support(sql: Sql, s: Session): Promise<Raw> {
   ${founder ? section('Manual intake', html`<form method="post" action="/support/intake"><input type="hidden" name="csrf" value="${s.csrf}"><label>Topic <select name="topic"><option>booking</option><option>payment</option><option>account</option><option>business</option><option>other</option></select></label> <label>App <select name="app"><option>customer</option><option>business</option></select></label><textarea name="message" required placeholder="Customer message"></textarea><button class="primary">Open case</button></form>`) : ''}`;
 }
 
+/** Founder and accountant set the reconciliation materiality threshold (dollars in, cents stored). */
+const materialityForm = (s: Session, cents: number | null) => s.role === 'founder' || s.role === 'accountant'
+  ? form(s, '/finance/materiality', html`<label class="hint" for="materiality">Materiality (AUD; blank = escalate every difference)</label> <input id="materiality" name="dollars" type="number" min="0" step="0.01" value="${cents == null ? '' : (cents / 100).toFixed(2)}">`, 'Set materiality')
+  : '';
+
 export async function finance(sql: Sql, s: Session): Promise<Raw> {
   const [recon] = await sql<{ body: any; as_of: Date; source_period: string; recon_status: string; demo: boolean }[]>`SELECT body, as_of, source_period, recon_status, demo FROM financial_snapshots WHERE kind = 'reconciliation' ORDER BY as_of DESC LIMIT 1`;
   const exceptions = await sql<{ id: string; title: string; status: string; data: any; demo: boolean }[]>`SELECT id, title, status, data, demo FROM cases WHERE kind = 'finance_exception' ORDER BY closed_at NULLS FIRST, created_at DESC LIMIT 30`;
@@ -304,6 +309,7 @@ export async function finance(sql: Sql, s: Session): Promise<Raw> {
   const periodCols = (unit: string): [string, (p: any) => unknown][] => [[unit, (p) => p.label], ['Salons', (p) => p.salons], ['Bookings', (p) => p.bookings], ['GMV (not revenue)', (p) => money(p.gmvCents)], ['Revenue', (p) => money(p.revenueCents)], ['Receipts', (p) => money(p.receiptsCents)], ['Payments', (p) => money(p.paymentsCents)], ['Contribution', (p) => money(p.contributionCents)], ['Closing cash', (p) => money(p.closingCents)]];
   return html`
   <p class="explain">Read-only. Finance never changes Studio's ledger. Materiality threshold: ${materiality == null ? html`<strong>not approved by the accountant</strong>, so every difference escalates` : money(materiality)}. Forecast inputs are placeholders until the pilot produces actuals.</p>
+  ${materialityForm(s, materiality)}
   <div class="cols">
     ${section('Daily reconciliation', recon ? html`<p>${badge(recon.recon_status)} ${demo(recon.demo)} ${recon.body.matched} matched, ${recon.body.exceptions.length} exception(s). Period ${recon.source_period}, computed ${time(recon.as_of)}.</p>${json(recon.body.totals)}` : html`<p class="empty">No reconciliation yet: import Stripe and bank data.</p>`, 'ledger ↔ Stripe ↔ bank, matched by provider id')}
     ${section('Exceptions', table(exceptions, [['Exception', (e) => html`${caseLink(e.id, e.title)} ${demo(e.demo)}`], ['Amount', (e) => money(e.data.differenceCents)], ['Age', (e) => `${e.data.ageDays}d`], ['Status', (e) => badge(e.status)]], 'No exceptions.'))}
@@ -391,12 +397,14 @@ export async function settings(sql: Sql, s: Session): Promise<Raw> {
   const total = await getSetting(sql, 'budget.monthly_total_cents', 30000);
   const concurrency = await getSetting(sql, 'coding_concurrency', 1);
   const paused = await getSetting(sql, 'pause.global', false);
+  const materiality = await getSetting<number | null>(sql, 'finance.materiality_cents', null);
   const budgets = await Promise.all(DEPARTMENTS.map((d) => budgetStatus(sql, d.id)));
   const founder = s.role === 'founder';
   return html`
   ${section('Emergency controls', html`<p>${badge(paused ? 'paused' : 'active')} Global pause stops new claims and blocks side effects; running work receives cancellation. Monitoring and the emergency channel stay on.</p>${founder ? form(s, paused ? '/pause/global/off' : '/pause/global/on', '', paused ? 'Resume everything' : 'Pause everything', paused ? 'primary' : '') : ''}`)}
   ${section('Budgets', html`<p>Monthly AI budget ${money(total)} (provisional, spec §15). Warn 70%, defer non-urgent scheduled work 85%, stop new spending 100%. 10% reserve funds reliability, security and knowledge.</p>
     ${founder ? html`${form(s, '/settings/budget', html`<input name="cents" type="number" min="0" value="${total}" aria-label="Monthly budget in cents">`, 'Set monthly cents')} ${form(s, '/settings/concurrency', html`<input name="n" type="number" min="1" max="4" value="${concurrency}" aria-label="Coding concurrency">`, 'Set coding concurrency')}` : ''}
+    ${founder ? html`<p>Finance materiality: ${materiality == null ? 'not set (every reconciliation difference escalates)' : money(materiality)}.</p>${materialityForm(s, materiality)}` : ''}
     ${table(budgets, [['Department', (b) => b.department], ['Cap', (b) => money(b.capCents)], ['Reserved', (b) => money(b.reservedCents)], ['Actual', (b) => money(b.actualCents)], ['Level', (b) => badge(b.level)]])}`, budgets[0]?.period)}
   ${section('Integrations register', table(integrations, [['Integration', (i) => html`${i.id}<div class="meta">${i.provider}</div>`], ['Env', (i) => i.environment], ['Scopes', (i) => i.scopes.join(', ')], ['Secret ref (name only)', (i) => i.secret_ref ?? '—'], ['Status', (i) => badge(i.paused ? 'paused' : i.status)], ['Last success', (i) => time(i.last_success_at)], ['Failure owner', (i) => i.failure_owner], ['Next action', (i) => i.next_action ?? ''],
     ['', (i) => founder ? form(s, `/integrations/${i.id}/${i.paused ? 'resume' : 'pause'}`, '', i.paused ? 'Resume' : 'Pause') : '']]), 'tokens and keys never appear here')}

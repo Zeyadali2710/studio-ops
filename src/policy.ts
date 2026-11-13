@@ -170,6 +170,11 @@ export async function decide(sql: Sql, id: string, by: string, approve: boolean,
     await tx`UPDATE decisions SET status = ${approve ? 'approved' : 'rejected'}, decided_by = ${by}, decided_at = now(), note = ${note},
       expires_at = CASE WHEN ${approve} THEN now() + interval '24 hours' ELSE expires_at END WHERE id = ${id}`;
     if (approve && d.kind === 'policy_activation') await activatePolicy(tx, d.proposed_action.policyId, by, `decision ${id}`);
+    // A legal decision about an obligation records the founder's confirmation (or sends it back) on the register.
+    // Only an obligation still awaiting the founder moves; earlier evidence is kept.
+    if (d.kind === 'legal' && d.proposed_action?.obligation) await tx`UPDATE obligations SET status = ${approve ? 'confirmed' : 'open'},
+      evidence = CASE WHEN ${approve} THEN concat_ws(E'\n', evidence, ${`Founder confirmed (decision ${id}): ${note}`}::text) ELSE evidence END
+      WHERE id = ${d.proposed_action.obligation} AND status = 'awaiting_founder'`;
     if (d.work_order_id) {
       if (approve) await tx`UPDATE work_orders SET status = 'queued', wait_reason = NULL, not_before = now(), updated_at = now() WHERE id = ${d.work_order_id} AND status = 'waiting'`;
       else await tx`UPDATE work_orders SET status = 'cancelled', wait_reason = ${`founder rejected: ${note}`}, finished_at = now() WHERE id = ${d.work_order_id} AND status = 'waiting'`;

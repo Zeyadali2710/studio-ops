@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import type { Sql } from '../src/db.ts';
 import { freshDb } from './helpers.ts';
 import { openCase, updateCase, dispatchOutbox, StaleVersion } from '../src/cases.ts';
-import { enqueue, claim, saveProgress, complete, recoverLeases, LeaseLost } from '../src/queue.ts';
+import { enqueue, claim, saveProgress, complete, fail, recoverLeases, LeaseLost } from '../src/queue.ts';
 import { performAction, AmbiguousError, journalProvider } from '../src/actions.ts';
-import { reserve, budgetStatus, authorize } from '../src/policy.ts';
+import { reserve, budgetStatus, authorize, requestDecision, decide } from '../src/policy.ts';
 import { currentPeriod, runDueSchedules } from '../src/scheduler.ts';
 import { registerWorker } from '../src/supervisor.ts';
 
@@ -54,6 +54,19 @@ test('expired lease: reassigned worker owns the result, stale worker cannot comm
   await complete(sql, fresh, { by: 'new' });
   const [wo] = await sql<{ result: { by: string } }[]>`SELECT result FROM work_orders WHERE id = ${fresh.wo.id}`;
   assert.equal(wo!.result.by, 'new');
+});
+
+test('permanent failure blocks the engineering case so self-heal cannot loop it', async () => {
+  await registerWorker(sql, 'w-eng', 'department');
+  const { case: c } = await sql.begin((tx) => openCase(tx, { kind: 'eng_proposal', source: 's', sourceExternalId: 'perm-fail', department: 'engineering', owner: 'eng.cto', title: 't', actor: 'test' }));
+  await sql`UPDATE cases SET status = 'scheduled' WHERE id = ${c.id}`;
+  await sql.begin((tx) => enqueue(tx, { idemKey: 'perm-fail', department: 'engineering', kind: 'eng.release', role: 'eng.cto', caseId: c.id }));
+  const l = await claim(sql, 'w-eng', { kinds: ['eng.release'] });
+  assert.ok(l);
+  assert.equal(await fail(sql, l, 'denied', { retryable: false }), 'failed');
+  const [row] = await sql<{ status: string; next_action: string }[]>`SELECT status, next_action FROM cases WHERE id = ${c.id}`;
+  assert.equal(row!.status, 'blocked');
+  assert.match(row!.next_action, /failed after/);
 });
 
 test('provider accepts then times out: reconciliation prevents a duplicate send', async () => {
@@ -109,4 +122,13 @@ test('authorization ignores case text and denies tools a role lacks', async () =
 
 test('audit is append-only', async () => {
   await assert.rejects(sql`DELETE FROM audit`, /append-only/);
+});
+
+test('approving a legal obligation decision confirms the obligation with the note as evidence', async () => {
+  await sql`UPDATE obligations SET status = 'awaiting_founder' WHERE id = 'OBL-GST'`;
+  const d = await sql.begin((tx) => requestDecision(tx, { kind: 'legal', title: 't', action: { obligation: 'OBL-GST' }, impact: 'i', evidence: [], requestedBy: 'lc.lead' }));
+  await decide(sql, d, 'founder', true, 'accountant: register from day one');
+  const [o] = await sql<{ status: string; evidence: string }[]>`SELECT status, evidence FROM obligations WHERE id = 'OBL-GST'`;
+  assert.equal(o!.status, 'confirmed');
+  assert.match(o!.evidence, /register from day one/);
 });
