@@ -17,7 +17,7 @@ ARCH=$(dpkg --print-architecture)   # arm64 | amd64
 case "$ARCH" in arm64) NODE_ARCH=arm64 ;; amd64) NODE_ARCH=x64 ;; *) echo "unsupported arch $ARCH"; exit 1 ;; esac
 
 apt-get update -q
-apt-get install -yq ca-certificates curl git jq uidmap dbus-user-session postgresql postgresql-contrib unattended-upgrades
+apt-get install -yq ca-certificates curl git jq uidmap slirp4netns dbus-user-session postgresql postgresql-contrib unattended-upgrades
 
 # Node (pinned, official arm64 build) and pnpm via corepack.
 if [ "$(node -v 2>/dev/null)" != "v$NODE_VERSION" ]; then
@@ -57,6 +57,12 @@ git config --system --replace-all safe.directory "$SHARED/ws/*"
 git config --system --add safe.directory "$ROOT/Studio"
 
 # Rootless Docker per user.
+# In an LXC, Ubuntu's rootlesskit AppArmor profile is not honoured as "unconfined" and denies
+# dockerd's network sockets. It only exists to allow user namespaces, which this kernel does not restrict.
+if [ "$(systemd-detect-virt)" = lxc ] && [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 0 ] && [ -f /etc/apparmor.d/rootlesskit ]; then
+  ln -sf /etc/apparmor.d/rootlesskit /etc/apparmor.d/disable/rootlesskit
+  apparmor_parser -R /etc/apparmor.d/rootlesskit 2>/dev/null || true
+fi
 for u in ops opsworker; do
   uid=$(id -u "$u")
   sudo -iu "$u" env XDG_RUNTIME_DIR=/run/user/$uid sh -c 'dockerd-rootless-setuptool.sh install >/dev/null && systemctl --user enable --now docker'
