@@ -23,7 +23,8 @@ import { enqueue } from './queue.ts';
 import { KIND_DEPARTMENT, KIND_ROLE } from './org.ts';
 
 const envFile = join(import.meta.dirname, '..', '.env');
-if (existsSync(envFile)) process.loadEnvFile(envFile);
+// The coding worker runs as a user that cannot read .env (infra/cloud); it gets its env from systemd instead.
+if (existsSync(envFile)) try { process.loadEnvFile(envFile); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EACCES') throw e; }
 
 const [mode = 'all', ...args] = process.argv.slice(2);
 const sql = connect(undefined, Number(process.env.OPS_DB_POOL ?? 12));
