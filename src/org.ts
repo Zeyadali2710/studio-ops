@@ -49,7 +49,7 @@ export const ROLES: RoleDef[] = [
   r('eng.qa', 'engineering', 'QA engineer', 'strong', ['checks.run', 'review.write'], 'senior', 'qa'),
   r('eng.reviewer', 'engineering', 'Independent code reviewer', 'critical', ['review.write'], 'senior', 'review'),
   r('eng.security_reviewer', 'engineering', 'Security reviewer', 'critical', ['review.write'], 'senior', 'security'),
-  r('eng.release', 'engineering', 'Release engineer', 'rules', ['deploy.staging', 'merge.execute', 'deploy.production'], 'senior', 'release'),
+  r('eng.release', 'engineering', 'Release engineer', 'rules', ['deploy.staging', 'merge.execute', 'deploy.production', 'pr.open'], 'senior', 'release'),
 
   r('rel.ops_lead', 'reliability', 'Operations lead', 'rules', ['incident.create', 'read.signals']),
   r('rel.monitor', 'reliability', 'Monitor analyst', 'rules', ['read.signals']),

@@ -26,6 +26,7 @@ import { openCase, mutateCase, note, completeHandoff, type CaseRow } from './cas
 import { enqueue, saveProgress } from './queue.ts';
 import { registerHandler, type Ctx } from './supervisor.ts';
 import { workerEnv, candidates } from './agents.ts';
+import { githubConfigured, ownerRepo, installationToken, pushBranch, openPullRequest, ciState, squashMerge } from './github.ts';
 import { ToolDenied } from './policy.ts';
 
 /** Read per call so tests and deployments can point it elsewhere. */
@@ -44,7 +45,7 @@ export const DEFAULT_REPOS: Record<string, RepoConfig> = {
   studio: {
     path: process.env.STUDIO_REPO ?? '/Users/zeyad/Desktop/Projects/Studio', env: 'staging', base: 'main', remote: 'origin',
     setup: ['pnpm install --frozen-lockfile --prefer-offline'], checks: ['pnpm typecheck', 'pnpm lint'],
-    scanners: ['studio-tasks', 'a11y'], deploy: 'policy', sandbox: 'docker',
+    scanners: ['studio-tasks', 'a11y', 'ci'], deploy: 'policy', sandbox: 'docker',
   },
 };
 /** Settings override defaults; a repo set to null is disabled. */
@@ -208,6 +209,46 @@ async function discoverChecks(repoId: string, repo: RepoConfig): Promise<Finding
   return out;
 }
 
+/**
+ * Red CI on the base branch: read the failing step from the check-run
+ * annotations, reproduce it in a sandboxed clone, and propose the fix with the
+ * real failing output as evidence.
+ */
+async function discoverCi(repoId: string, repo: RepoConfig): Promise<Finding[]> {
+  if (!githubConfigured() || !repo.remote) return [];
+  const gr = ownerRepo(repo.remote === 'origin' ? await git(repo.path, 'remote get-url origin') : repo.remote);
+  const token = await installationToken(gr);
+  const h = { Authorization: `token ${token}`, 'User-Agent': 'studio-ops', Accept: 'application/vnd.github+json' };
+  const base = repo.base ?? 'main';
+  const runs = await (await fetch(`https://api.github.com/repos/${gr}/commits/${base}/check-runs?per_page=100`, { headers: h, signal: AbortSignal.timeout(30_000) })).json() as { check_runs?: { name: string; conclusion: string | null; url: string; html_url: string; head_sha: string }[] };
+  const out: Finding[] = [];
+  for (const run of (runs.check_runs ?? []).filter((r) => r.conclusion === 'failure')) {
+    const ann = await (await fetch(`${run.url}/annotations`, { headers: h, signal: AbortSignal.timeout(30_000) })).json() as { message?: string }[];
+    for (const a of Array.isArray(ann) ? ann : []) {
+      const m = (a.message ?? '').match(/command \(\/home\/runner\/work\/[^/]+\/[^/]+\/(\S+)\) .*?pnpm run ([\w:-]+) exited/);
+      if (!m) continue;
+      const [, dir, script] = m as unknown as [string, string, string];
+      const check = `pnpm --dir ${dir} run ${script}`;
+      const ws = await prepareWorkspace(repo, `ci-${run.head_sha.slice(0, 12)}`, `ops/ci-${run.head_sha.slice(0, 8)}`, base);
+      if (repo.setup?.length) await runChecks(ws, repo.setup, { sandbox: repo.sandbox, network: true });
+      const r = await runChecks(ws, [check], { sandbox: repo.sandbox });
+      rmSync(ws, { recursive: true, force: true });
+      if (r.ok) continue; // passes here: environment-specific, not a reproducible defect
+      const tail = r.results.at(-1)!.tail;
+      const failing = [...new Set([...tail.matchAll(/FAIL\s+(\S+\.(?:tsx?|jsx?))/g)].map((x) => `${dir}/${x[1]}`))];
+      out.push({
+        fingerprint: `ci:${repoId}:${run.head_sha}:${dir}:${script}`,
+        title: `CI is red on ${base}: ${dir} ${script}${failing[0] ? ` (${failing[0].split('/').pop()})` : ''}`,
+        evidence: `GitHub check "${run.name}" failed on ${base} at ${run.head_sha.slice(0, 10)} (${run.html_url}). Reproduced in a clean sandboxed clone with \`${check}\`:\n${tail.slice(-2500)}`,
+        benefit: `Restores a green ${base}; every other merge is blocked behind red CI.`,
+        scope: [], acceptance: [`\`${check}\` passes`, 'The fix addresses the cause (test or code), with no assertions weakened to make it pass'],
+        risk: 'low', priority: 10, source: 'failed_check', check,
+      });
+    }
+  }
+  return out;
+}
+
 /** Studio ai/TASKS.md rows in READY: approved backlog the planner may schedule. */
 export function parseStudioTasks(text: string): Finding[] {
   const out: Finding[] = [];
@@ -288,6 +329,7 @@ async function planner(ctx: Ctx): Promise<Record<string, unknown>> {
       const findings: Finding[] = [...await discoverChecks(id, repo)];
       if (repo.scanners?.includes('studio-tasks') && existsSync(join(repo.path, 'ai/TASKS.md'))) findings.push(...parseStudioTasks(readFileSync(join(repo.path, 'ai/TASKS.md'), 'utf8')));
       if (repo.scanners?.includes('a11y')) findings.push(...scanA11y(repo.path));
+      if (repo.scanners?.includes('ci')) findings.push(...await discoverCi(id, repo).catch((e) => { console.error('[ci scanner]', (e as Error).message); return []; }));
       for (const f of findings) if (await recordProposal(sql, f, id, demo)) discoveredNew.push(f.fingerprint);
     }
   }
@@ -589,15 +631,56 @@ async function releaseTask(ctx: Ctx): Promise<Record<string, unknown>> {
     await mutateCase(sql, i.caseId, async () => ({ status: 'release_held', next_action: `Distribution held: ${compat.reason}` }), wo.role, compat.reason);
     return { summary: `Release held: ${compat.reason}`, release: rel!.id, held: true };
   }
-  // A real repo needs a merge integration; without one, say so instead of asking for an approval that could not execute.
-  if (repo.deploy === 'policy' && !process.env.GITHUB_APP_ID) {
-    const bundle = join(varDir(), 'bundles', `${i.branch.replace(/\//g, '_')}.bundle`);
-    mkdirSync(join(varDir(), 'bundles'), { recursive: true });
-    await git(i.workspace, `bundle create ${JSON.stringify(bundle)} ${i.branch}`).catch(() => null);
-    const reason = `Verified and reviewed; ready to merge, but the GitHub integration is not configured (BACKLOG OPS-INT-GH). Branch ${i.branch} at ${i.commit.slice(0, 10)}; git bundle ${bundle}.`;
-    await sql`UPDATE releases SET status = 'held', compat = compat || ${sql.json({ held: reason })} WHERE id = ${rel!.id}`;
-    await mutateCase(sql, i.caseId, async () => ({ status: 'ready_to_merge', next_action: reason, data: { branch: i.branch, commit: i.commit, bundle } }), wo.role, reason);
-    return { summary: reason, release: rel!.id, held: true };
+  // A real repo: open a PR through the GitHub App, then merge only on the founder's decision and green CI.
+  if (repo.deploy === 'policy') {
+    if (!githubConfigured()) {
+      const bundle = join(varDir(), 'bundles', `${i.branch.replace(/\//g, '_')}.bundle`);
+      mkdirSync(join(varDir(), 'bundles'), { recursive: true });
+      await git(i.workspace, `bundle create ${JSON.stringify(bundle)} ${i.branch}`).catch(() => null);
+      const reason = `Verified and reviewed; ready to merge, but the GitHub integration is not configured (BACKLOG OPS-INT-GH). Branch ${i.branch} at ${i.commit.slice(0, 10)}; git bundle ${bundle}.`;
+      await sql`UPDATE releases SET status = 'held', compat = compat || ${sql.json({ held: reason })} WHERE id = ${rel!.id}`;
+      await mutateCase(sql, i.caseId, async () => ({ status: 'ready_to_merge', next_action: reason, data: { branch: i.branch, commit: i.commit, bundle } }), wo.role, reason);
+      return { summary: reason, release: rel!.id, held: true };
+    }
+    const gr = ownerRepo(repo.remote === 'origin' ? await git(repo.path, 'remote get-url origin') : repo.remote ?? '');
+    const [c] = await sql<CaseRow[]>`SELECT * FROM cases WHERE id = ${i.caseId}`;
+    const review = c!.data.review ?? {};
+    const evidence = await sql<{ kind: string; sha256: string }[]>`SELECT kind, sha256 FROM artifacts WHERE case_id = ${i.caseId} ORDER BY created_at`;
+    const pr = await ctx.tool('pr.open', { env: repo.env, resource: { repo: i.repo, paths: i.files }, action: { branch: i.branch, commit: i.commit }, impact: `Open a pull request for ${i.branch}` }, async () => {
+      const token = await installationToken(gr);
+      await pushBranch(i.workspace, gr, i.branch, token);
+      return openPullRequest(gr, token, {
+        head: i.branch, base: repo.base ?? 'main', title: c!.title.replace(/^\[[^\]]+\]\s*/, '').slice(0, 72),
+        body: [`Opened by Studio Ops (case ${i.caseId}, work order ${wo.id}).`, '', '## Why', String(c!.data.evidence ?? c!.summary).slice(0, 2500), '',
+          '## Acceptance', ...((c!.data.acceptance ?? []) as string[]).map((a) => `- ${a}`), '',
+          '## Review', `Independent review: **${review.verdict ?? 'n/a'}** by ${review.reviewer ?? 'n/a'} (${review.independence ?? 'n/a'}). QA re-ran the checks in a fresh clone: ${review.qa ?? 'n/a'}.`,
+          ...(review.summary ? ['', `> ${String(review.summary).slice(0, 1500).replace(/\n/g, '\n> ')}`] : []), '',
+          '## Evidence', ...evidence.map((e) => `- ${e.kind}: sha256 ${e.sha256.slice(0, 16)}`), '',
+          'Merge waits for the founder\'s decision in Studio Ops and green CI.'].join('\n'),
+      });
+    });
+    await sql`UPDATE releases SET status = 'pr_open', compat = compat || ${sql.json({ pr: pr.html_url })} WHERE id = ${rel!.id}`;
+    await mutateCase(sql, i.caseId, async (cc) => cc.data.pr === pr.html_url ? null : ({ status: 'pr_open', next_action: `PR ${pr.html_url}: merge on founder decision once CI is green`, data: { pr: pr.html_url, prNumber: pr.number } }), wo.role, `PR opened: ${pr.html_url}`);
+    const merged = await ctx.tool('merge.execute', { env: repo.env, resource: { repo: i.repo, paths: i.files }, action: { commit: i.commit, pr: pr.number }, impact: `Squash-merge ${pr.html_url} (${i.commit.slice(0, 8)}) into ${repo.base ?? 'main'} once CI is green` }, async () => {
+      const token = await installationToken(gr);
+      const ci = await ciState(gr, token, pr.head.sha);
+      if (ci === 'pending') throw new Error(`CI still running on ${pr.html_url}; retrying`);
+      if (ci === 'failure') {
+        await mutateCase(sql, i.caseId, async () => ({ status: 'blocked', next_action: `CI failed on ${pr.html_url}: engineering to fix or close` }), wo.role);
+        throw new ToolDenied('merge.execute', `CI failed on ${pr.html_url}`);
+      }
+      return squashMerge(gr, token, pr.number, pr.head.sha, `${pr.html_url.split('/').pop()}: ${c!.title.replace(/^\[[^\]]+\]\s*/, '').slice(0, 60)}`);
+    });
+    const outcome = `merged as ${merged.slice(0, 10)} via ${pr.html_url}; staging redeploy is manual today (Studio docs/RUNBOOKS.md, BACKLOG OPS-ENG-10)`;
+    await sql.begin(async (tx) => {
+      await tx`UPDATE releases SET status = 'merged', artifact_digest = ${merged} WHERE id = ${rel!.id}`;
+      await tx`UPDATE cases SET status = 'done', closed_at = now(), next_action = NULL, version = version + 1, data = data || ${tx.json({ outcome, mergedSha: merged } as never)} WHERE id = ${i.caseId}`;
+      await tx`DELETE FROM file_reservations WHERE work_order_id IN (SELECT id FROM work_orders WHERE case_id = ${i.caseId})`;
+      await note(tx, i.caseId, wo.role, 'merged', { pr: pr.html_url, sha: merged });
+      const [h] = await tx<{ id: string }[]>`SELECT id FROM handoffs WHERE child_case = ${i.caseId} AND status = 'accepted'`;
+      if (h) await completeHandoff(tx, h.id, { outcome, pr: pr.html_url, mergedSha: merged, review: review.verdict, evidence }, wo.role);
+    });
+    return { summary: outcome, release: rel!.id, pr: pr.html_url };
   }
   // Merge then deploy, each through the policy gate. For Studio both are proposed policies, so they become decisions.
   await ctx.tool('merge.execute', { env: repo.env, resource: { repo: i.repo, paths: i.files }, action: { commit: i.commit, branch: i.branch }, impact: `Merge ${i.branch} (${i.commit.slice(0, 8)}) into ${repo.base ?? 'main'} of ${i.repo}` }, async () => {

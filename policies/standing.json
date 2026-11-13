@@ -33,6 +33,13 @@
     "rationale": "Spec §8 step 10: staging release may be automatic after required checks. Studio staging is redeployed by hand today (docs/RUNBOOKS.md); this grants the release broker that runbook."
   },
   {
+    "name": "studio-pull-requests", "version": 1, "status": "active", "autonomy": "execute",
+    "departments": ["engineering"], "tools": ["pr.open"], "environments": ["staging"],
+    "resource_scope": {"repos": ["studio"]}, "limits": {"perDay": 10},
+    "required_evidence": ["independent-review", "qa-rerun"],
+    "rationale": "Founder created the GitHub App on 13 Nov 2026 so verified work becomes pull requests. Opening a PR changes nothing on main; merging stays under studio-merge."
+  },
+  {
     "name": "studio-merge", "version": 1, "status": "proposed", "autonomy": "execute",
     "departments": ["engineering"], "tools": ["merge.execute"], "environments": ["staging"],
     "resource_scope": {"repos": ["studio"], "excludePaths": ["apps/api/src/payments/", "apps/api/src/auth/", "packages/db/src/migrations/"]},
