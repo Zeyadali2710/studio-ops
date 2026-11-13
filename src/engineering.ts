@@ -214,7 +214,7 @@ async function discoverChecks(repoId: string, repo: RepoConfig): Promise<Finding
  * annotations, reproduce it in a sandboxed clone, and propose the fix with the
  * real failing output as evidence.
  */
-async function discoverCi(repoId: string, repo: RepoConfig): Promise<Finding[]> {
+export async function discoverCi(repoId: string, repo: RepoConfig): Promise<Finding[]> {
   if (!githubConfigured() || !repo.remote) return [];
   const gr = ownerRepo(repo.remote === 'origin' ? await git(repo.path, 'remote get-url origin') : repo.remote);
   const token = await installationToken(gr);
