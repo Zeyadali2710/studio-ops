@@ -7,7 +7,7 @@
  * Invalid structured output is retried once with the validation error.
  */
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { z } from 'zod';
@@ -102,10 +102,13 @@ export function codexCli(bin = process.env.CODEX_BIN ?? 'codex'): ModelProvider 
     async run(job) {
       const scratch = job.cwd ? null : mkdtempSync(join(tmpdir(), 'ops-call-'));
       const cwd = job.cwd ?? scratch!;
-      const args = ['exec', '--skip-git-repo-check', '--model', job.model, '--sandbox', job.permissionMode === 'plan' ? 'read-only' : 'workspace-write', '-C', cwd, '-'];
+      const last = join(mkdtempSync(join(tmpdir(), 'ops-codex-')), 'last.txt');
+      const args = ['exec', '--skip-git-repo-check', ...(job.model === 'default' ? [] : ['--model', job.model]), '--sandbox', job.permissionMode === 'plan' ? 'read-only' : 'workspace-write', '--color', 'never', '-o', last, '-C', cwd, '-'];
       const r = await exec(bin, args, { cwd, timeoutMs: job.timeoutMs, signal: job.signal, input: (job.system ? `${job.system}\n\n` : '') + job.prompt, env: workerEnv(process.env.OPENAI_API_KEY ? { OPENAI_API_KEY: process.env.OPENAI_API_KEY } : {}) })
         .finally(() => { if (scratch) rmSync(scratch, { recursive: true, force: true }); });
-      const text = r.stdout.trim();
+      let text = r.stdout.trim();
+      try { text = readFileSync(last, 'utf8').trim() || text; } catch { /* no final message written */ }
+      rmSync(join(last, '..'), { recursive: true, force: true });
       if (r.code !== 0) {
         if (LIMIT_RE.test(r.stderr + text)) throw new ProviderLimited('codex-cli', limitReset(r.stderr), r.stderr.slice(0, 300));
         throw new ProviderDown('codex-cli', (r.stderr || text).slice(0, 300));
@@ -145,9 +148,9 @@ export function registerDefaultProviders() { for (const p of [claudeCli(), codex
 export interface Candidate { provider: string; model: string }
 export const DEFAULT_ROUTING: Record<string, Candidate[]> = {
   local: [{ provider: 'ollama', model: 'llama3.2:3b' }, { provider: 'claude-cli', model: 'haiku' }],
-  fast: [{ provider: 'claude-cli', model: 'haiku' }, { provider: 'codex-cli', model: 'gpt-5-codex-mini' }],
-  strong: [{ provider: 'claude-cli', model: 'sonnet' }, { provider: 'codex-cli', model: 'gpt-5-codex' }],
-  critical: [{ provider: 'claude-cli', model: 'opus' }, { provider: 'codex-cli', model: 'gpt-5-codex' }],
+  fast: [{ provider: 'claude-cli', model: 'haiku' }, { provider: 'codex-cli', model: 'default' }],
+  strong: [{ provider: 'claude-cli', model: 'sonnet' }, { provider: 'codex-cli', model: 'default' }],
+  critical: [{ provider: 'claude-cli', model: 'opus' }, { provider: 'codex-cli', model: 'default' }],
 };
 /** Estimated reservation per call, AUD cents; settled to actual after the call. */
 export const TIER_ESTIMATE_CENTS: Record<string, number> = { rules: 0, local: 0, fast: 10, strong: 60, critical: 200 };
