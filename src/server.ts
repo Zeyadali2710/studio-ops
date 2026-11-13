@@ -194,8 +194,14 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     await sql`DELETE FROM file_reservations WHERE work_order_id IN (SELECT id FROM work_orders WHERE case_id = ${id})`;
   }));
   app.post('/cases/:id/approve', act(async (req, s) => {
-    await mutateCase(sql, (req.params as any).id, async (c) => c.kind === 'eng_proposal' ? { data: { approvedBy: s.userId } } : null, s.userId, 'proposal approved by founder');
+    await mutateCase(sql, (req.params as any).id, async (c) => ['eng_proposal', 'engineering'].includes(c.kind) && c.department === 'engineering' ? { data: { approvedBy: s.userId } } : null, s.userId, 'approved by founder');
     await enqueue(sql, { idemKey: `approve-plan:${(req.params as any).id}`, department: 'engineering', kind: 'eng.plan', role: 'eng.cto', priority: 5, input: { trigger: 'founder approval' } });
+  }));
+  app.post('/engineering/approve-all-dependency', act(async (_req, s) => {
+    const rows = await sql<{ id: string }[]>`SELECT id FROM cases WHERE kind = 'engineering' AND status IN ('open','waiting_files') AND jsonb_array_length(COALESCE(data->'tools','[]')) > 0 AND NOT data ? 'approvedBy'`;
+    for (const r of rows) await mutateCase(sql, r.id, async () => ({ data: { approvedBy: s.userId } }), s.userId, 'approved by founder (approve all)');
+    await audit(sql, { actor: s.userId, action: 'engineering.approve_all', result: 'ok', detail: { count: rows.length } });
+    await enqueue(sql, { idemKey: `approve-plan:all:${Date.now()}`, department: 'engineering', kind: 'eng.plan', role: 'eng.cto', priority: 5, input: { trigger: 'founder approval' } });
   }));
   app.post('/cases/:id/link', act(async (req, s) => {
     const other = String((req.body as any).other ?? '');

@@ -25,7 +25,7 @@ const TONE: Record<string, string> = {
   ok: 'good', succeeded: 'good', done: 'good', resolved: 'good', approved: 'good', active: 'good', smoke_passed: 'good', confirmed: 'good', matched: 'good', released: 'good', working: 'info', idle: 'muted',
   leased: 'info', running: 'info', scheduled: 'info', in_review: 'info', verified: 'info', planning: 'info', triaged: 'info', investigating: 'info',
   queued: 'muted', open: 'warn', proposed: 'warn', pending: 'warn', waiting: 'warn', waiting_files: 'warn', monitoring: 'warn', warn: 'warn', not_configured: 'muted', escalated: 'warn', awaiting_customer_confirmation: 'warn', assessment_open: 'warn',
-  failed: 'bad', blocked: 'bad', denied: 'bad', smoke_failed: 'bad', failing: 'bad', P0: 'bad', P1: 'bad', P2: 'warn', P3: 'muted', paused: 'bad', unavailable: 'bad', no_worker: 'bad', limited: 'warn', down: 'bad', held: 'warn', rejected: 'muted', cancelled: 'muted', exceptions: 'warn', reduce: 'warn',
+  failed: 'bad', blocked: 'bad', denied: 'bad', smoke_failed: 'bad', failing: 'bad', P0: 'bad', P1: 'bad', P2: 'warn', P3: 'muted', paused: 'bad', unavailable: 'bad', no_worker: 'bad', limited: 'warn', down: 'bad', held: 'warn', rejected: 'muted', cancelled: 'muted', 'needs your approval': 'warn', ready_to_merge: 'info', exceptions: 'warn', reduce: 'warn',
 };
 export const badge = (s: string | null | undefined) => html`<span class="badge ${TONE[String(s)] ?? 'muted'}">${String(s ?? '—').replace(/_/g, ' ')}</span>`;
 export const demo = (d: boolean) => d ? html`<span class="badge demo" title="Synthetic fixture data, isolated from production">demo fixture</span>` : '';

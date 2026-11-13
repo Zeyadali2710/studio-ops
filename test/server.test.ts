@@ -124,3 +124,16 @@ test('signed webhooks: valid once inside the window, stale or unsigned refused, 
   const [{ n }] = await sql<{ n: number }[]>`SELECT count(*)::int n FROM cases WHERE source = 'email' AND source_external_id = 'm1'`;
   assert.equal(n, 1);
 });
+
+test('dependency requests show Approve, and approving records the founder', async () => {
+  const { cookie, csrf } = await signIn('founder');
+  const { case: c } = await sql.begin((tx) => openCase(tx, { kind: 'engineering', source: 'handoff', sourceExternalId: 'dep-1', department: 'engineering', owner: 'eng.cto', title: '1 critical advisory in shell-quote',
+    data: { repo: 'studio', scope: ['package.json', 'pnpm-lock.yaml'], tools: ['Bash(pnpm update:*)'], source: 'department_request' }, actor: 't' }));
+  const page = await app.inject({ method: 'GET', url: '/engineering', headers: { cookie } });
+  assert.match(page.body, new RegExp(`/cases/${c.id}/approve`));
+  assert.match(page.body, /needs your approval/);
+  const r = await app.inject({ method: 'POST', url: `/cases/${c.id}/approve`, payload: `csrf=${csrf}`, headers: { cookie, 'content-type': 'application/x-www-form-urlencoded', referer: 'http://x/engineering' } });
+  assert.equal(r.statusCode, 303);
+  const [row] = await sql<{ data: any }[]>`SELECT data FROM cases WHERE id = ${c.id}`;
+  assert.equal(row!.data.approvedBy, 'founder');
+});
