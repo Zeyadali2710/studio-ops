@@ -82,6 +82,19 @@ What the setup already gives:
 Host: Ryzen 5 PRO 6650H (6 cores / 12 threads), **16 GB soldered LPDDR5 (cannot be upgraded)**, 512 GB NVMe, one spare M.2 slot. Proxmox runs `studio-lab` as a 4 GB LXC (it uses about 0.4 GB).
 Measured Ops need (`docs/MEASUREMENTS.md`): service 60 MB, Postgres ~200 MB, Claude CLI ~190 MB per session, one coding job peaks at 1.8 GB, and Studio's jest suite ~1 GB per sandbox container.
 
-Plan: one **Proxmox VM** (a VM rather than an LXC, so rootless Docker works without nesting tweaks). Ubuntu 24.04 amd64, **6 GB RAM, 4 vCPU, 64 GB disk**, `OPS_SANDBOX_MEMORY=3g`. Then follow steps 2–4 above (setup.sh handles amd64).
-Fit: Proxmox ~1.5 GB + studio-lab 4 GB + Ops 6 GB = 11.5 GB, leaving ~4.5 GB for the other guests (lifeos, lifeos-vm, job-agent). If those need more, shrink studio-lab to 3 GB first.
-What you give up compared with the cloud: it stops during home power or internet outages (a UPS for the mini PC and router covers short ones), and a heavy job can slow staging (both run on the same 6 cores).
+Measured on the host (13 Nov): 14 GiB usable, 7.9 GiB used plus 1.9 GiB swap, 6.5 GiB available. Running guests: crafty-controller (5.7 GB limit), studio-lab (4), lifeos VM (4), uptimekuma (1), filedrop (0.5). job-agent (8), jellyfin (2) and kali (2) are stopped.
+
+Plan: an **LXC container** (CT 106), not a VM. An LXC limit is a ceiling rather than a reservation, so Ops uses ~0.5 GB idle and ~3 GB only during a coding job. A VM would hold its full 6 GB permanently. Give it 4 cores, a 6 GB limit, 2 GB swap, 64 GB disk, and `OPS_SANDBOX_MEMORY=3g`. Keep job-agent and jellyfin stopped while Ops runs. If swap keeps growing, lower crafty-controller's limit or stop it when nobody is playing.
+
+```bash
+# on pve
+pveam update && pveam available | grep ubuntu-24.04          # note the exact template name
+pveam download local <ubuntu-24.04-standard_…_amd64.tar.zst>
+pct create 106 local:vztmpl/<that template> --hostname studio-ops --cores 4 --memory 6144 --swap 2048 \
+  --rootfs local-lvm:64 --net0 name=eth0,bridge=vmbr0,ip=dhcp --unprivileged 1 --features nesting=1,keyctl=1 --onboot 1
+# Tailscale inside an unprivileged LXC needs the tun device:
+printf 'lxc.cgroup2.devices.allow: c 10:200 rwm\nlxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file\n' >> /etc/pve/lxc/106.conf
+pct start 106 && pct enter 106    # then steps 2–4 above
+```
+Untested here: rootless Docker inside an unprivileged LXC (nesting and keyctl are what it needs). If `dockerd-rootless-setuptool.sh` fails, use a VM with 5 GB instead.
+What you give up compared with the cloud: it stops during home power or internet outages (a UPS covers short ones), and a heavy job slows staging and Minecraft (they share 6 cores).
