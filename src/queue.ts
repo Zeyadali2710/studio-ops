@@ -42,7 +42,7 @@ export async function enqueue(tx: Tx, s: EnqueueSpec): Promise<WorkOrder> {
     VALUES (${s.idemKey}, ${s.caseId ?? null}, ${s.parentId ?? null}, ${s.department}, ${s.kind}, ${s.role}, ${s.tier ?? role.tier},
             ${s.risk ?? 'low'}, ${s.mission ?? ''}, ${tx.json((s.scope ?? {}) as never)}, ${tx.json((s.acceptance ?? []) as never)},
             ${tx.json((s.input ?? {}) as never)}, ${s.budgetCents ?? 0}, ${s.priority ?? 50}, ${s.maxAttempts ?? 3},
-            ${s.notBefore ?? new Date()}, ${s.deadline ?? null}, ${s.policyVersion ?? null})
+            COALESCE(${s.notBefore ?? null}::timestamptz, now()), ${s.deadline ?? null}, ${s.policyVersion ?? null})
     ON CONFLICT (idem_key) DO NOTHING RETURNING *`;
   if (row) {
     await audit(tx, { actor: 'queue', action: 'work_order.enqueued', result: 'ok', workOrderId: row.id, caseId: row.case_id, resource: s.kind });
@@ -158,7 +158,7 @@ export async function fail(sql: Sql, l: Lease, error: string, o: { retryable?: b
     const backoff = d!.retry_policy.backoffSeconds[Math.min(attempts - 1, d!.retry_policy.backoffSeconds.length - 1)] ?? 60;
     const at = o.retryAt ?? new Date(Date.now() + backoff * 1000);
     await fenced(tx, l, (t) => t`UPDATE work_orders SET status = ${retry ? 'queued' : 'failed'}, last_error = ${error}, attempts = ${attempts},
-      not_before = ${retry ? at : new Date()}, lease_owner = NULL, lease_expires_at = NULL, updated_at = now(),
+      not_before = CASE WHEN ${retry} THEN ${at}::timestamptz ELSE now() END, lease_owner = NULL, lease_expires_at = NULL, updated_at = now(),
       finished_at = ${retry ? null : new Date()} WHERE id = ${l.wo.id} AND fencing_token = ${l.token} AND lease_owner = ${l.workerId} AND status = 'leased'`);
     await endRun(tx, l, o.outcome ?? (retry ? 'retry' : 'failed'), o.info, error);
     await audit(tx, { actor: l.wo.role, action: `${l.wo.kind}.failed`, result: retry ? 'retry_scheduled' : 'failed', workOrderId: l.wo.id, caseId: l.wo.case_id, detail: { error: error.slice(0, 500) } });
