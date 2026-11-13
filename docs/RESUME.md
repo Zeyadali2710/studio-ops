@@ -3,13 +3,13 @@
 **What this is:** Studio's autonomous company: twelve departments with durable queues, schedules, policies and budgets, an engineering team that takes work from every department and improves Studio proactively, and a founder dashboard. Specification: `docs/Studio_Complete_AI_Company_Setup.md` plus the founder's M1–M7 (12 Nov 2026). Checklist: `docs/ACCEPTANCE_MATRIX.md`.
 
 ## Run it
+**Production Ops runs on the homelab** (since 13 Nov): Proxmox `pve` (192.168.0.50), LXC **CT 106 `studio-ops`** (192.168.0.189, Tailscale `studio-ops` 100.85.239.21). Dashboard: **https://studio-ops.tailf137cc.ts.net** (tailnet only). The Mac LaunchAgent is uninstalled; don't run `node src/main.ts all` against the Mac DB as if it were live.
 ```sh
-docker compose up -d            # Ops Postgres on 127.0.0.1:54330
-node src/main.ts migrate        # idempotent
-node src/main.ts all            # dashboard http://127.0.0.1:4600 + supervisor + 3 department workers + 1 coding worker
-scripts/service.sh status|restart|logs   # installed 13 Nov as a LaunchAgent; logs in ~/Library/Logs/studio-ops
+# deploy a studio-ops change: push to GitHub (private Zeyadali2710/studio-ops), then
+ssh -i ~/.ssh/pve_ops root@192.168.0.189 'sudo -iu ops git -C /srv/studio-ops pull --ff-only && systemctl restart studio-ops studio-ops-worker'
+ssh -i ~/.ssh/pve_ops root@192.168.0.189 'journalctl -u studio-ops -u studio-ops-worker -n 50'   # logs
 ```
-Login: `var/founder-credentials.txt` (mode 600). Add users with `node src/main.ts user:add <id> <founder|accountant|legal|viewer>`.
+Layout: `infra/cloud/README.md`. Users `ops` (service, `.env`, GitHub App key) and `opsworker` (coding worker, `/etc/studio-ops/worker.env`), rootless Docker each, Postgres 16 local. Local development still works on the Mac (`docker compose up -d`, `pnpm test`); tests use their own database.
 
 ## Map
 - `src/queue.ts` leases, fencing, retries · `src/cases.ts` cases, handoffs, outbox · `src/actions.ts` idempotent effects · `src/policy.ts` tool gateway, decisions, budgets · `src/scheduler.ts` Sydney schedules with period keys
