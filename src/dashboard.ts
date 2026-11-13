@@ -369,7 +369,7 @@ export async function decisionsPage(sql: Sql, s: Session): Promise<Raw> {
   const founder = s.role === 'founder';
   return html`
   ${section('Waiting for you', html`${rows.filter((d) => d.status === 'pending').map((d) => html`<article id="${d.id}" style="border-top:1px solid var(--line);padding:10px 0">
-    <h3>${d.title} ${badge(d.kind)}</h3><p><strong>Impact:</strong> ${d.impact}</p><p class="meta">Requested by ${d.requested_by} ${time(d.created_at)} · expires ${time(d.expires_at)}${d.case_id ? html` · ${caseLink(d.case_id, 'case')}` : ''}</p>
+    <h3>${d.title} ${badge(d.kind)}</h3><p><strong>Impact:</strong> ${d.impact}</p><p class="meta"><code>${d.id.slice(0, 8)}</code> · Requested by ${d.requested_by} ${time(d.created_at)} · expires ${time(d.expires_at)}${d.case_id ? html` · ${caseLink(d.case_id, 'case')}` : ''}</p>
     <details><summary>Exact proposed action and evidence</summary>${json({ action: d.proposed_action, evidence: d.evidence })}</details>
     ${founder ? html`${form(s, `/decisions/${d.id}/approve`, html`<input name="note" placeholder="note (optional)">`, 'Approve', 'primary')}${form(s, `/decisions/${d.id}/reject`, html`<input name="note" placeholder="reason" required>`, 'Reject')}` : ''}</article>`)}
     ${rows.some((d) => d.status === 'pending') ? '' : html`<p class="empty">Nothing needs your decision.</p>`}`)}
