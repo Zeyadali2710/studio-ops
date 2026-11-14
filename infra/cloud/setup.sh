@@ -67,9 +67,13 @@ git config --system --add safe.directory "$ROOT/Studio/.git"   # git checks this
 # Rootless Docker per user.
 # In an LXC, Ubuntu's rootlesskit AppArmor profile is not honoured as "unconfined" and denies
 # dockerd's network sockets. It only exists to allow user namespaces, which this kernel does not restrict.
-if [ "$(systemd-detect-virt)" = lxc ] && [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 0 ] && [ -f /etc/apparmor.d/rootlesskit ]; then
-  ln -sf /etc/apparmor.d/rootlesskit /etc/apparmor.d/disable/rootlesskit
-  apparmor_parser -R /etc/apparmor.d/rootlesskit 2>/dev/null || true
+# slirp4netns has the same kind of profile; while it is loaded, containers have no network (inet sockets denied).
+if [ "$(systemd-detect-virt)" = lxc ] && [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = 0 ]; then
+  for p in rootlesskit slirp4netns; do
+    [ -f /etc/apparmor.d/$p ] || continue
+    ln -sf /etc/apparmor.d/$p /etc/apparmor.d/disable/$p
+    apparmor_parser -R /etc/apparmor.d/$p 2>/dev/null || true
+  done
 fi
 for u in ops opsworker; do
   uid=$(id -u "$u")
