@@ -451,6 +451,9 @@ async function scheduleTask(ctx: Ctx, c: CaseRow): Promise<'scheduled' | string>
   const { risk, specialty } = classify(owned, c.data.risk);
   const role = pickRole(risk, specialty, owned.length);
   return sql.begin(async (tx) => {
+    // A failed or cancelled task no longer owns its files, and a case never waits on its own earlier attempt.
+    await tx`DELETE FROM file_reservations fr USING work_orders w WHERE w.id = fr.work_order_id AND fr.repo = ${repoId}
+      AND (w.status IN ('failed','cancelled') OR w.case_id = ${c.id})`;
     // File ownership: one owner per path; overlapping requests wait (acceptance: overlapping files).
     const clash = await tx<{ path_prefix: string; work_order_id: string }[]>`SELECT path_prefix, work_order_id FROM file_reservations WHERE repo = ${repoId}
       AND EXISTS (SELECT 1 FROM unnest(${owned}::text[]) p WHERE p LIKE path_prefix || '%' OR path_prefix LIKE p || '%')`;

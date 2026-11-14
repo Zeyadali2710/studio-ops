@@ -230,3 +230,26 @@ test('OPS-INFRA-02 release uses the reviewed bundle, never the worker clone, and
   assert.deepEqual(rows.map((r) => [r.ext, r.status]), [['bundle-forged', 'failed'], ['bundle-ok', 'succeeded']]);
   assert.match(rows[0]!.last_error!, /not the reviewed commit/);
 });
+
+test('a failed task does not hold its files: its own retry and other tasks can take them', async () => {
+  let bad = true;
+  installFakes({ implement: (job) => { writeFileSync(join(job.cwd!, 'src/price.js'), 'export const formatPrice = (c) => "$" + (c/100).toFixed(2);\n'); if (bad) writeFileSync(join(job.cwd!, 'README.md'), 'out of scope'); } });
+  await useFakeRouting(sql); await useFixture(sql, makeFixtureRepo({ fixHours: true }));
+  await setSetting(sql, 'engineering.max_active', 5, 'test');
+  const open = (id: string) => sql.begin((tx) => openCase(tx, { kind: 'engineering', source: 't', sourceExternalId: id, department: 'engineering', owner: 'eng.cto', title: `Fix price display ${id}`,
+    data: { repo: 'fixture', scope: ['src/price.js'], evidence: 'prices shown in cents', acceptance: ['$55.00'], risk: 'low', source: 'department_request' }, event: 'engineering.request.accepted', actor: 't' }));
+  await open('held-a');
+  await drain(sql, { skipKinds: ['eng.release'] });
+  const [a] = await sql<{ status: string }[]>`SELECT status FROM cases WHERE source_external_id = 'held-a'`;
+  assert.equal(a!.status, 'blocked', 'out-of-scope write failed the task');
+  // The founder requeues it, and another task wants the same file.
+  bad = false;
+  await sql`UPDATE cases SET status = 'open' WHERE source_external_id = 'held-a'`;
+  await open('held-b');
+  await sql.begin((tx) => enqueue(tx, { idemKey: 'plan-held', department: 'engineering', kind: 'eng.plan', role: 'eng.cto', input: {} }));
+  await drain(sql, { skipKinds: ['eng.release'] });
+  const rows = await sql<{ status: string }[]>`SELECT status FROM cases WHERE source_external_id LIKE 'held-%' ORDER BY source_external_id`;
+  assert.ok(rows.some((r) => r.status === 'verified'), JSON.stringify(rows));
+  const [{ stuck }] = await sql<{ stuck: number }[]>`SELECT count(*)::int stuck FROM file_reservations fr JOIN work_orders w ON w.id = fr.work_order_id WHERE w.status IN ('failed','cancelled')`;
+  assert.equal(stuck, 0, 'no reservation is held by a dead work order');
+});
