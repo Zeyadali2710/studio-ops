@@ -69,6 +69,7 @@ Inbound webhooks (`/hooks/*`, needed for email and Sentry) are not exposed by th
 The coding worker (`opsworker`) runs model sessions, so everything it can reach is treated as reachable by a model with a shell. It is in group `ops` only to read the code and the shared folder.
 - **Database:** its own login, `opsworker`. Ops re-applies an allow-list on every start (`grantWorker` in `src/bootstrap.ts`): it writes only the queue, run, case, artifact and heartbeat tables it needs; it cannot touch `settings`, `policies`, `integrations`, `budgets`; cannot read `users` or `sessions`; can only append to `audit`; and can file a decision but never set its status. `test/security.test.ts` checks each denial; the acceptance suite runs all coding work under this role.
 - **Release:** review writes the approved commit to a git bundle in the shared folder. Release (as `ops`) fetches it into its own repository in `~ops/release` (`OPS_RELEASE_DIR`), checks the SHA against the reviewed commit, and pushes from there. Ops never runs git inside a worker clone.
+- **Task clones:** `/srv/ops-shared/ws` belongs to `opsworker` alone (0700). Ops never reads a clone.
 - **Files:** `/home/ops` is 0700 (so `.claude`, `.codex` and keys are out of reach), ops's shell umask is 022, and setup.sh removes group write under `/srv/studio-ops`. Before this, 3,741 files there, including `src/` and `node_modules`, were group-writable: the worker could have edited Ops itself.
 - The worker cannot read `.env` or the GitHub App key, and it has its own rootless Docker.
 

@@ -50,7 +50,10 @@ id opsworker >/dev/null 2>&1 || useradd -m -s /bin/bash -G ops opsworker
 for u in ops opsworker; do loginctl enable-linger "$u"; done
 mkdir -p "$ROOT" "$SHARED/var" "$SHARED/ws" /etc/studio-ops
 chown ops:ops "$ROOT"; chmod 0750 "$ROOT"
-chown -R ops:ops "$SHARED"; chmod 2770 "$SHARED" "$SHARED/var" "$SHARED/ws"   # setgid: files stay group ops
+chown -R ops:ops "$SHARED/var"; chown ops:ops "$SHARED"; chmod 2770 "$SHARED" "$SHARED/var"   # setgid: shared files stay group ops
+# Task clones are the worker's alone: release reads review bundles from var/, never a clone. Group ops here would also
+# break pnpm inside the rootless sandbox (it chowns files to their group, which the container cannot map).
+chown -R opsworker:opsworker "$SHARED/ws"; chmod 0700 "$SHARED/ws"; find "$SHARED/ws" -type d -exec chmod g-s {} +
 touch /etc/studio-ops/worker.env; chown opsworker:opsworker /etc/studio-ops/worker.env; chmod 0600 /etc/studio-ops/worker.env
 # OPS-INFRA-02. opsworker is in group ops so it can read the code and the shared folder, which means
 # anything group-writable under $ROOT or ~ops is a way into the ops account (code, .claude hooks).
