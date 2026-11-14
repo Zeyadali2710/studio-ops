@@ -62,6 +62,7 @@ install -o ops -g ops -m 0700 -d /home/ops/release
 # Only the worker opens a clone it does not own: it clones tasks from ops's Studio checkout. Ops never runs git in worker clones.
 git config --system --unset-all safe.directory 2>/dev/null || true
 git config --system --add safe.directory "$ROOT/Studio"
+git config --system --add safe.directory "$ROOT/Studio/.git"   # git checks this path when cloning from it
 
 # Rootless Docker per user.
 # In an LXC, Ubuntu's rootlesskit AppArmor profile is not honoured as "unconfined" and denies
