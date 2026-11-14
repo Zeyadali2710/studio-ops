@@ -535,6 +535,11 @@ async function implement(ctx: Ctx): Promise<Record<string, unknown>> {
       throw new ToolDenied('repo.write.owned', `change would alter code that runs during checks: ${tampered.join('; ')}`);
     }
     if (!files.length) { feedback = 'No files were changed. Make the change in the owned files.'; continue; }
+    // A dependency change makes the install stale; checks run offline, so install again first (sandboxed, with network, like setup).
+    if (repo.setup?.length && files.some((f) => /(^|\/)(package\.json|pnpm-lock\.yaml)$/.test(f))) {
+      const s = await runChecks(ws, repo.setup, { sandbox: repo.sandbox, network: true });
+      if (!s.ok) { feedback = `Install failed after your dependency change:\n${s.results.at(-1)?.tail.slice(-2000)}`; continue; }
+    }
     checks = await runChecks(ws, wo.scope.checks, { sandbox: repo.sandbox });
     await saveProgress(sql, lease, { implementRound: round, files, checksOk: checks.ok });
     if (checks.ok) break;

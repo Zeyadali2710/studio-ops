@@ -78,7 +78,9 @@ export function claudeCli(bin = process.env.CLAUDE_BIN ?? 'claude'): ModelProvid
       if (job.system) args.push('--append-system-prompt', job.system);
       // No workspace means an empty scratch directory, never the Ops checkout (which holds .env and credentials).
       const scratch = job.cwd ? null : mkdtempSync(join(tmpdir(), 'ops-call-'));
-      const r = await exec(bin, args, { cwd: job.cwd ?? scratch!, timeoutMs: job.timeoutMs, signal: job.signal, input: job.prompt })
+      // workerEnv drops everything else, so pass the CLI its own login (the coding worker has no interactive login, only this token).
+      const token = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+      const r = await exec(bin, args, { cwd: job.cwd ?? scratch!, timeoutMs: job.timeoutMs, signal: job.signal, input: job.prompt, env: workerEnv(token ? { CLAUDE_CODE_OAUTH_TOKEN: token } : {}) })
         .finally(() => { if (scratch) rmSync(scratch, { recursive: true, force: true }); });
       let out: any = null;
       try { out = JSON.parse(r.stdout); } catch { /* not JSON: CLI failure below */ }

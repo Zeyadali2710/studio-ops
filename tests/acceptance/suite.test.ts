@@ -1,7 +1,7 @@
 /** Spec §17 rows not already covered by test/core.test.ts and the M7 scenarios. Row numbers follow the spec table. */
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, rmSync } from 'node:fs';
+import { writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -252,4 +252,16 @@ test('a failed task does not hold its files: its own retry and other tasks can t
   assert.ok(rows.some((r) => r.status === 'verified'), JSON.stringify(rows));
   const [{ stuck }] = await sql<{ stuck: number }[]>`SELECT count(*)::int stuck FROM file_reservations fr JOIN work_orders w ON w.id = fr.work_order_id WHERE w.status IN ('failed','cancelled')`;
   assert.equal(stuck, 0, 'no reservation is held by a dead work order');
+});
+
+test('a dependency change re-runs setup before checks, so checks never install offline', async () => {
+  installFakes({ implement: (job) => { const p = join(job.cwd!, 'package.json'); writeFileSync(p, readFileSync(p, 'utf8').replace('"private": true', '"private": true, "dependencies": { "left-pad": "1.3.0" }')); } });
+  await useFakeRouting(sql);
+  const fixture = makeFixtureRepo({ fixHours: true });
+  await setSetting(sql, 'repos', { studio: null, fixture: { path: fixture, env: 'synthetic', base: 'main', setup: ['echo setup >> .git/setup-runs'], checks: ['test "$(wc -l < .git/setup-runs)" -eq 2'], deploy: 'local' } }, 'test');
+  await sql.begin((tx) => openCase(tx, { kind: 'engineering', source: 't', sourceExternalId: 'deps', department: 'engineering', owner: 'eng.cto', title: 'Upgrade left-pad',
+    data: { repo: 'fixture', scope: ['package.json'], evidence: 'advisory', acceptance: ['installs'], risk: 'low', source: 'department_request' }, event: 'engineering.request.accepted', actor: 't' }));
+  await drain(sql, { skipKinds: ['eng.review', 'eng.release'] });
+  const [wo] = await sql<{ status: string; last_error: string | null }[]>`SELECT status, last_error FROM work_orders WHERE kind = 'eng.implement'`;
+  assert.equal(wo!.status, 'succeeded', wo!.last_error ?? '');
 });
