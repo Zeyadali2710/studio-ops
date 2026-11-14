@@ -6,7 +6,7 @@ import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Sql } from '../src/db.ts';
-import { freshDb } from './helpers.ts';
+import { freshDb, workerDb } from './helpers.ts';
 import { changedFiles, outOfScope, executableChanges } from '../src/engineering.ts';
 import { enqueue, claim, recoverLeases, LeaseLost } from '../src/queue.ts';
 import { fencedSql, registerWorker } from '../src/supervisor.ts';
@@ -88,4 +88,28 @@ test('package-manager output inside a task clone is not counted as a change', as
   const ws = await prepareWorkspace({ path: src, env: 'synthetic', checks: [], deploy: 'local' }, 'pm', 'ops/pm', 'main');
   mkdirSync(join(ws, '.pnpm-store/v11'), { recursive: true }); writeFileSync(join(ws, '.pnpm-store/v11/x'), 'x');
   assert.deepEqual(await changedFiles(ws, 'main'), []);
+});
+
+test('OPS-INFRA-02: the coding worker login cannot change what the Ops service trusts', async () => {
+  const w = await workerDb(sql);
+  try {
+    const denied = async (q: Promise<unknown>, what: string) => { await assert.rejects(q, /permission denied/, what); };
+    await denied(w`UPDATE settings SET value = '{}' WHERE key = 'repos'`, 'settings');
+    await denied(w`INSERT INTO settings (key, value, updated_by) VALUES ('x', '1', 'w')`, 'settings insert');
+    await denied(w`UPDATE policies SET status = 'active'`, 'policies');
+    await denied(w`UPDATE integrations SET status = 'ok'`, 'integrations');
+    await denied(w`UPDATE budgets SET cap_cents = 999999`, 'budgets');
+    await denied(w`SELECT * FROM users`, 'users');
+    await denied(w`SELECT * FROM sessions`, 'sessions');
+    await denied(w`DELETE FROM audit`, 'audit is append-only');
+    await denied(w`UPDATE audit SET result = 'x'`, 'audit is append-only');
+    await denied(w`UPDATE decisions SET status = 'approved'`, 'decisions');
+    await denied(w`UPDATE roles SET paused = false`, 'roles beyond heartbeat');
+    await denied(w`INSERT INTO decisions (kind, title, proposed_action, action_digest, impact, requested_by, expires_at, status)
+      VALUES ('merge', 't', '{}', 'forged', 'x', 'w', now() + interval '1 day', 'approved')`, 'self-approved decision');
+    // What it needs still works: file a pending decision through the normal path.
+    const id = await w.begin((tx) => requestDecision(tx, { kind: 'merge', title: 't', action: { a: 1 }, impact: 'x', evidence: [], requestedBy: 'w' }));
+    const [d] = await sql<{ status: string }[]>`SELECT status FROM decisions WHERE id = ${id}`;
+    assert.equal(d!.status, 'pending');
+  } finally { await w.end(); }
 });

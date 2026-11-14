@@ -36,7 +36,8 @@ const tasks: Promise<unknown>[] = [];
 function registerAll() { registerDefaultProviders(); registerEngineering(); registerDepartments(); registerAdvisor(); }
 
 async function main() {
-  await bootstrap(sql);
+  // The coding worker's login cannot migrate or seed (OPS-INFRA-02); the service does that.
+  if (mode !== 'worker') await bootstrap(sql);
   if (mode === 'migrate' || mode === 'seed') { console.log('migrated and seeded'); return sql.end(); }
   if (mode === 'user:add') {
     const [id, role] = args as [string, Role];

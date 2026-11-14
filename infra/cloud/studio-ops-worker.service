@@ -8,7 +8,7 @@ User=opsworker
 Group=opsworker
 SupplementaryGroups=ops
 WorkingDirectory=/srv/studio-ops
-# worker.env (0600, owner opsworker): OPS_DATABASE_URL and CLAUDE_CODE_OAUTH_TOKEN only.
+# worker.env (0600, owner opsworker): OPS_DATABASE_URL (role opsworker, not the owner) and CLAUDE_CODE_OAUTH_TOKEN only.
 EnvironmentFile=/etc/studio-ops/worker.env
 Environment=OPS_VAR_DIR=/srv/ops-shared/var OPS_WORKSPACE_DIR=/srv/ops-shared/ws STUDIO_REPO=/srv/studio-ops/Studio
 Environment=XDG_RUNTIME_DIR=/run/user/@WORKER_UID@ DOCKER_HOST=unix:///run/user/@WORKER_UID@/docker.sock

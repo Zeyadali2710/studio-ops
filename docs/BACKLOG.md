@@ -38,4 +38,4 @@ Pick order for the next session: the top READY item, unless a BLOCKED-EXT item w
 ## Done in this session
 See `ACCEPTANCE_MATRIX.md` (statuses) and `EVIDENCE.md` (commands and results).
 
-| OPS-INFRA-02 | READY | Worker→ops isolation on the VM (Codex review 13 Nov): restricted `opsworker` Postgres role (no writes to settings/policies/users/integrations, no UPDATE on decisions), suites green under that role; release fetches the commit into an ops-owned clone instead of running git in worker-owned clones. Needed before relying on `infra/cloud` user separation. |
+| OPS-INFRA-02 | DONE 14 Nov | Worker→ops isolation on the VM (Codex review 13 Nov): restricted `opsworker` Postgres role (no writes to settings/policies/users/integrations, no UPDATE on decisions), suites green under that role; release fetches the commit into an ops-owned clone instead of running git in worker-owned clones. Needed before relying on `infra/cloud` user separation. |

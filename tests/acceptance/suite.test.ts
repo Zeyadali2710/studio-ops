@@ -1,7 +1,8 @@
 /** Spec §17 rows not already covered by test/core.test.ts and the M7 scenarios. Row numbers follow the spec table. */
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, rmSync } from 'node:fs';
+import { execSync } from 'node:child_process';
 import { join } from 'node:path';
 import { z } from 'zod';
 import type { Sql } from '../../src/db.ts';
@@ -208,4 +209,24 @@ test('a case left "scheduled" with no live work order is rescheduled with a fres
   assert.equal(row!.status, 'done');
   const [{ n }] = await sql<{ n: number }[]>`SELECT count(*)::int n FROM work_orders WHERE case_id = ${c.id} AND kind = 'eng.implement'`;
   assert.equal(n, 2);
+});
+
+test('OPS-INFRA-02 release uses the reviewed bundle, never the worker clone, and checks the commit', async () => {
+  installFakes(); await useFakeRouting(sql);
+  const fixture = makeFixtureRepo({ fixHours: true }); await useFixture(sql, fixture);
+  for (const id of ['ok', 'forged']) {
+    await sql.begin((tx) => openCase(tx, { kind: 'engineering', source: 't', sourceExternalId: `bundle-${id}`, department: 'engineering', owner: 'eng.cto', title: `Fix price display ${id}`,
+      data: { repo: 'fixture', scope: ['src/price.js', 'test/price.test.js'], evidence: 'prices shown in cents', acceptance: ['$55.00'], risk: 'low', source: 'department_request' }, event: 'engineering.request.accepted', actor: 't' }));
+    await drain(sql, { skipKinds: ['eng.release'] });
+    const [rel] = await sql<{ input: any }[]>`SELECT w.input FROM work_orders w JOIN cases c ON c.id = w.case_id WHERE w.kind = 'eng.release' AND c.source_external_id = ${`bundle-${id}`}`;
+    assert.ok(rel, `bundle-${id} reviewed and waiting for release`);
+    // The worker's clones are gone; release must not need them.
+    for (const r of await sql<{ ws: string }[]>`SELECT scope->>'workspace' AS ws FROM work_orders WHERE kind = 'eng.review'`) rmSync(r.ws, { recursive: true, force: true });
+    // 'forged': the worker swapped the approved bundle for one whose branch points at other code.
+    if (id === 'forged') execSync(`git branch -f ${rel!.input.branch} main && git bundle create -q ${rel!.input.bundle} ${rel!.input.branch} && git branch -D ${rel!.input.branch}`, { cwd: fixture });
+    await drain(sql);
+  }
+  const rows = await sql<{ ext: string; status: string; last_error: string | null }[]>`SELECT c.source_external_id AS ext, w.status, w.last_error FROM work_orders w JOIN cases c ON c.id = w.case_id WHERE w.kind = 'eng.release' ORDER BY ext`;
+  assert.deepEqual(rows.map((r) => [r.ext, r.status]), [['bundle-forged', 'failed'], ['bundle-ok', 'succeeded']]);
+  assert.match(rows[0]!.last_error!, /not the reviewed commit/);
 });

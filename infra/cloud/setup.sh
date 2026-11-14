@@ -52,8 +52,15 @@ mkdir -p "$ROOT" "$SHARED/var" "$SHARED/ws" /etc/studio-ops
 chown ops:ops "$ROOT"; chmod 0750 "$ROOT"
 chown -R ops:ops "$SHARED"; chmod 2770 "$SHARED" "$SHARED/var" "$SHARED/ws"   # setgid: files stay group ops
 touch /etc/studio-ops/worker.env; chown opsworker:opsworker /etc/studio-ops/worker.env; chmod 0600 /etc/studio-ops/worker.env
-# Both users open each other's task clones (release pushes the worker's branch).
-git config --system --replace-all safe.directory "$SHARED/ws/*"
+# OPS-INFRA-02. opsworker is in group ops so it can read the code and the shared folder, which means
+# anything group-writable under $ROOT or ~ops is a way into the ops account (code, .claude hooks).
+# ops's home is private, its shell umask keeps deploys and installs read-only to the group,
+# and release works in ~ops/release (OPS_RELEASE_DIR), which the worker cannot reach.
+chmod 0700 /home/ops
+grep -q '^umask 022' /home/ops/.profile || echo 'umask 022' >> /home/ops/.profile
+install -o ops -g ops -m 0700 -d /home/ops/release
+# Only the worker opens a clone it does not own: it clones tasks from ops's Studio checkout. Ops never runs git in worker clones.
+git config --system --unset-all safe.directory 2>/dev/null || true
 git config --system --add safe.directory "$ROOT/Studio"
 
 # Rootless Docker per user.
@@ -74,10 +81,19 @@ if ! sudo -u postgres psql -Atc "SELECT 1 FROM pg_roles WHERE rolname = 'ops'" |
   sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE ROLE ops LOGIN PASSWORD '$PW'" -c "CREATE DATABASE studio_ops OWNER ops"
   echo "OPS_DATABASE_URL=postgres://ops:$PW@127.0.0.1:5432/studio_ops" > /etc/studio-ops/db.env
   chmod 0600 /etc/studio-ops/db.env
-  echo "Database created. URL is in /etc/studio-ops/db.env (copy it into $ROOT/.env and worker.env, then delete db.env)."
+  echo "Database created. URL is in /etc/studio-ops/db.env (copy it into $ROOT/.env, then delete db.env)."
+fi
+# The coding worker's own login (OPS-INFRA-02). Ops grants it an allow-list on every start (src/bootstrap.ts).
+if ! sudo -u postgres psql -Atc "SELECT 1 FROM pg_roles WHERE rolname = 'opsworker'" | grep -q 1; then
+  PW=$(openssl rand -hex 24)
+  sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE ROLE opsworker LOGIN PASSWORD '$PW'" -c "GRANT CONNECT ON DATABASE studio_ops TO opsworker"
+  sed -i '/^OPS_DATABASE_URL=/d' /etc/studio-ops/worker.env
+  echo "OPS_DATABASE_URL=postgres://opsworker:$PW@127.0.0.1:5432/studio_ops" >> /etc/studio-ops/worker.env
+  echo "Worker database login created in worker.env. Restart studio-ops first (it applies the grants), then studio-ops-worker."
 fi
 
 install -m 0644 "$(dirname "$0")/studio-ops.service" "$(dirname "$0")/studio-ops-worker.service" /etc/systemd/system/
 sed -i "s/@OPS_UID@/$(id -u ops)/; s/@WORKER_UID@/$(id -u opsworker)/" /etc/systemd/system/studio-ops.service /etc/systemd/system/studio-ops-worker.service
 systemctl daemon-reload
+[ -d "$ROOT" ] && chmod -R g-w "$ROOT"   # re-run after any deploy done with a group-writable umask
 echo "Base setup done. Continue with README.md step 3 (code, .env, logins), then: systemctl enable --now studio-ops studio-ops-worker"

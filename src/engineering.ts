@@ -99,6 +99,28 @@ export async function resolveBase(ws: string, base: string): Promise<string> {
 /** Outside the Ops checkout and outside $HOME, so workers' home-folder deny rules never block their own workspace. */
 export const workspaceRoot = () => process.env.OPS_WORKSPACE_DIR ?? join(tmpdir(), 'studio-ops-ws');
 
+/**
+ * OPS-INFRA-02. Release runs as the Ops service and never runs git inside a
+ * worker-owned clone (its .git/config, hooks and filters are the worker's).
+ * Review writes the approved commit to a bundle file; release fetches that
+ * file into an Ops-owned bare repository here and checks the SHA. On the
+ * server this is outside the shared folder, so the worker cannot write it.
+ */
+export const releaseRoot = () => process.env.OPS_RELEASE_DIR ?? join(varDir(), 'release');
+const stagingDir = (repoId: string) => join(releaseRoot(), 'staging', repoId);
+
+async function importReviewed(repo: RepoConfig, i: { repo: string; bundle: string; branch: string; commit: string }): Promise<string> {
+  const dir = join(releaseRoot(), 'repos', i.repo);
+  if (!existsSync(join(dir, 'HEAD'))) { mkdirSync(dir, { recursive: true }); await git(dir, 'init -q --bare'); }
+  // The bundle holds only the task's commits; its base comes from the Ops-owned source checkout, refreshed first for remote repos.
+  if (repo.remote === 'origin') await git(repo.path, 'fetch -q origin');
+  await git(dir, `fetch -q ${JSON.stringify(repo.path)} '+refs/heads/*:refs/src/*' '+refs/remotes/*:refs/src-remotes/*'`);
+  await git(dir, `fetch -q ${JSON.stringify(i.bundle)} '+refs/heads/${i.branch}:refs/ops/${i.branch}'`);
+  const got = await git(dir, `rev-parse refs/ops/${i.branch}`);
+  if (got !== i.commit) throw new ToolDenied('release', `bundle ${i.bundle} holds ${got.slice(0, 10)}, not the reviewed commit ${i.commit.slice(0, 10)}`);
+  return dir;
+}
+
 export async function prepareWorkspace(repo: RepoConfig, woId: string, branch: string, base: string): Promise<string> {
   const ws = join(workspaceRoot(), woId);
   if (existsSync(join(ws, '.git'))) {
@@ -584,11 +606,20 @@ Reply as JSON: {"verdict":"approve"|"changes_requested","findings":[{"severity":
   const reviewNote = { verdict: approved ? 'approved' : 'changes_requested', reviewer: `${r.provider}/${r.model}`, reviewerFamily: r.family, implementerFamily: wo.scope.implementerFamily,
     independence: r.family !== wo.scope.implementerFamily ? 'different model family' : 'same family, different model: no other family available', qa: qa.ok ? 'pass' : 'fail', findings: r.value.findings, summary: r.value.summary, qaEvidence: qaArtifact };
 
+  // Release reads the approved commit from this file, never from the clone itself (OPS-INFRA-02).
+  let bundle: string | null = null;
+  if (approved) {
+    bundle = join(varDir(), 'bundles', `${wo.id}.bundle`);
+    mkdirSync(join(varDir(), 'bundles'), { recursive: true });
+    await git(ws, `update-ref refs/heads/${wo.scope.branch} ${wo.scope.commit}`);
+    await git(ws, `bundle create -q ${JSON.stringify(bundle)} ${wo.scope.base}..refs/heads/${wo.scope.branch}`);
+  }
+
   await sql.begin(async (tx) => {
     await note(tx, wo.case_id!, wo.role, 'review', reviewNote);
     if (approved) {
       await tx`UPDATE cases SET status = 'verified', next_action = 'Release: merge and staging deploy under policy', version = version + 1, data = data || ${tx.json({ review: reviewNote } as never)} WHERE id = ${wo.case_id}`;
-      await emit(tx, 'eng.task.verified', { caseId: wo.case_id, commit: wo.scope.commit, repo: wo.scope.repo, workspace: ws, files: wo.scope.files, branch: wo.scope.branch, base: wo.scope.base }, wo.case_id);
+      await emit(tx, 'eng.task.verified', { caseId: wo.case_id, commit: wo.scope.commit, repo: wo.scope.repo, bundle, files: wo.scope.files, branch: wo.scope.branch, base: wo.scope.base }, wo.case_id);
     } else if (wo.scope.reviewRound < 3) {
       const findings = [...(qa.ok ? [] : [`QA re-run failed:\n${qa.results.at(-1)?.tail.slice(-1500)}`]), ...r.value.findings.map((f) => `[${f.severity}] ${f.file}${f.line ? `:${f.line}` : ''} ${f.issue}`)].join('\n');
       const [impl] = await tx<{ role: string; tier: string; budget_cents: number; mission: string; acceptance: unknown[] }[]>`SELECT role, tier, budget_cents, mission, acceptance FROM work_orders WHERE id = ${wo.parent_id}`;
@@ -621,9 +652,11 @@ export function mobileCompat(files: string[]): { target: string; ok: boolean; re
 
 async function releaseTask(ctx: Ctx): Promise<Record<string, unknown>> {
   const { sql, wo } = ctx;
-  const i = wo.input as { caseId: string; commit: string; repo: string; workspace: string; files: string[]; branch: string; base: string };
+  const i = wo.input as { caseId: string; commit: string; repo: string; bundle?: string; files: string[]; branch: string; base: string };
   const all = await repos(sql);
   const repo = all[i.repo]!;
+  if (!i.bundle) throw new ToolDenied('release', 'verified before OPS-INFRA-02: no reviewed bundle; re-run review for this case');
+  const relRepo = await importReviewed(repo, { repo: i.repo, bundle: i.bundle, branch: i.branch, commit: i.commit });
   const compat = mobileCompat(i.files);
   const [rel] = await sql<{ id: string }[]>`INSERT INTO releases (case_id, work_order_id, repo, commit_sha, environment, target, compat)
     VALUES (${i.caseId}, ${wo.id}, ${i.repo}, ${i.commit}, 'staging', ${compat.target}, ${sql.json(compat)})
@@ -636,9 +669,9 @@ async function releaseTask(ctx: Ctx): Promise<Record<string, unknown>> {
   // A real repo: open a PR through the GitHub App, then merge only on the founder's decision and green CI.
   if (repo.deploy === 'policy') {
     if (!githubConfigured()) {
-      const bundle = join(varDir(), 'bundles', `${i.branch.replace(/\//g, '_')}.bundle`);
-      mkdirSync(join(varDir(), 'bundles'), { recursive: true });
-      await git(i.workspace, `bundle create ${JSON.stringify(bundle)} ${i.branch}`).catch(() => null);
+      const bundle = join(releaseRoot(), 'bundles', `${i.branch.replace(/\//g, '_')}.bundle`);
+      mkdirSync(join(releaseRoot(), 'bundles'), { recursive: true });
+      await git(relRepo, `bundle create -q ${JSON.stringify(bundle)} ${i.base}..refs/ops/${i.branch}`).catch(() => null);
       const reason = `Verified and reviewed; ready to merge, but the GitHub integration is not configured (BACKLOG OPS-INT-GH). Branch ${i.branch} at ${i.commit.slice(0, 10)}; git bundle ${bundle}.`;
       await sql`UPDATE releases SET status = 'held', compat = compat || ${sql.json({ held: reason })} WHERE id = ${rel!.id}`;
       await mutateCase(sql, i.caseId, async () => ({ status: 'ready_to_merge', next_action: reason, data: { branch: i.branch, commit: i.commit, bundle } }), wo.role, reason);
@@ -650,7 +683,7 @@ async function releaseTask(ctx: Ctx): Promise<Record<string, unknown>> {
     const evidence = await sql<{ kind: string; sha256: string }[]>`SELECT kind, sha256 FROM artifacts WHERE case_id = ${i.caseId} ORDER BY created_at`;
     const pr = await ctx.tool('pr.open', { env: repo.env, resource: { repo: i.repo, paths: i.files }, action: { branch: i.branch, commit: i.commit }, impact: `Open a pull request for ${i.branch}` }, async () => {
       const token = await installationToken(gr);
-      await pushBranch(i.workspace, gr, i.branch, token);
+      await pushBranch(relRepo, gr, `refs/ops/${i.branch}`, i.branch, token);
       return openPullRequest(gr, token, {
         head: i.branch, base: repo.base ?? 'main', title: c!.title.replace(/^\[[^\]]+\]\s*/, '').slice(0, 72),
         body: [`Opened by Studio Ops (case ${i.caseId}, work order ${wo.id}).`, '', '## Why', String(c!.data.evidence ?? c!.summary).slice(0, 2500), '',
@@ -686,12 +719,12 @@ async function releaseTask(ctx: Ctx): Promise<Record<string, unknown>> {
   }
   // Merge then deploy, each through the policy gate. For Studio both are proposed policies, so they become decisions.
   await ctx.tool('merge.execute', { env: repo.env, resource: { repo: i.repo, paths: i.files }, action: { commit: i.commit, branch: i.branch }, impact: `Merge ${i.branch} (${i.commit.slice(0, 8)}) into ${repo.base ?? 'main'} of ${i.repo}` }, async () => {
-    if (repo.deploy === 'local') await git(i.workspace, `push -q origin HEAD:refs/heads/ops-merged/${i.commit.slice(0, 12)}`);
+    if (repo.deploy === 'local') await git(relRepo, `push -q ${JSON.stringify(repo.path)} ${i.commit}:refs/heads/ops-merged/${i.commit.slice(0, 12)}`);
   });
   const smoke = await ctx.tool('deploy.staging', { env: repo.env, resource: { repo: i.repo, paths: i.files }, action: { commit: i.commit, target: compat.target }, impact: `Deploy ${i.commit.slice(0, 8)} to ${i.repo} staging` }, async () => {
-    const dir = join(varDir(), 'staging', i.repo);
-    rmSync(dir, { recursive: true, force: true }); mkdirSync(join(varDir(), 'staging'), { recursive: true });
-    await git(varDir(), `clone -q --no-hardlinks ${JSON.stringify(i.workspace)} ${JSON.stringify(dir)}`);
+    const dir = stagingDir(i.repo);
+    rmSync(dir, { recursive: true, force: true }); mkdirSync(join(dir, '..'), { recursive: true });
+    await git(releaseRoot(), `clone -q --no-hardlinks ${JSON.stringify(relRepo)} ${JSON.stringify(dir)}`);
     await git(dir, `checkout -q ${i.commit}`);
     return repo.smoke ? sh(repo.smoke, dir, 5 * 60_000) : { code: 0, out: 'no smoke command configured' };
   });
@@ -716,8 +749,7 @@ async function postRelease(ctx: Ctx): Promise<Record<string, unknown>> {
   const [c] = await sql<CaseRow[]>`SELECT * FROM cases WHERE id = ${i.caseId}`;
   let outcome = 'released; no measurable check recorded';
   if (c!.data.check) {
-    const dir = join(varDir(), 'staging', i.repo);
-    const r = await sh(c!.data.check, dir, 10 * 60_000);
+    const r = await sh(c!.data.check, stagingDir(i.repo), 10 * 60_000);
     outcome = r.code === 0 ? `resolved: \`${c!.data.check}\` passes on the released commit` : `regressed: \`${c!.data.check}\` still fails`;
   }
   await sql.begin(async (tx) => {

@@ -2,7 +2,7 @@
 
 Goal: Ops keeps running with every one of your devices off, you reach it from your phone and laptop, nothing is exposed to the internet, and the coding worker can't read Ops secrets. With this VM running, no separate backup coding worker is needed. The Mac can still add spare capacity with `node src/main.ts worker --coding` if you want it.
 
-**Status: written, not yet run on a real VM.** The script and units pass `bash -n` and `systemd-analyze verify`. The first real run is step 2 below.
+**Status: running on the homelab as CT 106 since 13 Nov 2026** (the LXC variant at the end of this file).
 
 ## 1. Pick the VM (prices checked 13 Nov 2026, excl. VAT)
 
@@ -42,7 +42,7 @@ sudo install -o opsworker -m 0700 -d /home/opsworker/.ssh && sudo install -o ops
   `sudo -iu ops claude setup-token` and put the token in `.env` as `CLAUDE_CODE_OAUTH_TOKEN=…`.
   `sudo -iu opsworker claude setup-token` and put that token in `/etc/studio-ops/worker.env`.
 - **Codex** (coding worker only): `sudo -iu opsworker codex login --device-auth`.
-- **`/etc/studio-ops/worker.env`** holds only `OPS_DATABASE_URL=…` and `CLAUDE_CODE_OAUTH_TOKEN=…`. Then `sudo rm /etc/studio-ops/db.env`.
+- **`/etc/studio-ops/worker.env`** holds only `OPS_DATABASE_URL=…` (the restricted `opsworker` login, written by setup.sh) and `CLAUDE_CODE_OAUTH_TOKEN=…`. Then `sudo rm /etc/studio-ops/db.env`.
 
 ## 4. Move the database (stop the Mac first so nothing writes during the copy)
 
@@ -64,18 +64,15 @@ Then check: `/ready` returns `ready`, `/settings` lists both workers, and the re
 
 Inbound webhooks (`/hooks/*`, needed for email and Sentry) are not exposed by this setup. When those are connected, add a Cloudflare Tunnel for `/hooks/*` only.
 
-## Isolation, and what it does not cover yet
+## Isolation (OPS-INFRA-02, done 14 Nov 2026)
 
-**Do not rely on the worker separation until OPS-INFRA-02 is done.** Independent review (Codex, 13 Nov) found that the worker can still reach the `ops` user two ways:
-1. `worker.env` holds the database **owner** login. A model with a shell could edit `settings` (e.g. the `repos` check commands), `policies`, `decisions` or work-order inputs, and the `ops` service would then act on them.
-2. Release (`ops`) runs git inside worker-owned task clones, and those clones' `.git/config` (hooks, `core.sshCommand`, filters) is under the worker's control.
+The coding worker (`opsworker`) runs model sessions, so everything it can reach is treated as reachable by a model with a shell. It is in group `ops` only to read the code and the shared folder.
+- **Database:** its own login, `opsworker`. Ops re-applies an allow-list on every start (`grantWorker` in `src/bootstrap.ts`): it writes only the queue, run, case, artifact and heartbeat tables it needs; it cannot touch `settings`, `policies`, `integrations`, `budgets`; cannot read `users` or `sessions`; can only append to `audit`; and can file a decision but never set its status. `test/security.test.ts` checks each denial; the acceptance suite runs all coding work under this role.
+- **Release:** review writes the approved commit to a git bundle in the shared folder. Release (as `ops`) fetches it into its own repository in `~ops/release` (`OPS_RELEASE_DIR`), checks the SHA against the reviewed commit, and pushes from there. Ops never runs git inside a worker clone.
+- **Files:** `/home/ops` is 0700 (so `.claude`, `.codex` and keys are out of reach), ops's shell umask is 022, and setup.sh removes group write under `/srv/studio-ops`. Before this, 3,741 files there, including `src/` and `node_modules`, were group-writable: the worker could have edited Ops itself.
+- The worker cannot read `.env` or the GitHub App key, and it has its own rootless Docker.
 
-The fix: a `opsworker` Postgres role with write access only to the queue/run/case/artifact tables it needs (no `settings`, `policies`, `users`, `integrations`, no `UPDATE` on `decisions`), tested by the suites running as that role; and release fetching the commit into an `ops`-owned clone instead of running git in the worker's clone. Until then the VM is no less safe than the Mac today, where everything runs as one user.
-
-What the setup already gives:
-- The coding worker (`opsworker`) cannot read `.env` or the GitHub App key. It has its own rootless Docker, so `docker run -v /:/host` reaches only its own files.
-- It does hold the Ops database URL. A model with a shell could read work orders, though not secrets: integrations store env-var names, never values. A narrower Postgres role for the worker is a follow-up.
-- `studio-lab`'s `pg_hba` rule for `ops_reader` must change to the VM's Tailscale IP (`tailscale ip -4` on the VM). See `docs/studio-interface/OPS-STUDIO-001.md`.
+Still open: the worker can insert or update work orders (it needs to, for its own leases and to queue a review), so it could queue work. Anything with an effect still goes through the policy gate, and merges wait for your decision. Artifact files in the shared folder are worker-writable; their SHA-256 is recorded in the database when written.
 
 ## Alternative: the homelab (GMKtec NucBox M8), A$0
 

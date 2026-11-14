@@ -8,7 +8,7 @@ import type { Tx } from './db.ts';
 
 const INTEGRATIONS = [
   { id: 'studio-readiness', provider: 'Studio API', env: 'staging', scopes: ['GET /health', 'GET /ready'], secret: null, url: 'https://api-staging.join-studios.com', status: 'not_configured', next: null },
-  { id: 'studio-support-source', provider: 'Studio Postgres (support_requests, read-only)', env: 'staging', scopes: ['SELECT support_requests(id, app, topic, message, created_at)'], secret: 'STUDIO_SUPPORT_DATABASE_URL', url: null, status: 'not_configured',
+  { id: 'studio-support-source', provider: 'Studio Postgres (ops_support_requests view, read-only role ops_reader)', env: 'staging', scopes: ['SELECT ops_support_requests(id, app, topic, message, created_at)'], secret: 'STUDIO_SUPPORT_DATABASE_URL', url: null, status: 'not_configured',
     next: 'Create a read-only role and redacted view in Studio (prepared as OPS-STUDIO-001, a migration: founder Level 2), then set STUDIO_SUPPORT_DATABASE_URL.' },
   { id: 'studio-repo', provider: 'GitHub repository (local clone)', env: 'staging', scopes: ['git clone --local', 'branch ops/*'], secret: null, url: null, status: 'not_configured', next: null },
   { id: 'github-app', provider: 'GitHub App', env: 'staging', scopes: ['pull_requests:write', 'checks:read'], secret: 'GITHUB_APP_PRIVATE_KEY', url: null, status: 'not_configured',

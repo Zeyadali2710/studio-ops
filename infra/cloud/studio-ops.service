@@ -8,7 +8,7 @@ User=ops
 Group=ops
 WorkingDirectory=/srv/studio-ops
 # .env (0600, owner ops) holds secrets; these keep the coding worker out of this process.
-Environment=OPS_CODING_WORKERS=0 OPS_VAR_DIR=/srv/ops-shared/var OPS_WORKSPACE_DIR=/srv/ops-shared/ws STUDIO_REPO=/srv/studio-ops/Studio
+Environment=OPS_CODING_WORKERS=0 OPS_VAR_DIR=/srv/ops-shared/var OPS_WORKSPACE_DIR=/srv/ops-shared/ws STUDIO_REPO=/srv/studio-ops/Studio OPS_RELEASE_DIR=/home/ops/release
 Environment=OPS_SECURE_COOKIES=1 XDG_RUNTIME_DIR=/run/user/@OPS_UID@ DOCKER_HOST=unix:///run/user/@OPS_UID@/docker.sock
 UMask=0007
 ExecStart=/usr/local/bin/node src/main.ts all

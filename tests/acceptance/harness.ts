@@ -4,13 +4,14 @@ import { join } from 'node:path';
 import { execSync } from 'node:child_process';
 import type { Sql } from '../../src/db.ts';
 import { setSetting } from '../../src/db.ts';
-import { claim, recoverLeases } from '../../src/queue.ts';
+import { claim, recoverLeases, CODING_KINDS } from '../../src/queue.ts';
 import { dispatchOutbox } from '../../src/cases.ts';
 import { execute, registerWorker } from '../../src/supervisor.ts';
 import { registerProvider, fakeProvider, extractJson, type ModelJob } from '../../src/agents.ts';
 import { registerEngineering } from '../../src/engineering.ts';
 import { registerDepartments } from '../../src/departments.ts';
 import { activatePolicy } from '../../src/policy.ts';
+import { workerDb } from '../../test/helpers.ts';
 
 export const FIXTURE = join(import.meta.dirname, '..', 'fixtures', 'sample-app');
 
@@ -72,14 +73,24 @@ let registered = false;
 export function registerAll() { if (!registered) { registerEngineering(); registerDepartments(); registered = true; } }
 
 /** Runs the company until no work is runnable (or `max` steps). Returns the outcomes executed. */
-export async function drain(sql: Sql, o: { max?: number; worker?: string; skipKinds?: string[] } = {}): Promise<string[]> {
+/** Coding kinds always run on a separate connection as the restricted worker role (OPS-INFRA-02), as on the server. */
+export async function drain(sql: Sql, o: { max?: number; worker?: string; skipKinds?: string[]; coding?: Sql } = {}): Promise<string[]> {
+  if (!o.coding) {
+    const coding = await workerDb(sql);
+    try { return await drain(sql, { ...o, coding }); } finally { await coding.end(); }
+  }
+  const { coding } = o;
   const worker = o.worker ?? 'test-worker';
   await registerWorker(sql, worker, 'department');
+  await registerWorker(coding, `${worker}-coding`, 'coding');
   const outcomes: string[] = [];
   for (let i = 0; i < (o.max ?? 200); i++) {
     await dispatchOutbox(sql);
     await recoverLeases(sql);
-    const l = await claim(sql, worker, { excludeKinds: o.skipKinds });
+    const codingKinds = CODING_KINDS.filter((k) => !o.skipKinds?.includes(k));
+    const c = codingKinds.length ? await claim(coding, `${worker}-coding`, { kinds: codingKinds }) : null;
+    if (c) { outcomes.push(`${c.wo.kind}:${await execute(coding, c, 60)}`); continue; }
+    const l = await claim(sql, worker, { excludeKinds: [...(o.skipKinds ?? []), ...CODING_KINDS] });
     if (!l) { if ((await dispatchOutbox(sql)) === 0) break; continue; }
     outcomes.push(`${l.wo.kind}:${await execute(sql, l, 60)}`);
   }

@@ -1,6 +1,6 @@
 # OPS-STUDIO-001 — read-only support intake view for Studio Ops
 
-**Status:** prepared, not applied. It adds a Studio migration, so Studio's approval Level 2 applies: you see the change before it lands.
+**Status:** live on staging since 14 Nov 2026. Migration 0049 (Studio PR #101) was applied with the staging redeploy of `e0fd8fc`. Role `ops_reader` exists on the staging Supabase project (case A), and the Ops service on CT 106 has `STUDIO_SUPPORT_DATABASE_URL` (pooler user `ops_reader.<ref>`, `sslmode=require`). Checked as `ops_reader`: it can read the view; `support_requests`, `users` and DDL are denied. Production needs the same steps on the Sydney project.
 **Why:** spec §10 asks for Studio's stored `support_requests` to reach Ops through a reviewed read interface. Ops must never hold Studio's application database credentials.
 
 ## Studio migration `0049_ops_support_view.sql` (proposed text)

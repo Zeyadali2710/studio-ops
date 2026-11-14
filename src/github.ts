@@ -42,10 +42,11 @@ export async function installationToken(repo: string): Promise<string> {
 }
 
 /** Pushes HEAD of `ws` to `branch`. The token goes in GIT_CONFIG_* environment variables, not argv. */
-export function pushBranch(ws: string, repo: string, branch: string, token: string): Promise<void> {
+/** Pushes `ref` (in the Ops-owned release repository, never a worker clone) to `branch` on GitHub. */
+export function pushBranch(cwd: string, repo: string, ref: string, branch: string, token: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const env = workerEnv({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader', GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`, GIT_TERMINAL_PROMPT: '0' });
-    const p = spawn('git', ['push', '-q', '--force-with-lease', `https://github.com/${repo}.git`, `HEAD:refs/heads/${branch}`], { cwd: ws, env });
+    const p = spawn('git', ['push', '-q', '--force-with-lease', `https://github.com/${repo}.git`, `${ref}:refs/heads/${branch}`], { cwd, env });
     let err = '';
     p.stderr.on('data', (d) => { err += d; });
     p.on('close', (code) => code === 0 ? resolve() : reject(new Error(`git push failed: ${err.slice(0, 300)}`)));
