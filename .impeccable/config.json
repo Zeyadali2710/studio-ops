@@ -1,0 +1,20 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "geist",
+        "createdAt": "2026-11-15T09:46:43.442Z",
+        "reason": "Founder's redesign brief (15 Nov 2026) named Geist as a candidate interface face; chosen per brief"
+      },
+      {
+        "rule": "overused-font",
+        "value": "geist mono",
+        "createdAt": "2026-11-15T09:46:43.466Z",
+        "reason": "Pairs with the brief-named Geist for identifiers"
+      }
+    ]
+  }
+}
