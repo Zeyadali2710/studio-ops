@@ -14,7 +14,7 @@ import { DEPARTMENTS, ROLES } from './org.ts';
 import { budgetStatus, type BudgetStatus } from './policy.ts';
 import { companySnapshot } from './departments.ts';
 import {
-  html, raw, icon, avatar, statePill, badge, money, time, ago, sydney, humanize, roleTitle, deptName, section, emptyState, callout, idChip, form, inspectLink, table, kpi, stats,
+  html, raw, icon, avatar, statePill, plural, badge, money, time, ago, sydney, humanize, roleTitle, deptName, section, emptyState, callout, idChip, form, inspectLink, table, kpi, stats,
   STATE_LABEL, DEPT_HUE, type AgentState, type Raw,
 } from './ui.ts';
 
@@ -23,14 +23,19 @@ import {
 export interface DeptState { state: AgentState; why: string }
 export type DeptInfo = DeptState & { counts: { queued: number; leased: number; waiting: number; blocked: number; failed: number }; budget: BudgetStatus; costMonth: number; heartbeat: Date | null };
 
-export async function departmentStates(sql: Sql): Promise<Map<string, DeptInfo>> {
+/** `founder: false` masks text taken from work on restricted cases (missions, wait reasons, errors) for the roles that may not read it. */
+export async function departmentStates(sql: Sql, founder = true): Promise<Map<string, DeptInfo>> {
   const counts = await sql<{ department: string; queued: number; leased: number; waiting: number; blocked: number; failed: number }[]>`
     SELECT department, count(*) FILTER (WHERE status='queued' AND not_before <= now())::int queued, count(*) FILTER (WHERE status='leased')::int leased,
            count(*) FILTER (WHERE status='waiting')::int waiting, count(*) FILTER (WHERE status='blocked')::int blocked,
            count(*) FILTER (WHERE status='failed' AND finished_at > now() - interval '7 days')::int failed FROM work_orders GROUP BY department`;
-  const current = await sql<{ department: string; kind: string; mission: string }[]>`SELECT DISTINCT ON (department) department, kind, mission FROM work_orders WHERE status = 'leased' ORDER BY department, updated_at DESC`;
-  const waits = await sql<{ department: string; wait_reason: string | null }[]>`SELECT DISTINCT ON (department) department, wait_reason FROM work_orders WHERE status IN ('waiting','blocked') ORDER BY department, updated_at DESC`;
-  const deferred = await sql<{ department: string; not_before: Date; last_error: string | null }[]>`SELECT DISTINCT ON (department) department, not_before, last_error FROM work_orders WHERE status = 'queued' AND not_before > now() ORDER BY department, not_before`;
+  const masked = (r: { restricted: boolean }) => !founder && r.restricted;
+  const current = (await sql<{ department: string; kind: string; mission: string; restricted: boolean }[]>`SELECT DISTINCT ON (w.department) w.department, w.kind, w.mission, COALESCE(c.sensitivity = 'restricted', false) restricted FROM work_orders w LEFT JOIN cases c ON c.id = w.case_id WHERE w.status = 'leased' ORDER BY w.department, w.updated_at DESC`)
+    .map((r) => masked(r) ? { ...r, mission: 'a restricted case' } : r);
+  const waits = (await sql<{ department: string; wait_reason: string | null; restricted: boolean }[]>`SELECT DISTINCT ON (w.department) w.department, w.wait_reason, COALESCE(c.sensitivity = 'restricted', false) restricted FROM work_orders w LEFT JOIN cases c ON c.id = w.case_id WHERE w.status IN ('waiting','blocked') ORDER BY w.department, w.updated_at DESC`)
+    .map((r) => masked(r) ? { ...r, wait_reason: 'work on a restricted case' } : r);
+  const deferred = (await sql<{ department: string; not_before: Date; last_error: string | null; restricted: boolean }[]>`SELECT DISTINCT ON (w.department) w.department, w.not_before, w.last_error, COALESCE(c.sensitivity = 'restricted', false) restricted FROM work_orders w LEFT JOIN cases c ON c.id = w.case_id WHERE w.status = 'queued' AND w.not_before > now() ORDER BY w.department, w.not_before`)
+    .map((r) => masked(r) ? { ...r, last_error: null } : r);
   const depts = await sql<{ id: string; paused: boolean; pause_reason: string | null }[]>`SELECT id, paused, pause_reason FROM departments`;
   const hbs = await sql<{ department: string; at: Date }[]>`SELECT department, at FROM heartbeats WHERE component LIKE 'dept:%'`;
   const [{ live, last }] = await sql<{ live: number; last: Date | null }[]>`SELECT count(*) FILTER (WHERE last_heartbeat > now() - interval '2 minutes' AND status <> 'gone')::int live, max(last_heartbeat) last FROM workers WHERE kind = 'department'`;
@@ -50,7 +55,7 @@ export async function departmentStates(sql: Sql): Promise<Map<string, DeptInfo>>
     else if (budget.level === 'paused') s = { state: 'paused', why: `Budget cap reached (${money(budget.reservedCents + budget.actualCents)} of ${money(budget.capCents)}): new model spending is blocked; rules-tier work continues.` };
     else if (c.leased > 0) { const w = current.find((x) => x.department === d.id)!; s = { state: 'working', why: `Working on ${humanize(w.kind)}${w.mission ? `: ${w.mission.split('\n')[0]!.slice(0, 90)}` : ''}` }; }
     else if (live === 0) s = { state: 'unavailable', why: `No live worker process (last worker heartbeat ${last ? `${ago(last)}, ${sydney(last)}` : 'never'}). Queued work (${c.queued}) resumes when the service restarts.` };
-    else if (c.queued > 0) s = { state: 'queued', why: `${c.queued} item(s) ready; a worker will claim them shortly.` };
+    else if (c.queued > 0) s = { state: 'queued', why: `${plural(c.queued, 'item')} ready; a worker will claim them shortly.` };
     else if (c.waiting + c.blocked > 0) s = { state: c.blocked ? 'blocked' : 'waiting', why: `${c.blocked ? 'Blocked' : 'Waiting'}: ${waits.find((x) => x.department === d.id)?.wait_reason ?? 'dependency'}` };
     else if (deferred.find((x) => x.department === d.id)) { const f = deferred.find((x) => x.department === d.id)!; s = { state: 'waiting', why: `Retry scheduled ${sydney(f.not_before)}${f.last_error ? ` after: ${f.last_error.slice(0, 120)}` : ''}` }; }
     else s = { state: 'idle', why: `Idle: queue empty.${n ? ` Next scheduled: ${humanize(n.workflow.split('.').pop())} ${ago(n.next_run_at)} (${sydney(n.next_run_at)}).` : ''}` };
@@ -84,10 +89,10 @@ export async function floor(sql: Sql, s?: Session): Promise<Floor> {
   const runs = await sql<{ role: string; provider: string | null; model: string | null; outcome: string | null; started_at: Date }[]>`
     SELECT DISTINCT ON (w.role) w.role, r.provider, r.model, r.outcome, r.started_at FROM runs r JOIN work_orders w ON w.id = r.work_order_id ORDER BY w.role, r.started_at DESC`;
   const [sup] = await sql<{ at: Date }[]>`SELECT at FROM heartbeats WHERE component = 'supervisor'`;
-  const depts = await departmentStates(sql);
+  const founder = s?.role === 'founder';
+  const depts = await departmentStates(sql, founder);
   const globalPause = await getSetting(sql, 'pause.global', false);
   const live = Object.fromEntries(workers.map((w) => [w.kind, { live: w.live, last: w.last }]));
-  const founder = s?.role === 'founder';
   const agents: Agent[] = roles.map((r) => {
     const mine = wos.filter((w) => w.role === r.id);
     const kind: 'coding' | 'department' = isCodingRole(r.tools) ? 'coding' : 'department';
@@ -102,20 +107,22 @@ export async function floor(sql: Sql, s?: Session): Promise<Floor> {
     const run = runs.find((x) => x.role === r.id);
     const lastActive = [r.last_heartbeat, run?.started_at, lease?.updated_at].filter(Boolean).sort((a, b) => +new Date(b!) - +new Date(a!))[0] ?? null;
     const title = (w: typeof mine[number]) => w.title && (founder || w.sensitivity !== 'restricted') ? w.title : null;
+    const hide = (w: typeof mine[number] | undefined) => !!w && !founder && w.sensitivity === 'restricted';
+    const RESTRICTED = 'Work on a restricted case (details are founder-only).';
     let state: AgentState; let reason: string;
     if (r.paused) { state = 'paused'; reason = 'This role is paused by the founder. Its queued work is kept.'; }
     else if (deptPaused) { state = 'paused'; reason = d!.why; }
-    else if (lease) { state = 'working'; reason = `${humanize(lease.kind)}${lease.mission ? `: ${lease.mission.split('\n')[0]!.slice(0, 110)}` : ''}`; }
-    else if (blocked) { state = 'blocked'; reason = (blocked.status === 'failed' ? `Failed after retries: ${blocked.last_error ?? 'no error recorded'}` : blocked.wait_reason ?? blocked.last_error ?? 'Blocked').slice(0, 220); }
-    else if (waiting) { state = 'waiting'; reason = (waiting.wait_reason ?? 'Waiting on a dependency').slice(0, 220); }
-    else if (ready.length && lw.live === 0) { state = 'unavailable'; reason = `${ready.length} task(s) ready but no ${kind} worker is running (last heartbeat ${lw.last ? ago(lw.last) : 'never'}).`; }
-    else if (ready.length) { state = 'queued'; reason = `${ready.length} task(s) ready; a ${kind} worker will claim them shortly.`; }
+    else if (lease) { state = 'working'; reason = hide(lease) ? `${humanize(lease.kind)}: a restricted case` : `${humanize(lease.kind)}${lease.mission ? `: ${lease.mission.split('\n')[0]!.slice(0, 110)}` : ''}`; }
+    else if (blocked) { state = 'blocked'; reason = hide(blocked) ? RESTRICTED : (blocked.status === 'failed' ? `Failed after retries: ${blocked.last_error ?? 'no error recorded'}` : blocked.wait_reason ?? blocked.last_error ?? 'Blocked').slice(0, 220); }
+    else if (waiting) { state = 'waiting'; reason = hide(waiting) ? RESTRICTED : (waiting.wait_reason ?? 'Waiting on a dependency').slice(0, 220); }
+    else if (ready.length && lw.live === 0) { state = 'unavailable'; reason = `${plural(ready.length, 'task')} ready but no ${kind} worker is running (last heartbeat ${lw.last ? ago(lw.last) : 'never'}).`; }
+    else if (ready.length) { state = 'queued'; reason = `${plural(ready.length, 'task')} ready; a ${kind} worker will claim them shortly.`; }
     else if (deferred) { state = 'waiting'; reason = `Retry scheduled ${sydney(deferred.not_before)}${deferred.last_error ? ` after: ${deferred.last_error.slice(0, 120)}` : ''}`; }
     else if (lw.live === 0) { state = 'unavailable'; reason = `No ${kind} worker process is running (last heartbeat ${lw.last ? `${ago(lw.last)}, ${sydney(lw.last)}` : 'never'}). Configured, but nobody can pick up work.`; }
     else { state = 'idle'; reason = `Nothing assigned.${lastActive ? ` Last active ${ago(lastActive)}.` : ''}`; }
     return {
       id: r.id, title: r.title, dept: r.department_id, tier: r.tier, state, reason, workerKind: kind,
-      task: lease ? { id: lease.id, kind: lease.kind, mission: lease.mission, caseId: lease.case_id, caseTitle: title(lease), worker: lease.lease_owner, since: lease.updated_at } : null,
+      task: lease ? { id: lease.id, kind: lease.kind, mission: hide(lease) ? '' : lease.mission, caseId: lease.case_id, caseTitle: title(lease), worker: lease.lease_owner, since: lease.updated_at } : null,
       counts: { queued: ready.length, waiting: mine.filter((w) => w.status === 'waiting').length, blocked: mine.filter((w) => w.status === 'blocked').length, failed: mine.filter((w) => w.status === 'failed').length },
       lastActive, lastRun: run ? { provider: run.provider, model: run.model, outcome: run.outcome, at: run.started_at } : null,
       blockedOrder: blocked ? { id: blocked.id, caseId: blocked.case_id } : null,
@@ -136,8 +143,8 @@ function desk(a: Agent, s: Session, stale: boolean): Raw {
   const inner = html`${avatar(a.id, 32)}<span class="desk-text"><span class="desk-name">${a.title}</span><span class="desk-line">${stateLine(a, stale)}</span></span>${a.state === 'working' ? raw('<span class="monitor" aria-hidden="true"></span>') : ''}${NEEDS.has(a.state) ? raw(`<span class="bubble b-${a.state}" aria-hidden="true"></span>`) : ''}`;
   const attrs = raw(`class="desk s-${a.state}" data-agent="${a.id}" data-state="${a.state}" title="${escAttr(`${a.title}: ${STATE_LABEL[a.state]}. ${a.reason}`)}"`);
   return canOpen(s.role, '/agents/x')
-    ? html`<li><a href="/agents/${a.id}" data-inspect ${attrs}>${inner}</a></li>`
-    : html`<li><div tabindex="0" ${attrs}>${inner}</div></li>`;
+    ? html`<li class="${a.state === 'idle' ? 'seat-li' : ''}"><a href="/agents/${a.id}" data-inspect ${attrs}>${inner}</a></li>`
+    : html`<li class="${a.state === 'idle' ? 'seat-li' : ''}"><div tabindex="0" ${attrs}>${inner}</div></li>`;
 }
 const escAttr = (v: string) => v.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
@@ -146,7 +153,9 @@ export function officeView(f: Floor, s: Session): Raw {
   const founder = canOpen(s.role, '/departments/x');
   return html`<div class="office" data-filter="all" role="region" aria-label="Office floor plan">
     ${order.map((d) => {
-      const team = f.agents.filter((a) => a.dept === d.id);
+      // Busy agents get a full desk; idle ones sit as compact seats (still links with full accessible names) so the room reads at a glance.
+      const team = f.agents.filter((a) => a.dept === d.id).sort((a, b) => Number(a.state === 'idle') - Number(b.state === 'idle'));
+      const idle = team.filter((a) => a.state === 'idle').length;
       const st = f.depts.get(d.id)!;
       return html`<section class="room ${team.length > 6 ? 'room-lg' : ''} s-${st.state}" data-room="${d.id}" style="--hue:${DEPT_HUE[d.id] ?? '#56605a'}" aria-label="${d.name}: ${STATE_LABEL[st.state]}">
         <header class="room-head">
@@ -155,8 +164,8 @@ export function officeView(f: Floor, s: Session): Raw {
           <button type="button" class="icon-btn room-focus" data-focus-room="${d.id}" aria-pressed="false" aria-label="Focus ${d.name}" title="Focus this room">${icon('grid')}</button>
         </header>
         ${st.state === 'idle' ? html`<span class="sr-only">Idle.</span>` : html`<p class="room-why">${statePill(st.state, f.stale)} ${st.why}</p>`}
-        <ul class="desks" role="list">${team.map((a) => desk(a, s, f.stale))}${team.filter((a) => a.state === 'idle').length ? html`<li class="idle-more"><button type="button" class="btn btn-ghost btn-sm" data-focus-room="${d.id}">Show ${team.filter((a) => a.state === 'idle').length} idle</button></li>` : ''}</ul>
-        ${founder ? html`<footer class="room-foot"><a href="/departments/${d.id}?tab=chat#composer" class="room-talk">${icon('chat')}Talk to the advisor</a>${st.counts.queued + st.counts.waiting + st.counts.blocked ? html`<span class="meta">${st.counts.queued + st.counts.waiting + st.counts.blocked} in queue</span>` : ''}</footer>` : ''}
+        <ul class="desks" role="list">${team.filter((a) => a.state !== 'idle').map((a) => desk(a, s, f.stale))}${idle ? html`<li class="seat-label" aria-hidden="true">${idle === team.length ? 'Everyone idle' : `${idle} idle`}</li>` : ''}${team.filter((a) => a.state === 'idle').map((a) => desk(a, s, f.stale))}</ul>
+        ${founder ? html`<footer class="room-foot"><a href="/departments/${d.id}?tab=chat#composer" class="room-talk">${icon('chat')}Talk to the advisor</a><span class="meta">${[st.counts.queued + st.counts.waiting + st.counts.blocked ? `${st.counts.queued + st.counts.waiting + st.counts.blocked} in queue` : '', st.costMonth ? `${money(st.costMonth)} this month` : ''].filter(Boolean).join(' · ')}</span></footer>` : ''}
       </section>`;
     })}
   </div>`;
@@ -179,7 +188,7 @@ export const floorToolbar = (f: Floor) => {
   <div class="seg" role="group" aria-label="View"><button type="button" class="seg-btn" data-view-set="office" aria-pressed="true">${icon('grid')}Office</button><button type="button" class="seg-btn" data-view-set="directory" aria-pressed="false">${icon('list')}Directory</button></div>
   <div class="seg" role="group" aria-label="Show">
     <button type="button" class="seg-btn" data-filter-set="all" aria-pressed="true">Everyone <span class="n">${f.agents.length}</span></button>
-    <button type="button" class="seg-btn" data-filter-set="attention" aria-pressed="false">Needs attention <span class="n">${n(['blocked', 'waiting', 'unavailable'])}</span></button>
+    <button type="button" class="seg-btn" data-filter-set="attention" aria-pressed="false">Attention <span class="n">${n(['blocked', 'waiting', 'unavailable'])}</span></button>
     <button type="button" class="seg-btn" data-filter-set="working" aria-pressed="false">Working <span class="n">${n(['working', 'queued'])}</span></button>
   </div>
   <button type="button" class="btn btn-ghost btn-sm" data-unfocus hidden>${icon('arrowLeft')}All rooms</button>
@@ -201,18 +210,20 @@ const ACTION: [RegExp, (m: RegExpMatchArray, r: { result: string }) => string][]
   [/^policy\.activated$/, () => 'approved a standing policy'],
   [/^handoff\.(\w+)$/, (m) => `handoff ${m[1]}`],
 ];
-export function describe(action: string, result: string): string {
-  for (const [re, f] of ACTION) { const m = action.match(re); if (m) return f(m, { result }); }
-  return action.replace(/[._]/g, ' ');
+export function describe(action: string, result: string, resource?: string | null): string {
+  const name = resource && /^(department|role|integration)\./.test(action) ? (action.startsWith('department.') ? deptName(resource) : action.startsWith('role.') ? roleTitle(resource) : resource) : null;
+  const put = (t: string) => name ? (/a (department|role)$/.test(t) ? t.replace(/a (department|role)$/, name) : `${t} ${name}`) : t;
+  for (const [re, f] of ACTION) { const m = action.match(re); if (m) return put(f(m, { result })); }
+  return put(action.replace(/[._]/g, ' '));
 }
 export const actorLabel = (actor: string) => ROLES.some((r) => r.id === actor) ? roleTitle(actor) : actor === 'cli' ? 'Command line' : actor === 'auth' ? 'Sign-in' : actor;
 
-export function activityFeed(rows: { id?: string; at: Date; actor: string; action: string; result: string; case_id: string | null }[], s: Session): Raw {
+export function activityFeed(rows: { id?: string; at: Date; actor: string; action: string; result: string; case_id: string | null; resource?: string | null }[], s: Session): Raw {
   if (!rows.length) return emptyState('No activity recorded yet.');
   const caseOk = canOpen(s.role, '/work/x');
   return html`<ol class="feed">${rows.map((r) => html`<li class="feed-item" data-id="${r.id ?? ''}">
     ${ROLES.some((x) => x.id === r.actor) ? avatar(r.actor, 24) : raw(`<span class="feed-glyph">${icon(r.actor === 'founder' || r.actor === s.userId ? 'check' : r.actor === 'auth' ? 'logout' : 'activity').s}</span>`)}
-    <p><strong>${actorLabel(r.actor)}</strong> ${describe(r.action, r.result)}${['denied', 'failed', 'rejected', 'rate_limited'].includes(r.result) ? html` ${badge(r.result)}` : ''}${r.case_id && caseOk ? html` · ${inspectLink(`/work/${r.case_id}`, 'case')}` : ''}</p>
+    <p><strong>${actorLabel(r.actor)}</strong> ${describe(r.action, r.result, r.resource)}${['denied', 'failed', 'rejected', 'rate_limited'].includes(r.result) ? html` ${badge(r.result)}` : ''}${r.case_id && caseOk ? html` · ${inspectLink(`/work/${r.case_id}`, 'case')}` : ''}</p>
     ${time(r.at)}</li>`)}</ol>`;
 }
 
@@ -226,10 +237,10 @@ export async function hq(sql: Sql, s: Session): Promise<{ body: Raw; subtitle: R
   const founder = s.role === 'founder';
   const fin = founder || s.role === 'accountant';
   const decisions = await sql<{ id: string; title: string; kind: string; expires_at: Date; impact: string }[]>`SELECT id, title, kind, expires_at, impact FROM decisions WHERE status = 'pending' ORDER BY expires_at`;
-  const incidents = await sql<{ id: string; title: string; severity: string; next_action: string | null }[]>`SELECT id, title, severity, next_action FROM cases WHERE kind = 'incident' AND closed_at IS NULL ORDER BY severity`;
+  const incidents = await sql<{ id: string; title: string; severity: string; next_action: string | null; sensitivity: string; kind: string }[]>`SELECT id, title, severity, next_action, sensitivity, kind FROM cases WHERE kind = 'incident' AND closed_at IS NULL ORDER BY severity`;
   const overdue = await sql<{ id: string; title: string; department: string; deadline: Date; sensitivity: string; kind: string }[]>`SELECT id, title, department, deadline, sensitivity, kind FROM cases WHERE closed_at IS NULL AND deadline < now() ORDER BY deadline LIMIT 10`;
   const integ = await sql<{ id: string; status: string; last_error: string | null; next_action: string | null }[]>`SELECT id, status, last_error, next_action FROM integrations WHERE status = 'failing' AND NOT paused`;
-  const recent = await sql<{ id: string; at: Date; actor: string; action: string; result: string; case_id: string | null }[]>`SELECT id, at, actor, action, result, case_id FROM audit WHERE action NOT IN ('work_order.enqueued') ORDER BY id DESC LIMIT 14`;
+  const recent = await sql<{ id: string; at: Date; actor: string; action: string; result: string; case_id: string | null; resource: string | null }[]>`SELECT id, at, actor, action, result, case_id, resource FROM audit WHERE action NOT IN ('work_order.enqueued') ORDER BY id DESC LIMIT 14`;
   const [cash] = fin ? await sql<{ body: any; as_of: Date; demo: boolean }[]>`SELECT body, as_of, demo FROM financial_snapshots WHERE kind = 'forecast13w' ORDER BY as_of DESC LIMIT 1` : [];
   const caseHref = (id: string) => canOpen(s.role, '/work/x') ? `/work/${id}` : undefined;
   const masked = (c: { title: string; sensitivity: string; kind: string }) => founder || c.sensitivity !== 'restricted' ? c.title : `Restricted ${humanize(c.kind).toLowerCase()} case`;
@@ -237,7 +248,7 @@ export async function hq(sql: Sql, s: Session): Promise<{ body: Raw; subtitle: R
   const items: Attention[] = [];
   if (f.stale) items.push({ tone: 'bad', icon: 'clock', title: 'Status may be out of date', why: html`The supervisor last reported ${f.supervisorAt ? html`${time(f.supervisorAt)} (${sydney(f.supervisorAt)})` : 'never'}. The office shows the last known state.` });
   for (const d of decisions) items.push({ tone: 'warn', icon: 'decisions', title: d.title, why: html`${humanize(d.kind)} · expires ${time(d.expires_at)}`, href: canOpen(s.role, '/decisions') ? `/decisions#${d.id}` : undefined, action: 'Review' });
-  for (const i of incidents) items.push({ tone: ['P0', 'P1'].includes(i.severity) ? 'bad' : 'warn', icon: 'incidents', title: i.title, why: html`${badge(i.severity)} ${i.next_action ?? ''}`, href: caseHref(i.id), action: 'Open', inspect: true });
+  for (const i of incidents) items.push({ tone: ['P0', 'P1'].includes(i.severity) ? 'bad' : 'warn', icon: 'incidents', title: masked(i), why: html`${badge(i.severity)} ${founder || i.sensitivity !== 'restricted' ? i.next_action ?? '' : ''}`, href: caseHref(i.id), action: 'Open', inspect: true });
   for (const a of f.agents.filter((x) => x.state === 'blocked')) items.push({ tone: 'bad', icon: 'alert', title: html`${a.title} is blocked`, why: a.reason, href: canOpen(s.role, '/agents/x') ? `/agents/${a.id}` : undefined, action: 'Investigate', inspect: true });
   for (const i of integ) items.push({ tone: 'bad', icon: 'plug', title: html`${i.id} is failing`, why: i.next_action ?? i.last_error ?? '', href: canOpen(s.role, '/settings') ? '/settings#integrations' : undefined, action: 'Fix' });
   for (const c of overdue) items.push({ tone: 'warn', icon: 'clock', title: masked(c), why: html`${deptName(c.department)} · due ${time(c.deadline)}`, href: caseHref(c.id), action: 'Open', inspect: true });
@@ -245,14 +256,16 @@ export async function hq(sql: Sql, s: Session): Promise<{ body: Raw; subtitle: R
   const shown = items.slice(0, 8);
 
   const working = f.agents.filter((a) => a.state === 'working').length;
-  const health = f.stale ? { tone: 'bad', text: 'Status unknown: supervisor silent' } : items.some((i) => i.tone === 'bad') ? { tone: 'warn', text: `${items.filter((i) => i.tone !== 'info').length} item(s) need attention` } : { tone: 'good', text: 'All systems normal' };
+  const need = items.filter((i) => i.tone !== 'info').length;
+  const services = await sql<{ id: string; status: string; paused: boolean; last_success_at: Date | null }[]>`SELECT id, status, paused, last_success_at FROM integrations WHERE id IN ('studio-readiness','claude-cli','studio-support-source','resend') ORDER BY id`;
+  const health = f.stale ? { tone: 'bad', text: 'Status unknown: supervisor silent' } : need ? { tone: items.some((i) => i.tone === 'bad') ? 'bad' : 'warn', text: `${plural(need, 'item')} need you` } : { tone: 'good', text: 'All systems normal' };
 
   const body = html`
   <div data-region="status">${stats(
     kpi('Company', html`<span class="health t-${health.tone}"><span class="dot" aria-hidden="true"></span>${health.text}</span>`, f.supervisorAt ? html`Supervisor ${time(f.supervisorAt)}` : 'Supervisor never reported'),
-    kpi('Working now', html`${working}<span class="of"> of ${f.agents.length}</span>`, `${snap.queued} queued · ${snap.waiting} waiting`),
+    kpi('Working now', html`${working}<span class="of"> of ${f.agents.length}</span>`, `${snap.queued} queued · ${snap.waiting} waiting · ${snap.failed} failed (24 h)`),
     kpi('Decisions', snap.decisions, snap.decisions ? 'waiting for you' : 'nothing waiting', snap.decisions ? 'warn' : ''),
-    kpi('Incidents', snap.incidents, `${snap.overdue} overdue case(s)`, snap.incidents ? 'bad' : ''),
+    kpi('Incidents', snap.incidents, `${plural(snap.overdue, 'overdue case')}`, snap.incidents ? 'bad' : ''),
     kpi('AI spend', money(snap.spendMonthCents), html`this month · ${money(snap.spendTodayCents)} in the last 24 h`),
     fin ? kpi('Cash (week 1)', cash ? money(cash.body.periods[0].openingCents) : '—', cash ? html`forecast ${new Date(cash.as_of).toISOString().slice(0, 10)} · placeholder inputs${cash.demo ? ' · demo' : ''}` : 'no forecast yet') : '',
   )}</div>
@@ -264,9 +277,10 @@ export async function hq(sql: Sql, s: Session): Promise<{ body: Raw; subtitle: R
     </section>
     <div class="hq-side">
       ${section('Needs your attention', shown.length ? html`<ul class="attention">${shown.map((i) => html`<li class="att t-${i.tone}">
-          <span class="att-icon">${icon(i.icon)}</span><div class="att-body"><p class="att-title">${i.title}</p><p class="att-why">${i.why}</p></div>
-          ${i.href ? html`<a class="btn btn-sm" href="${i.href}" ${i.inspect ? raw('data-inspect') : ''}>${i.action}</a>` : ''}</li>`)}</ul>${items.length > shown.length ? html`<p class="more">${items.length - shown.length} more · <a href="/work">see all work</a></p>` : ''}`
-        : emptyState('Nothing needs you right now.', 'Decisions, blocked agents, failing integrations and overdue cases appear here.'), shown.length ? `${items.length}` : '', { region: 'attention', id: 'attention' })}
+          <span class="att-icon">${icon(i.icon)}</span><div class="att-body"><p class="att-title">${i.title}</p><p class="att-why">${i.why}</p>
+          ${i.href ? html`<a class="btn btn-sm att-act" href="${i.href}" ${i.inspect ? raw('data-inspect') : ''}>${i.action}${icon('chevronRight')}</a>` : ''}</div></li>`)}</ul>${items.length > shown.length ? html`<p class="more">${items.length - shown.length} more · <a href="/work">see all work</a></p>` : ''}`
+        : emptyState('Nothing needs you right now.', 'Decisions, blocked agents, failing integrations and overdue cases appear here.'), need ? `${need} need you${items.length > need ? ` · ${items.length - need} FYI` : ''}` : '', { region: 'attention', id: 'attention' })}
+      ${section('Services', html`<ul class="services">${services.map((v) => html`<li>${icon('plug')}<span class="svc-name">${v.id}</span>${badge(v.paused ? 'paused' : v.status)}<span class="dim">${v.last_success_at ? html`ok ${time(v.last_success_at)}` : 'never succeeded'}</span></li>`)}</ul>`, canOpen(s.role, '/settings') ? html`<a href="/settings#integrations">Integrations</a>` : '', { region: 'services', id: 'services' })}
       ${section('Activity', activityFeed(recent, s), canOpen(s.role, '/audit') ? html`<a href="/audit">Audit log</a>` : '', { region: 'activity', id: 'activity' })}
     </div>
   </div>`;
@@ -283,7 +297,7 @@ export async function agentPage(sql: Sql, s: Session, id: string): Promise<{ bod
   const routing = await getSetting<Record<string, { provider: string; model: string }[]>>(sql, 'routing', (await import('./agents.ts')).DEFAULT_ROUTING);
   const queue = await sql<{ id: string; kind: string; status: string; wait_reason: string | null; last_error: string | null; created_at: Date; case_id: string | null; attempts: number }[]>`
     SELECT id, kind, status, wait_reason, last_error, created_at, case_id, attempts FROM work_orders WHERE role = ${id} AND status IN ('queued','leased','waiting','blocked','failed') ORDER BY status = 'leased' DESC, created_at DESC LIMIT 20`;
-  const recent = await sql<{ id: string; at: Date; actor: string; action: string; result: string; case_id: string | null }[]>`SELECT id, at, actor, action, result, case_id FROM audit WHERE actor = ${id} ORDER BY id DESC LIMIT 12`;
+  const recent = await sql<{ id: string; at: Date; actor: string; action: string; result: string; case_id: string | null; resource: string | null }[]>`SELECT id, at, actor, action, result, case_id, resource FROM audit WHERE actor = ${id} ORDER BY id DESC LIMIT 12`;
   const perf = await sql<{ runs: number; ok: number; cost: number }[]>`SELECT count(*)::int runs, count(*) FILTER (WHERE r.outcome='succeeded')::int ok, COALESCE(sum(r.cost_cents),0)::int cost FROM runs r JOIN work_orders w ON w.id = r.work_order_id WHERE w.role = ${id} AND r.started_at > now() - interval '30 days'`;
   const founder = s.role === 'founder';
   const models = r.tier === 'rules' ? 'Application code (no model)' : (routing[r.tier] ?? []).map((c) => `${c.provider}/${c.model}`).join(' → ') || 'no candidates configured';
@@ -291,7 +305,7 @@ export async function agentPage(sql: Sql, s: Session, id: string): Promise<{ bod
   <div class="agent-hero">${avatar(id, 64, r.title)}<div><p class="agent-state">${statePill(a.state, f.stale)}</p><p class="agent-reason">${a.reason}</p></div></div>
   ${a.task ? section('Current assignment', html`<dl class="facts"><div><dt>Task</dt><dd>${humanize(a.task.kind)}</dd></div>${a.task.caseId ? html`<div><dt>Case</dt><dd>${canOpen(s.role, '/work/x') ? html`<a href="/work/${a.task.caseId}">${a.task.caseTitle ?? 'Restricted case'}</a>` : a.task.caseTitle ?? 'Restricted case'}</dd></div>` : ''}
       <div><dt>Mission</dt><dd>${a.task.mission || '—'}</dd></div><div><dt>Worker process</dt><dd><code>${a.task.worker ?? '—'}</code></dd></div><div><dt>Since</dt><dd>${time(a.task.since)}</dd></div></dl>`) : ''}
-  ${a.state === 'blocked' && a.blockedOrder && founder ? callout(html`<strong>Next step:</strong> ${a.blockedOrder.caseId ? html`<a href="/work/${a.blockedOrder.caseId}">open the related case</a> to see the evidence, then ` : ''}retry once the cause is fixed. ${form(s, `/work-orders/${a.blockedOrder.id}/retry`, '', 'Retry task', '', { icon: 'retry', confirm: `Retry this ${a.title} task with a fresh attempt budget?` })}`, 'bad', 'alert') : ''}
+  ${a.state === 'blocked' && a.blockedOrder && founder ? callout(html`<p><strong>Next step:</strong> ${a.blockedOrder.caseId ? html`open the <a href="/work/${a.blockedOrder.caseId}">related case</a> to see the evidence, then retry` : 'retry'} once the cause is fixed.</p>${form(s, `/work-orders/${a.blockedOrder.id}/retry`, '', 'Retry task', '', { icon: 'retry', confirm: `Retry this ${a.title} task with a fresh attempt budget?` })}`, 'bad', 'alert') : ''}
   ${section('Profile', html`<dl class="facts">
     <div><dt>Department</dt><dd>${canOpen(s.role, '/departments/x') ? html`<a href="/departments/${r.department_id}">${deptName(r.department_id)}</a>` : deptName(r.department_id)}</dd></div>
     <div><dt>Role</dt><dd>${r.title}${r.seniority !== 'n/a' ? ` · ${r.seniority}` : ''} ${idChip(r.id, r.id)}</dd></div>

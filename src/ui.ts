@@ -31,6 +31,7 @@ export function ago(d: Date | string | null | undefined): string {
 export const sydney = (d: Date | string) => new Date(d).toLocaleString('en-AU', { timeZone: 'Australia/Sydney', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 export const time = (d: Date | string | null | undefined) => d ? html`<time datetime="${new Date(d).toISOString()}" title="${sydney(d)} Sydney">${ago(d)}</time>` : html`<span class="dim">—</span>`;
 export const short = (id: string | null | undefined) => id ? id.slice(0, 8) : '—';
+export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 export const icon = (name: keyof typeof ICONS | string, cls = '') =>
   raw(`<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICONS[name] ?? ''}</svg>`);
@@ -194,7 +195,7 @@ export function layout(title: string, s: Session | null, path: string, body: unk
 </header>
 <main id="main" class="${o.wide ? 'wide' : ''}" tabindex="-1">${pageHead(title, o)}${body}</main>
 </div></div>
-<aside id="inspector" class="drawer" aria-labelledby="drawer-title" hidden><div class="drawer-head"><span id="drawer-title" class="drawer-title">Details</span><a class="btn btn-ghost btn-sm" data-drawer-full href="#">${icon('external')}Open full page</a><button type="button" class="icon-btn" data-drawer-close aria-label="Close details">${icon('x')}</button></div><div class="drawer-body" tabindex="-1"></div></aside>
+<aside id="inspector" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden><div class="drawer-head"><span id="drawer-title" class="drawer-title">Details</span><a class="btn btn-ghost btn-sm" data-drawer-full href="#">${icon('external')}Open full page</a><button type="button" class="icon-btn" data-drawer-close aria-label="Close details">${icon('x')}</button></div><div class="drawer-body" tabindex="-1"></div></aside>
 <dialog id="confirm" class="dialog" aria-labelledby="confirm-title"><form method="dialog"><h2 id="confirm-title">Confirm</h2><p id="confirm-text"></p><div class="dialog-actions"><button value="cancel" class="btn">Cancel</button><button value="ok" class="btn btn-primary" id="confirm-ok">Confirm</button></div></form></dialog>
 <dialog id="cmdk" class="dialog cmdk" aria-label="Command menu"><div class="cmdk-input">${icon('search')}<input type="text" role="combobox" aria-expanded="true" aria-controls="cmdk-list" aria-autocomplete="list" placeholder="Search pages, people, cases, decisions…" autocomplete="off" spellcheck="false"><kbd>esc</kbd></div><ul id="cmdk-list" role="listbox"></ul><p class="cmdk-foot"><kbd>↑</kbd><kbd>↓</kbd> to move · <kbd>↵</kbd> to open · menu actions only navigate</p></dialog>
 <div id="toasts" class="toasts" role="status" aria-live="polite">${o.flash ? html`<div class="toast">${icon('check')}<span>${o.flash}</span></div>` : ''}</div>

@@ -75,7 +75,7 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     if (out === null) return reply.code(404).type('text/html').send(partial ? '' : notFound(s, req.url));
     const { body, ...o } = 'body' in out ? out : { body: out } as LayoutOpts & { body: unknown };
     const name = o.title ?? (typeof title === 'function' ? title(req) : title);
-    if (partial) return reply.type('text/html').header('Cache-Control', 'no-store').send(html`<div data-partial data-title="${name}">${pageHead(name, o)}${body}</div>`.s);
+    if (partial) return reply.type('text/html').header('Cache-Control', 'no-store').send(html`<div data-partial data-title="${name}" data-kind="${path.split('/')[1] ?? ''}">${pageHead(name, o)}${body}</div>`.s);
     const [{ n }] = await sql<{ n: number }[]>`SELECT count(*)::int n FROM decisions WHERE status = 'pending'`;
     const flash = FLASH[cookies(req.headers.cookie).ops_flash ?? ''] ?? null;
     if (flash) reply.header('Set-Cookie', 'ops_flash=; Path=/; Max-Age=0; SameSite=Strict');
@@ -92,7 +92,7 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     // One-shot confirmation shown on the next page; a fixed key, never user text, and never in the URL.
     const key = typeof done === 'function' ? done(req, back) : done;
     if (key && FLASH[key]) reply.header('Set-Cookie', `ops_flash=${key}; Path=/; Max-Age=60; SameSite=Strict; HttpOnly`);
-    return reply.redirect(back ?? safePath(req.headers.referer ? (() => { try { return new URL(req.headers.referer!).pathname; } catch { return undefined; } })() : undefined), 303);
+    return reply.redirect(back ?? safePath(req.headers.referer ? (() => { try { const u = new URL(req.headers.referer!); u.searchParams.delete('inspect'); return u.pathname + u.search; } catch { return undefined; } })() : undefined), 303);
   };
 
   app.get('/health', async () => ({ status: 'ok' }));

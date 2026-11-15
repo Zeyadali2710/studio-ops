@@ -1,0 +1,214 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-15T21:00:00+11:00",
+  "title": "Design System: Studio Ops",
+  "extensions": {
+    "colorMeta": {
+      "forest-teal": { "role": "primary", "displayName": "Forest Teal", "canonical": "#1e5c4c", "tonalRamp": ["#0b1d17", "#1b322b", "#174c3e", "#1e5c4c", "#2d7a66", "#6cc0a7", "#8fd3bf", "#dcebe4"] },
+      "teal-wash": { "role": "primary", "displayName": "Teal Wash", "canonical": "#dcebe4", "tonalRamp": ["#0b1d17", "#1b322b", "#174c3e", "#1e5c4c", "#2d7a66", "#6cc0a7", "#8fd3bf", "#dcebe4"] },
+      "teal-text": { "role": "primary", "displayName": "Teal Text", "canonical": "#1b5646" },
+      "focus-teal": { "role": "primary", "displayName": "Focus Teal", "canonical": "#2d7a66" },
+      "stone-ground": { "role": "neutral", "displayName": "Stone Ground", "canonical": "#f3f1ec", "tonalRamp": ["#121311", "#191a18", "#2a2c28", "#63645e", "#d2cdc2", "#e2ded5", "#f3f1ec", "#fbfaf7"] },
+      "paper-surface": { "role": "neutral", "displayName": "Paper Surface", "canonical": "#fbfaf7", "tonalRamp": ["#121311", "#191a18", "#2a2c28", "#63645e", "#d2cdc2", "#e2ded5", "#f3f1ec", "#fbfaf7"] },
+      "sunken-stone": { "role": "neutral", "displayName": "Sunken Stone", "canonical": "#ebe8e1" },
+      "rail-stone": { "role": "neutral", "displayName": "Rail Stone", "canonical": "#eeebe5" },
+      "floor-stone": { "role": "neutral", "displayName": "Floor Stone", "canonical": "#efece5" },
+      "deep-ink": { "role": "neutral", "displayName": "Deep Ink", "canonical": "#1a1c19", "tonalRamp": ["#1a1c19", "#4a4c46", "#63645e", "#8f8e86", "#b8b7ae", "#d2cdc2", "#e2ded5", "#ecebe5"] },
+      "hairline": { "role": "neutral", "displayName": "Hairline", "canonical": "#e2ded5" },
+      "hairline-strong": { "role": "neutral", "displayName": "Hairline Strong", "canonical": "#d2cdc2" },
+      "good": { "role": "status", "displayName": "Good", "canonical": "#2a6a3a", "tonalRamp": ["#1c3021", "#234a2c", "#2a6a3a", "#4a8a57", "#6fae7b", "#8fd29b", "#bfe2c4", "#e0eee1"] },
+      "info": { "role": "status", "displayName": "Info", "canonical": "#22507a", "tonalRamp": ["#1a2a3a", "#1f3d5a", "#22507a", "#3f6f9b", "#6c9ac4", "#9bc4ea", "#c4dcf1", "#e0eaf4"] },
+      "warn": { "role": "status", "displayName": "Warn", "canonical": "#865600", "tonalRamp": ["#362b13", "#5e4008", "#865600", "#a87816", "#cf9f44", "#eec26a", "#f2d89c", "#f6e9c9"] },
+      "bad": { "role": "status", "displayName": "Bad", "canonical": "#a12a22", "tonalRamp": ["#3b1d1a", "#6e231d", "#a12a22", "#c4554b", "#de7c72", "#f09a91", "#f4c1ba", "#f7dfdb"] },
+      "work": { "role": "status", "displayName": "Work", "canonical": "#0e6b62", "tonalRamp": ["#163029", "#124d45", "#0e6b62", "#36907f", "#5bb3a2", "#7fd4c5", "#aee2d8", "#d6ede8"] },
+      "queue": { "role": "status", "displayName": "Queued", "canonical": "#46536a" },
+      "paused": { "role": "status", "displayName": "Paused", "canonical": "#5a534a" },
+      "off": { "role": "status", "displayName": "Unavailable", "canonical": "#5f5b55" },
+      "idle": { "role": "status", "displayName": "Idle", "canonical": "#6a5d45" },
+      "muted": { "role": "status", "displayName": "Muted", "canonical": "#5d5e58" },
+      "night-ground": { "role": "neutral", "displayName": "Night Ground (dark bg)", "canonical": "#121311" },
+      "night-surface": { "role": "neutral", "displayName": "Night Surface (dark surface)", "canonical": "#191a18" },
+      "night-raised": { "role": "neutral", "displayName": "Night Raised (dark raised)", "canonical": "#1f211e" },
+      "night-ink": { "role": "neutral", "displayName": "Night Ink (dark text)", "canonical": "#ecebe5" },
+      "night-hairline": { "role": "neutral", "displayName": "Night Hairline (dark line)", "canonical": "#2a2c28" },
+      "night-teal": { "role": "primary", "displayName": "Night Mint (dark accent)", "canonical": "#6cc0a7" },
+      "night-teal-ink": { "role": "primary", "displayName": "Night Mint Ink", "canonical": "#0b1d17" },
+      "dept-executive": { "role": "secondary", "displayName": "Executive Navy", "canonical": "#34506a" },
+      "dept-engineering": { "role": "secondary", "displayName": "Engineering Teal", "canonical": "#1f6f5c" },
+      "dept-reliability": { "role": "secondary", "displayName": "Reliability Ochre", "canonical": "#9a6421" },
+      "dept-security": { "role": "secondary", "displayName": "Security Oxblood", "canonical": "#8a3530" },
+      "dept-support": { "role": "secondary", "displayName": "Customer Experience Blue", "canonical": "#2d6f95" },
+      "dept-complaints": { "role": "secondary", "displayName": "Complaints Terracotta", "canonical": "#a4523d" },
+      "dept-finance": { "role": "secondary", "displayName": "Finance Olive", "canonical": "#55702f" },
+      "dept-compliance": { "role": "secondary", "displayName": "Compliance Slate", "canonical": "#5d6170" },
+      "dept-growth": { "role": "secondary", "displayName": "Marketing Orange", "canonical": "#b8672b" },
+      "dept-sales": { "role": "secondary", "displayName": "Sales Mustard", "canonical": "#94701d" },
+      "dept-product": { "role": "secondary", "displayName": "Product Cyan", "canonical": "#2b7f7c" },
+      "dept-knowledge": { "role": "secondary", "displayName": "Knowledge Umber", "canonical": "#725e45" }
+    },
+    "typographyMeta": {
+      "headline": { "displayName": "Headline", "purpose": "Page H1 only; 1.25rem under 640 px and in the drawer." },
+      "title": { "displayName": "Title", "purpose": "Stat-strip figures and calendar day numbers; tabular." },
+      "title-sm": { "displayName": "Title Small", "purpose": "Department card names, decision titles, dialog titles." },
+      "heading": { "displayName": "Heading", "purpose": "Panel and room headings, labelled by weight not size." },
+      "body": { "displayName": "Body", "purpose": "Default text with ss01 and cv11." },
+      "body-sm": { "displayName": "Body Small", "purpose": "List rows, feed items, desk names, breadcrumbs, button labels." },
+      "label": { "displayName": "Label", "purpose": "Sentence-case field, stat, nav-group and table labels; ink-tertiary." },
+      "mono": { "displayName": "Mono", "purpose": "Ids, code, payloads, record refs, keyboard hints." }
+    },
+    "themes": {
+      "dark": {
+        "selector": ":root[data-theme=\"dark\"], and prefers-color-scheme: dark unless data-theme=\"light\"",
+        "tokens": {
+          "--bg": "#121311", "--surface": "#191a18", "--raised": "#1f211e", "--sunken": "#0f100e", "--rail": "#151614",
+          "--ink": "#ecebe5", "--ink-2": "#b8b7ae", "--ink-3": "#8f8e86", "--line": "#2a2c28", "--line-2": "#383a35",
+          "--accent": "#6cc0a7", "--accent-hover": "#86cfb9", "--accent-ink": "#0b1d17", "--accent-soft": "#1b322b", "--accent-text": "#8fd3bf", "--focus": "#7fcfb6",
+          "--good": "#8fd29b", "--good-bg": "#1c3021", "--info": "#9bc4ea", "--info-bg": "#1a2a3a", "--warn": "#eec26a", "--warn-bg": "#362b13", "--bad": "#f09a91", "--bad-bg": "#3b1d1a",
+          "--work": "#7fd4c5", "--work-bg": "#163029", "--queue": "#aab6cc", "--queue-bg": "#222834", "--paused": "#c4bcb1", "--paused-bg": "#2b2925", "--off": "#9a968f", "--off-bg": "#242320",
+          "--idle": "#cbbd9f", "--idle-bg": "#2a261e", "--muted": "#9a9991", "--muted-bg": "#242522",
+          "--floor": "#161715", "--floor-line": "rgb(255 255 255 / .03)", "--desk": "#1d1f1c", "--room-mix": "17%", "--edge-lift": "30%"
+        }
+      },
+      "light-extras": { "--floor-line": "rgb(60 50 30 / .05)", "--desk": "#fbfaf7", "--room-mix": "8%", "--edge-lift": "0%" }
+    },
+    "shadows": [
+      { "name": "lift", "value": "0 1px 2px rgb(40 34 20 / .06), 0 2px 8px rgb(40 34 20 / .04)", "purpose": "Active nav item, selected segment, hovered desk. Dark: 0 1px 2px rgb(0 0 0 / .4)." },
+      { "name": "float", "value": "0 12px 32px -8px rgb(40 34 20 / .18), 0 4px 12px -4px rgb(40 34 20 / .08)", "purpose": "Drawer, dialogs, command menu, toasts, mobile rail, sign-in card. Dark: 0 16px 40px -8px rgb(0 0 0 / .6), 0 4px 12px rgb(0 0 0 / .3)." },
+      { "name": "room-edge", "value": "inset 0 3px 0 color-mix(in srgb, var(--hue-edge) 70%, transparent)", "purpose": "Department top edge on rooms (55% on department cards)." },
+      { "name": "live-halo", "value": "0 0 0 3px color-mix(in srgb, var(--work) 22%, transparent)", "purpose": "Live connection dot." },
+      { "name": "focus-halo", "value": "0 0 0 3px color-mix(in srgb, var(--focus) 22%, transparent)", "purpose": "Input focus." }
+    ],
+    "motion": [
+      { "name": "ease", "value": "cubic-bezier(.16, 1, .3, 1)", "purpose": "All transitions and one-shot animations." },
+      { "name": "t-fast", "value": "140ms", "purpose": "Controls: hover, press, segment, nav." },
+      { "name": "t-panel", "value": "220ms", "purpose": "Drawer, scrim, dialog pop, toast rise, mobile rail, room filter fades." },
+      { "name": "glow", "value": "2.6s ease-in-out infinite, opacity .55 to 1", "purpose": "Desk monitor while a lease is held; the only loop. Paused in hidden tabs and offscreen." },
+      { "name": "ping", "value": "1.2s, accent ring 0 to 10px", "purpose": "One-shot on a desk when its agent's audit event arrives." },
+      { "name": "arrive", "value": "1.6s, teal-wash to transparent", "purpose": "New activity feed item." },
+      { "name": "reduced-motion", "value": "durations .001ms, one iteration", "purpose": "All motion stops under prefers-reduced-motion." }
+    ],
+    "breakpoints": [
+      { "name": "stack", "value": "1180px", "purpose": "Side columns fold under main; chat becomes a tab." },
+      { "name": "rail", "value": "900px", "purpose": "Rail becomes off-canvas; search collapses to an icon." },
+      { "name": "phone", "value": "640px", "purpose": "Two-column stats, stacked table records, full-screen drawer, 36 px targets." }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The single committing action in a form or decision.",
+      "html": "<button class=\"ds-btn ds-btn-primary\">Approve</button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; font: 500 13px/1 Geist, ui-sans-serif, sans-serif; border-radius: var(--r-sm, 6px); cursor: pointer; transition: background 140ms cubic-bezier(.16,1,.3,1), border-color 140ms cubic-bezier(.16,1,.3,1), transform 140ms cubic-bezier(.16,1,.3,1); } .ds-btn-primary { background: var(--accent, #1e5c4c); color: var(--accent-ink, #fff); border: 1px solid var(--accent, #1e5c4c); } .ds-btn-primary:hover { background: var(--accent-hover, #174c3e); border-color: var(--accent-hover, #174c3e); } .ds-btn-primary:active { transform: translateY(1px); } .ds-btn-primary:focus-visible { outline: 2px solid var(--focus, #2d7a66); outline-offset: 2px; }"
+    },
+    {
+      "name": "Default Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "Secondary actions and attention-row actions (Review, Open, Investigate, Fix).",
+      "html": "<button class=\"ds-btn-default\">Review</button>",
+      "css": ".ds-btn-default { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; font: 500 13px/1 Geist, ui-sans-serif, sans-serif; color: var(--ink, #1a1c19); background: var(--raised, #fff); border: 1px solid var(--line-2, #d2cdc2); border-radius: var(--r-sm, 6px); box-shadow: 0 1px 0 rgb(0 0 0 / .03); cursor: pointer; transition: background 140ms cubic-bezier(.16,1,.3,1), border-color 140ms cubic-bezier(.16,1,.3,1), transform 140ms cubic-bezier(.16,1,.3,1); } .ds-btn-default:hover { border-color: var(--ink-3, #63645e); background: var(--surface, #fbfaf7); } .ds-btn-default:active { transform: translateY(1px); box-shadow: none; } .ds-btn-default:focus-visible { outline: 2px solid var(--focus, #2d7a66); outline-offset: 2px; }"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Low-weight actions such as 'Open full page' and 'All rooms'.",
+      "html": "<button class=\"ds-btn-ghost\">All rooms</button>",
+      "css": ".ds-btn-ghost { display: inline-flex; align-items: center; height: 28px; padding: 0 10px; font: 500 12px/1 Geist, ui-sans-serif, sans-serif; color: var(--ink-2, #4a4c46); background: transparent; border: 1px solid transparent; border-radius: var(--r-sm, 6px); cursor: pointer; transition: background 140ms cubic-bezier(.16,1,.3,1); } .ds-btn-ghost:hover { background: color-mix(in srgb, var(--ink, #1a1c19) 6%, transparent); color: var(--ink, #1a1c19); } .ds-btn-ghost:focus-visible { outline: 2px solid var(--focus, #2d7a66); outline-offset: 2px; }"
+    },
+    {
+      "name": "Text Field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Labelled field; label above in sentence case.",
+      "html": "<label class=\"ds-field\"><span>Reason</span><input class=\"ds-input\" placeholder=\"Optional note\"></label>",
+      "css": ".ds-field { display: inline-grid; gap: 4px; } .ds-field > span { font: 500 12px Geist, ui-sans-serif, sans-serif; color: var(--ink-3, #63645e); } .ds-input { font: 400 14px Geist, ui-sans-serif, sans-serif; color: var(--ink, #1a1c19); background: var(--raised, #fff); border: 1px solid var(--line-2, #d2cdc2); border-radius: var(--r-sm, 6px); height: 32px; padding: 0 10px; transition: border-color 140ms cubic-bezier(.16,1,.3,1), box-shadow 140ms cubic-bezier(.16,1,.3,1); } .ds-input:hover { border-color: var(--ink-3, #63645e); } .ds-input:focus-visible { outline: none; border-color: var(--focus, #2d7a66); box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus, #2d7a66) 22%, transparent); }"
+    },
+    {
+      "name": "Rail Navigation",
+      "kind": "nav",
+      "refersTo": "nav-item",
+      "description": "Grouped left rail; the current page is a raised tile with a teal icon.",
+      "html": "<nav class=\"ds-rail\"><p class=\"ds-rail-label\">Company</p><a href=\"#\" class=\"ds-rail-link\" aria-current=\"page\"><svg viewBox=\"0 0 24 24\"><path d=\"M3 10.5 12 3l9 7.5V21h-6v-6H9v6H3z\"/></svg>Headquarters</a><a href=\"#\" class=\"ds-rail-link\"><svg viewBox=\"0 0 24 24\"><path d=\"M4 6h16M4 12h16M4 18h10\"/></svg>Decisions<span class=\"ds-count\">2</span></a></nav>",
+      "css": ".ds-rail { display: grid; gap: 1px; width: 208px; padding: 12px; background: var(--rail, #eeebe5); font: 14px/1.5 Geist, ui-sans-serif, sans-serif; } .ds-rail-label { margin: 0 0 4px; padding: 0 8px; font-size: 12px; font-weight: 500; color: var(--ink-3, #63645e); } .ds-rail-link { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: var(--r-sm, 6px); color: var(--ink-2, #4a4c46); font-weight: 450; text-decoration: none; transition: background 140ms cubic-bezier(.16,1,.3,1), color 140ms cubic-bezier(.16,1,.3,1); } .ds-rail-link svg { width: 16px; height: 16px; fill: none; stroke: var(--ink-3, #63645e); stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; } .ds-rail-link:hover { background: color-mix(in srgb, var(--ink, #1a1c19) 5%, transparent); color: var(--ink, #1a1c19); } .ds-rail-link[aria-current] { background: var(--raised, #fff); color: var(--ink, #1a1c19); font-weight: 560; box-shadow: 0 1px 2px rgb(40 34 20 / .06), 0 2px 8px rgb(40 34 20 / .04); } .ds-rail-link[aria-current] svg { stroke: var(--accent, #1e5c4c); } .ds-rail-link:focus-visible { outline: 2px solid var(--focus, #2d7a66); outline-offset: 2px; } .ds-count { margin-left: auto; min-width: 20px; height: 18px; padding: 0 6px; display: inline-grid; place-items: center; border-radius: 999px; background: var(--warn-bg, #f6e9c9); color: var(--warn, #865600); font-size: 11px; font-weight: 600; }"
+    },
+    {
+      "name": "Status Pills",
+      "kind": "chip",
+      "refersTo": "pill",
+      "description": "Tone colour plus a shape glyph; never colour alone.",
+      "html": "<span class=\"ds-pill ds-good\">Ok</span> <span class=\"ds-pill ds-warn\">Waiting</span> <span class=\"ds-pill ds-bad\">Failing</span> <span class=\"ds-pill ds-paused\">Paused</span> <span class=\"ds-pill ds-idle\">Idle</span>",
+      "css": ".ds-pill { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 999px; font: 500 12px/1 Geist, ui-sans-serif, sans-serif; } .ds-pill::before { content: ''; width: 6px; height: 6px; } .ds-good { background: var(--good-bg, #e0eee1); color: var(--good, #2a6a3a); } .ds-good::before { border-radius: 50%; background: currentColor; } .ds-warn { background: var(--warn-bg, #f6e9c9); color: var(--warn, #865600); } .ds-warn::before { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid currentColor; background: conic-gradient(currentColor 0 50%, transparent 0); } .ds-bad { background: var(--bad-bg, #f7dfdb); color: var(--bad, #a12a22); } .ds-bad::before { background: currentColor; transform: rotate(45deg); border-radius: 1px; } .ds-paused { background: var(--paused-bg, #e7e2da); color: var(--paused, #5a534a); } .ds-paused::before { width: 5px; height: 7px; border-left: 2px solid currentColor; border-right: 2px solid currentColor; } .ds-idle { background: var(--idle-bg, #eee7d9); color: var(--idle, #6a5d45); } .ds-idle::before { border-radius: 50%; border: 1.5px solid currentColor; }"
+    },
+    {
+      "name": "Segmented Control",
+      "kind": "nav",
+      "refersTo": "seg-btn-active",
+      "description": "Office/Directory and filter toggles: a sunken trough with a raised active segment.",
+      "html": "<div class=\"ds-seg\"><button class=\"ds-seg-btn\" aria-pressed=\"true\">Everyone <span>50</span></button><button class=\"ds-seg-btn\" aria-pressed=\"false\">Attention <span>3</span></button><button class=\"ds-seg-btn\" aria-pressed=\"false\">Working <span>4</span></button></div>",
+      "css": ".ds-seg { display: inline-flex; gap: 2px; padding: 2px; background: var(--sunken, #ebe8e1); border-radius: var(--r-md, 10px); } .ds-seg-btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; font: 500 13px/1 Geist, ui-sans-serif, sans-serif; color: var(--ink-3, #63645e); cursor: pointer; transition: background 140ms cubic-bezier(.16,1,.3,1), color 140ms cubic-bezier(.16,1,.3,1); } .ds-seg-btn span { font-size: 11px; font-variant-numeric: tabular-nums; } .ds-seg-btn:hover { color: var(--ink, #1a1c19); } .ds-seg-btn[aria-pressed=\"true\"] { background: var(--raised, #fff); color: var(--ink, #1a1c19); box-shadow: 0 1px 2px rgb(40 34 20 / .06), 0 2px 8px rgb(40 34 20 / .04); } .ds-seg-btn:focus-visible { outline: 2px solid var(--focus, #2d7a66); outline-offset: 2px; }"
+    },
+    {
+      "name": "Stat Strip",
+      "kind": "card",
+      "refersTo": "panel",
+      "description": "One panel of figures with inset dividers; each names its window and source.",
+      "html": "<dl class=\"ds-stats\"><div class=\"ds-stat\"><dt>Working now</dt><dd class=\"ds-val\">2<small> of 50</small></dd><dd class=\"ds-meta\">9 queued · 3 waiting</dd></div><div class=\"ds-stat\"><dt>Decisions</dt><dd class=\"ds-val ds-warnv\">2</dd><dd class=\"ds-meta\">waiting for you</dd></div><div class=\"ds-stat\"><dt>AI spend</dt><dd class=\"ds-val\">A$6.69</dd><dd class=\"ds-meta\">this month</dd></div></dl>",
+      "css": ".ds-stats { display: flex; margin: 0; background: var(--surface, #fbfaf7); border: 1px solid var(--line, #e2ded5); border-radius: var(--r-lg, 14px); font-family: Geist, ui-sans-serif, sans-serif; } .ds-stat { flex: 1 1 150px; padding: 12px 16px; display: grid; gap: 2px; position: relative; } .ds-stat + .ds-stat::before { content: ''; position: absolute; left: 0; top: 12px; bottom: 12px; width: 1px; background: var(--line, #e2ded5); } .ds-stat dt { font-size: 12px; font-weight: 500; color: var(--ink-3, #63645e); } .ds-stat dd { margin: 0; } .ds-val { font-size: 20px; font-weight: 600; letter-spacing: -.01em; line-height: 1.3; font-variant-numeric: tabular-nums; color: var(--ink, #1a1c19); } .ds-val small { font-size: 14px; font-weight: 450; color: var(--ink-3, #63645e); } .ds-warnv { color: var(--warn, #865600); } .ds-meta { font-size: 12px; color: var(--ink-3, #63645e); }"
+    },
+    {
+      "name": "Office Room and Desk",
+      "kind": "custom",
+      "refersTo": "room",
+      "description": "Signature: a department room tinted by its hue, with a working desk (lit monitor) and idle seats.",
+      "html": "<section class=\"ds-floor\"><div class=\"ds-room\" style=\"--hue:#1f6f5c\"><header class=\"ds-room-head\"><span class=\"ds-swatch\"></span><h3>Engineering</h3></header><a href=\"#\" class=\"ds-desk ds-working\"><svg class=\"ds-av\" viewBox=\"0 0 12 12\" shape-rendering=\"crispEdges\"><rect width=\"12\" height=\"12\" rx=\"2.6\" fill=\"#1f6f5c1f\"/><rect x=\"4\" y=\"3\" width=\"5\" height=\"5\" fill=\"#d29b72\"/><rect x=\"4\" y=\"2\" width=\"5\" height=\"1\" fill=\"#2a211b\"/><rect x=\"6\" y=\"8\" width=\"1\" height=\"1\" fill=\"#d29b72\"/><rect x=\"1\" y=\"9\" width=\"11\" height=\"3\" fill=\"#1f6f5c\"/><rect x=\"5\" y=\"9\" width=\"3\" height=\"1\" fill=\"#f4f1ea\"/><rect x=\"5\" y=\"5\" width=\"1\" height=\"1\" fill=\"#1d1f1c\"/><rect x=\"7\" y=\"5\" width=\"1\" height=\"1\" fill=\"#1d1f1c\"/></svg><span class=\"ds-desk-text\"><span class=\"ds-desk-name\">Senior frontend engineer</span><span class=\"ds-desk-line\"><b>Working</b> · Stabilise the flaky test</span></span><span class=\"ds-monitor\"></span></a><p class=\"ds-seat-label\">6 idle</p></div></section>",
+      "css": ".ds-floor { padding: 12px; background-color: var(--floor, #efece5); background-image: linear-gradient(rgb(60 50 30 / .05) 1px, transparent 1px), linear-gradient(90deg, rgb(60 50 30 / .05) 1px, transparent 1px); background-size: 24px 24px; font-family: Geist, ui-sans-serif, sans-serif; } .ds-room { display: grid; gap: 8px; max-width: 320px; padding: 12px; border-radius: var(--r-md, 10px); background: color-mix(in srgb, var(--surface, #fbfaf7), var(--hue) 8%); border: 1px solid color-mix(in srgb, var(--line, #e2ded5) 75%, var(--hue)); box-shadow: inset 0 3px 0 color-mix(in srgb, var(--hue) 70%, transparent); } .ds-room-head { display: flex; align-items: center; gap: 8px; } .ds-room-head h3 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -.01em; color: var(--ink, #1a1c19); } .ds-swatch { width: 10px; height: 10px; border-radius: 3px; background: var(--hue); } .ds-desk { position: relative; display: grid; grid-template-columns: 32px minmax(0, 1fr); column-gap: 10px; align-items: center; padding: 7px 10px 7px 7px; border-radius: var(--r-md, 10px); background: var(--desk, #fbfaf7); border: 1px solid color-mix(in srgb, var(--work, #0e6b62) 35%, var(--line, #e2ded5)); color: var(--ink, #1a1c19); text-decoration: none; transition: border-color 140ms cubic-bezier(.16,1,.3,1), transform 140ms cubic-bezier(.16,1,.3,1), box-shadow 140ms cubic-bezier(.16,1,.3,1); } .ds-desk:hover { border-color: var(--ink-3, #63645e); transform: translateY(-1px); box-shadow: 0 1px 2px rgb(40 34 20 / .06), 0 2px 8px rgb(40 34 20 / .04); } .ds-desk:focus-visible { outline: 2px solid var(--focus, #2d7a66); outline-offset: 2px; } .ds-av { width: 32px; height: 32px; border-radius: 6px; } .ds-desk-text { display: grid; min-width: 0; } .ds-desk-name { font-size: 13px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ds-desk-line { font-size: 12px; color: var(--ink-3, #63645e); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ds-desk-line b { color: var(--work, #0e6b62); font-weight: 550; } .ds-monitor { position: absolute; top: 8px; right: 10px; width: 12px; height: 8px; border-radius: 2px; background: var(--work, #0e6b62); box-shadow: 0 0 0 2px var(--work-bg, #d6ede8); animation: ds-glow 2.6s ease-in-out infinite; } @keyframes ds-glow { 0%, 100% { opacity: .55; } 50% { opacity: 1; } } @media (prefers-reduced-motion: reduce) { .ds-monitor { animation: none; opacity: 1; } } .ds-seat-label { margin: 0; font-size: 12px; color: var(--ink-3, #63645e); }"
+    },
+    {
+      "name": "Attention Row",
+      "kind": "custom",
+      "refersTo": "panel",
+      "description": "A tone icon tile, title, reason and one action; the founder's to-do list.",
+      "html": "<div class=\"ds-att\"><span class=\"ds-att-icon\"><svg viewBox=\"0 0 24 24\"><path d=\"M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z\"/></svg></span><div><p class=\"ds-att-title\">Senior backend engineer is blocked</p><p class=\"ds-att-why\">Scope apps/api/src/payments is outside owned files</p><button class=\"ds-att-btn\">Investigate</button></div></div>",
+      "css": ".ds-att { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 12px; align-items: start; font: 14px/1.5 Geist, ui-sans-serif, sans-serif; color: var(--ink, #1a1c19); max-width: 320px; } .ds-att p { margin: 0; } .ds-att-icon { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: var(--bad-bg, #f7dfdb); color: var(--bad, #a12a22); } .ds-att-icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; } .ds-att-title { font-weight: 550; } .ds-att-why { font-size: 13px; color: var(--ink-2, #4a4c46); margin-top: 2px; } .ds-att-btn { margin-top: 8px; height: 28px; padding: 0 10px; font: 500 12px/1 Geist, ui-sans-serif, sans-serif; color: var(--ink, #1a1c19); background: var(--raised, #fff); border: 1px solid var(--line-2, #d2cdc2); border-radius: var(--r-sm, 6px); cursor: pointer; } .ds-att-btn:hover { border-color: var(--ink-3, #63645e); background: var(--surface, #fbfaf7); } .ds-att-btn:focus-visible { outline: 2px solid var(--focus, #2d7a66); outline-offset: 2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Readable Floor Plan",
+    "overview": "Studio Ops is a calm headquarters seen from above. The company is drawn as an office floor: departments are rooms, agents are desks, and every desk carries a recorded state. Warm stone ground, deep ink and a single restrained forest-teal accent keep the room quiet so that state, not decoration, is what the eye finds. Density is high (fifty agents in one viewport) but ordered: a stat strip, an attention list, then the floor.\n\nThe surface is precise and warm rather than technical. Paper-toned panels sit on stone with hairline borders; shadows are soft and ambient and appear mostly on things that float or are selected. Twelve department hues are the only saturated colour in quantity, and they are always mixed down into tints, edges and pixel shirts, never used as fills behind text. Motion is grammar, not ornament: controls answer in 140 ms, panels in 220 ms, and the only loop in the product is a desk monitor that glows while its agent actually holds a lease.\n\nLight and dark are two token sets over one stylesheet. Dark keeps the same structure on near-black stone, lifts the teal to a mint, and raises the room tint and edge brightness so the floor still reads.",
+    "keyCharacteristics": [
+      "Warm stone ground with paper panels and hairline borders; one teal accent.",
+      "Departments are rooms tinted by their hue with a 3 px inset top edge.",
+      "Agents are 12×12 pixel portraits generated from the role id, wearing the department colour.",
+      "Every state pairs a tone colour with a shape or stroke icon; colour never works alone.",
+      "Geist for everything, Geist Mono for ids and record references; tabular numbers wherever figures align.",
+      "Motion only answers input or a real recorded event, and stops under reduced motion and in hidden tabs."
+    ],
+    "rules": [
+      { "name": "The One Voice Rule", "body": "Forest teal is the only accent. Status tones report state and department hues identify teams; neither is used for emphasis or decoration.", "section": "colors" },
+      { "name": "The Tint, Never Fill Rule", "body": "Department hues appear only mixed into a surface (8% light, 17% dark), as a 3 px edge, as a 10 px swatch, or as an avatar shirt. Text never sits on a full-strength hue.", "section": "colors" },
+      { "name": "The Colour Plus Shape Rule", "body": "Every tone carries a second signal: a filled dot (good, info, work), a half-filled ring (warn), a diamond (bad), an open ring (queue, idle, muted, off), twin bars (paused), or a stroke icon. Stale state adds a diagonal hatch.", "section": "colors" },
+      { "name": "The Sentence-Case Label Rule", "body": "Group and field labels are 12 px, weight 500, ink-tertiary, in sentence case with no tracking. Structure comes from weight and position, not from shouted labels.", "section": "typography" },
+      { "name": "The Tabular Figures Rule", "body": "Any number that changes or aligns (stats, money, counts, times, tables, chart axes) uses tabular numerals.", "section": "typography" },
+      { "name": "The Flat-At-Rest Rule", "body": "Panels, rooms and cards carry no drop shadow. Lift appears on selection and hover; Float only on layers above the page.", "section": "elevation" }
+    ],
+    "dos": [
+      "**Do** use the 140 ms control / 220 ms panel timings on `cubic-bezier(.16, 1, .3, 1)`, and stop all animation under reduced motion.",
+      "**Do** tie every looping or attention motion to a real record: the monitor glow to a held lease, the ping to an audit event, the arrival flash to a new feed item.",
+      "**Do** pair every tone with a shape or icon, and hatch anything shown as last-known.",
+      "**Do** derive department colour from the single department hue map, so room tint, edge, swatch and avatar shirt always agree.",
+      "**Do** keep primary views in human labels and put ids in Geist Mono with a copy button.",
+      "**Do** define new colours as light and dark token pairs; components read tokens, never literals."
+    ],
+    "donts": [
+      "**Don't** add a second accent, or use a department hue or status tone for emphasis.",
+      "**Don't** put text on a full-strength department hue or fill a room with it.",
+      "**Don't** give panels, rooms or cards a resting drop shadow; Lift is for selection and hover, Float for overlays.",
+      "**Don't** add uppercase tracked labels above headings; labels are 12 px sentence case.",
+      "**Don't** animate anything that is not answering input or a recorded event, and never loop motion in a hidden tab.",
+      "**Don't** replace the generated pixel portraits with photos, initials or stock avatars; agents have titles, not names."
+    ]
+  }
+}

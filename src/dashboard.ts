@@ -9,7 +9,7 @@ import type { Sql } from './db.ts';
 import { getSetting } from './db.ts';
 import type { Session } from './auth.ts';
 import {
-  html, raw, table, kpi, stats, section, badge, money, time, short, form, json, sourceRecord, demo, icon, avatar, statePill, humanize, roleTitle, deptName, emptyState, callout,
+  html, raw, table, kpi, stats, plural, section, badge, money, time, short, form, json, sourceRecord, demo, icon, avatar, statePill, humanize, roleTitle, deptName, emptyState, callout,
   idChip, inspectLink, sydney, ago, DEPT_HUE, STATE_LABEL, type Raw, type LayoutOpts,
 } from './ui.ts';
 import { DEPARTMENTS, SCHEDULES, SUBSCRIPTIONS, KIND_DEPARTMENT } from './org.ts';
@@ -164,7 +164,7 @@ export async function work(sql: Sql, q: Q, s: Session): Promise<PageOut> {
      ORDER BY severity, created_at DESC LIMIT 200`;
   const sel = (name: string, label: string, opts: [string, string][]) => html`<label class="field"><span>${label}</span><select name="${name}"><option value="">Any</option>${opts.map(([v, l]) => html`<option value="${v}" ${q[name] === v ? raw('selected') : ''}>${l}</option>`)}</select></label>`;
   const active = ['department', 'severity', 'status', 'owner', 'source'].filter((k) => q[k]).length + (q.open === '0' ? 1 : 0);
-  return { subtitle: `${rows.length} case(s) · ${asOf()}`, body: html`<form class="filters" method="get" role="search" aria-label="Filter cases">
+  return { subtitle: `${plural(rows.length, 'case')} · ${asOf()}`, body: html`<form class="filters" method="get" role="search" aria-label="Filter cases">
     ${sel('department', 'Department', DEPARTMENTS.map((d) => [d.id, d.name]))}${sel('severity', 'Priority', ['P0', 'P1', 'P2', 'P3'].map((p) => [p, humanize(p)]))}
     ${sel('status', 'Status', ['open', 'triaged', 'scheduled', 'in_review', 'pr_open', 'waiting_files', 'escalated', 'blocked', 'done', 'rejected'].map((x) => [x, humanize(x)]))}
     <label class="field"><span>Owner</span><input name="owner" value="${q.owner ?? ''}" placeholder="role id" size="14"></label><label class="field"><span>Source</span><input name="source" value="${q.source ?? ''}" placeholder="e.g. email" size="12"></label>
@@ -202,8 +202,8 @@ export async function caseDetail(sql: Sql, s: Session, id: string): Promise<Page
     actions: prUrl ? html`<a class="btn" href="${prUrl}" rel="noreferrer" target="_blank">${icon('gitPr')}Pull request</a>` : undefined,
     body: html`
   ${callout(html`<strong>Next:</strong> ${c.next_action ?? 'No next action recorded.'}${c.deadline ? html` · due ${time(c.deadline)}` : ''}`, c.status === 'blocked' ? 'bad' : 'info', c.status === 'blocked' ? 'alert' : 'chevronRight')}
-  ${pending.length ? callout(html`${pending.length} decision(s) wait for you: ${pending.map((d) => html`<a href="/decisions#${d.id}">${d.title}</a>`)}`, 'warn', 'decisions') : ''}
-  ${stats(kpi('Cost', money(cost), `${runs.length} model run(s)`), kpi('Steps', wos.length, 'durable work orders'), kpi('Parent', c.parent_id ? caseLink(c.parent_id) : '—', `hop ${c.hop_count}`), kpi('Opened', time(c.created_at), `from ${c.source}`))}
+  ${pending.length ? callout(html`${plural(pending.length, 'decision')} wait for you: ${pending.map((d) => html`<a href="/decisions#${d.id}">${d.title}</a>`)}`, 'warn', 'decisions') : ''}
+  ${stats(kpi('Cost', money(cost), `${plural(runs.length, 'model run')}`), kpi('Steps', wos.length, 'durable work orders'), kpi('Parent', c.parent_id ? caseLink(c.parent_id) : '—', `hop ${c.hop_count}`), kpi('Opened', time(c.created_at), `from ${c.source}`))}
   <div class="cols">
     ${section('Timeline', events.length ? html`<ol class="timeline">${events.map((e) => html`<li><span class="tl-dot" aria-hidden="true"></span><div><p><strong>${humanize(e.kind)}</strong> <span class="dim">by ${roleTitle(e.actor)} · ${time(e.at)}</span></p>
         ${e.kind === 'customer.message' || e.kind === 'customer.reply' ? (restricted ? html`<p class="dim">Customer text is restricted.</p>` : html`<blockquote class="quote">${e.body?.text ?? ''}</blockquote>`) : ''}
@@ -279,7 +279,7 @@ export async function engineering(sql: Sql, s: Session): Promise<PageOut> {
     subtitle: hb ? html`${badge(hb.status)} Planner ran ${time(hb.at)} (${hb.detail.trigger}): ${hb.detail.reason}` : 'The planner has not run yet. It runs when work arrives, when a coding worker frees up, and every 30 minutes.',
     actions: founder ? html`<span id="planner">${form(s, '/engineering/plan', '', 'Run planner now', 'primary', { icon: 'zap' })}</span>` : undefined,
     body: html`
-  <div data-region="eng-stats">${stats(kpi('Running', active.length, `of ${concurrency} coding slot(s) on the 16 GB host`), kpi('Needs you', asks.length, 'package-manager changes wait for your yes', asks.length ? 'warn' : ''),
+  <div data-region="eng-stats">${stats(kpi('Running', active.length, `of ${plural(concurrency, 'coding slot')} on the 16 GB host`), kpi('Needs you', asks.length, 'package-manager changes wait for your yes', asks.length ? 'warn' : ''),
     kpi('Requests open', open.length, 'from other departments'), kpi('Proposals open', proposals.filter((p) => ['open', 'waiting_files'].includes(p.status)).length, 'evidence-backed, deduplicated'),
     kpi('Model providers', providers.eligible.map((p) => p.provider).join(', ') || 'none eligible', providers.skipped.join('; ') || 'strong tier'))}</div>
   <div class="cols">
@@ -395,7 +395,7 @@ export async function finance(sql: Sql, s: Session, q: Q = {}): Promise<PageOut>
       : emptyState('No forecast yet.', 'It runs Mondays 08:00 Sydney.'), 'AUD · weekly', { cls: 'span-2' })}
   </div>
   <div class="cols">
-    ${section('Daily reconciliation', recon ? html`<p>${badge(recon.recon_status)} ${demo(recon.demo)} <strong>${recon.body.matched}</strong> matched, <strong>${recon.body.exceptions.length}</strong> exception(s). Period ${recon.source_period}, computed ${time(recon.as_of)}.</p>${sourceRecord(recon.body.totals, 'Totals')}` : emptyState('No reconciliation yet.', 'Import Stripe and bank data.'), 'ledger ↔ Stripe ↔ bank, matched by provider id')}
+    ${section('Daily reconciliation', recon ? html`<p>${badge(recon.recon_status)} ${demo(recon.demo)} <strong>${recon.body.matched}</strong> matched, <strong>${recon.body.exceptions.length}</strong> exceptions. Period ${recon.source_period}, computed ${time(recon.as_of)}.</p>${sourceRecord(recon.body.totals, 'Totals')}` : emptyState('No reconciliation yet.', 'Import Stripe and bank data.'), 'ledger ↔ Stripe ↔ bank, matched by provider id')}
     ${section('Exceptions', table(exceptions, [['Exception', (e) => html`${caseLink(e.id, e.title)} ${demo(e.demo)}`], ['Amount', (e) => money(e.data.differenceCents)], ['Age', (e) => `${e.data.ageDays} d`], ['Status', (e) => badge(e.status)]], 'No exceptions.'))}
   </div>
   ${section(`13-week table`, f13 ? table(f13.body.periods, periodCols('Week of'), '', 'num') : emptyState('No forecast yet.'), f13 ? `assumptions v${f13.assumption_version} · AUD` : '')}
@@ -449,7 +449,7 @@ export async function growth(sql: Sql): Promise<PageOut> {
 export async function knowledge(sql: Sql): Promise<PageOut> {
   const rows = await sql<{ slug: string; version: number; title: string; kind: string; source: string; status: string; checked_at: Date; review_days: number; approved_by: string | null }[]>`SELECT * FROM knowledge ORDER BY slug, version DESC`;
   const stale = rows.filter((k) => new Date(new Date(k.checked_at).getTime() + k.review_days * 86_400_000) < new Date()).length;
-  return { subtitle: 'Versions are immutable; a change is a new version.', body: html`${stale ? callout(html`${stale} article(s) are past their review date.`, 'warn', 'clock') : ''}
+  return { subtitle: 'Versions are immutable; a change is a new version.', body: html`${stale ? callout(html`${plural(stale, 'article')} past the review date.`, 'warn', 'clock') : ''}
     ${section('Approved knowledge', table(rows, [['Article', (k) => html`<span class="strong">${k.title}</span><div class="dim">${k.slug} v${k.version}</div>`], ['Kind', (k) => humanize(k.kind)], ['Source', (k) => k.source], ['Status', (k) => badge(k.status)],
     ['Freshness', (k) => { const due = new Date(new Date(k.checked_at).getTime() + k.review_days * 86_400_000); return html`checked ${time(k.checked_at)}; ${due < new Date() ? badge('stale') : html`review ${time(due)}`}`; }], ['Approved by', (k) => k.approved_by ?? '—']]), `${rows.length} versions`)}` };
 }

@@ -67,26 +67,28 @@
   const drawer = $('#inspector'); const dBody = $('.drawer-body', drawer); const dFull = $('[data-drawer-full]', drawer); const dTitle = $('#drawer-title');
   let opener = null; let lastOpener = null; let drawerUrl = null; let pushed = false;
   const drawerOpen = () => drawer && !drawer.hidden;
+  // While the drawer is open the page behind it is inert: no focus, no clicks, hidden from assistive tech.
+  const setInert = (on) => { const shell = $('.shell'); if (shell) shell.inert = on; };
   const sameOrigin = (href) => { try { const u = new URL(href, location.href); return u.origin === location.origin && u.pathname.startsWith('/') ? u : null; } catch { return null; } };
   async function openDrawer(url, push) {
     const u = sameOrigin(url); if (!u) return;
-    drawerUrl = u.pathname + u.search; drawer.hidden = false; scrim.classList.add('on');
+    drawerUrl = u.pathname + u.search; drawer.hidden = false; scrim.classList.add('on'); setInert(true);
     dFull.href = drawerUrl; dTitle.textContent = 'Loading…'; dBody.innerHTML = '<div class="loading" aria-hidden="true"></div>';
-    if (push) { const p = new URL(location.href); p.searchParams.set('inspect', drawerUrl); history.pushState({ inspect: drawerUrl }, '', p); pushed = true; }
+    if (push) { const p = new URL(location.href); p.searchParams.set('inspect', drawerUrl); if (pushed && history.state?.inspect) history.replaceState({ inspect: drawerUrl }, '', p); else { history.pushState({ inspect: drawerUrl }, '', p); pushed = true; } }
     try {
       const r = await fetch(drawerUrl, { headers: { 'X-Partial': '1' }, credentials: 'same-origin' });
       if (r.redirected && new URL(r.url).pathname === '/login') { location.href = r.url; return; }
       if (!r.ok) throw new Error(r.status === 404 ? 'This record does not exist or your role cannot open it.' : `Could not load (${r.status}).`);
       dBody.innerHTML = await r.text();
       const part = $('[data-partial]', dBody);
-      dTitle.textContent = part?.dataset.title || 'Details';
+      dTitle.textContent = ({ agents: 'Agent', work: 'Case', departments: 'Department', decisions: 'Decision', policies: 'Policy' })[part?.dataset.kind] || 'Details';
       $$('h1', dBody).forEach((h) => { const h2 = document.createElement('h2'); h2.innerHTML = h.innerHTML; h2.className = 'drawer-h'; h.replaceWith(h2); });
       enhance(dBody); dBody.focus();
     } catch (err) { dTitle.textContent = 'Details'; dBody.innerHTML = ''; const p = document.createElement('div'); p.className = 'empty'; p.textContent = err.message; dBody.append(p); }
   }
   function closeDrawer(fromPop) {
     if (!drawerOpen()) return;
-    drawer.hidden = true; scrim.classList.remove('on'); drawerUrl = null;
+    drawer.hidden = true; scrim.classList.remove('on'); drawerUrl = null; setInert(false);
     if (!fromPop) { if (pushed && history.state?.inspect) history.back(); else { const p = new URL(location.href); p.searchParams.delete('inspect'); history.replaceState(null, '', p); } }
     pushed = false; opener?.focus(); opener = null;
   }

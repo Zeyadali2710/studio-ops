@@ -5,6 +5,7 @@
  * structured command with an effect preview; the founder confirms it, and it
  * then runs through the same permission checks as scheduled work.
  */
+import { plural } from './ui.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Sql } from './db.ts';
@@ -70,14 +71,14 @@ const money = (c: number) => `A$${(c / 100).toFixed(2)}`;
 
 /** Deterministic answers to the founder's standard questions; used when no model is available and as the model's grounding. */
 export function groundedAnswer(q: string, c: Awaited<ReturnType<typeof advisorContext>>): string | null {
-  if (/block(ing|s)? launch/i.test(q)) return `As of ${c.snapshot.asOf}, ${c.launchBlockers.length} item(s) block launch:\n${c.launchBlockers.map((b) => `- ${b}`).join('\n')}${c.decisions.length ? `\n\nDecisions waiting on you: ${c.decisions.map((d) => `${d.title} [decision:${d.id.slice(0, 8)}]`).join('; ')}` : ''}`;
+  if (/block(ing|s)? launch/i.test(q)) return `As of ${c.snapshot.asOf}, ${plural(c.launchBlockers.length, 'item')} block launch:\n${c.launchBlockers.map((b) => `- ${b}`).join('\n')}${c.decisions.length ? `\n\nDecisions waiting on you: ${c.decisions.map((d) => `${d.title} [decision:${d.id.slice(0, 8)}]`).join('; ')}` : ''}`;
   if (/cost|spend/i.test(q)) {
     const tw = c.costs.reduce((a, r) => a + r.this_week, 0); const lw = c.costs.reduce((a, r) => a + r.last_week, 0);
     const top = c.costs.filter((r) => r.this_week > r.last_week).slice(0, 5);
     return `AI spend: ${money(tw)} in the last 7 days vs ${money(lw)} the 7 days before (source: runs.cost_cents, as of ${c.snapshot.asOf}).${top.length ? `\nLargest increases:\n${top.map((r) => `- ${r.department} via ${r.provider ?? 'rules'}: ${money(r.last_week)} → ${money(r.this_week)}`).join('\n')}` : '\nNo department increased.'}`;
   }
-  if (/complaint/i.test(q)) return c.complaints.length ? `${c.complaints.length} unresolved complaint(s):\n${c.complaints.map((x) => `- ${x.title} — ${x.status}; next: ${x.next_action ?? 'none'} [case:${x.id.slice(0, 8)}]`).join('\n')}` : `No unresolved complaints (as of ${c.snapshot.asOf}).`;
-  if (/priorit/i.test(q)) return `Proposed priorities for next week (you approve objectives):\n${c.priorities.map((p, i) => `${i + 1}. [${p.severity}] ${p.department}: ${p.title} [case:${p.id.slice(0, 8)}]`).join('\n')}${c.decisions.length ? `\nFirst, ${c.decisions.length} decision(s) are waiting on you.` : ''}`;
+  if (/complaint/i.test(q)) return c.complaints.length ? `${plural(c.complaints.length, 'unresolved complaint')}:\n${c.complaints.map((x) => `- ${x.title} — ${x.status}; next: ${x.next_action ?? 'none'} [case:${x.id.slice(0, 8)}]`).join('\n')}` : `No unresolved complaints (as of ${c.snapshot.asOf}).`;
+  if (/priorit/i.test(q)) return `Proposed priorities for next week (you approve objectives):\n${c.priorities.map((p, i) => `${i + 1}. [${p.severity}] ${p.department}: ${p.title} [case:${p.id.slice(0, 8)}]`).join('\n')}${c.decisions.length ? `\nFirst, ${plural(c.decisions.length, 'decision')} are waiting on you.` : ''}`;
   return null;
 }
 
@@ -100,7 +101,7 @@ async function answer(ctx: Ctx): Promise<Record<string, unknown>> {
   } catch (e) {
     if (!/no eligible provider/i.test((e as Error).message)) throw e;
   }
-  body ??= `I could not answer that from current records, and no model is available right now. Records I can read: ${c.deptCases.length} open ${wo.department} case(s), ${c.decisions.length} pending decision(s).`;
+  body ??= `I could not answer that from current records, and no model is available right now. Records I can read: ${plural(c.deptCases.length, `open ${wo.department} case`)}, ${plural(c.decisions.length, 'pending decision')}.`;
   const refs = [...body.matchAll(/\[(case|decision|obligation|integration):([\w-]+)\]/g)].map((m) => ({ [m[1]!]: m[2] }));
   await sql`INSERT INTO chat_messages (department, author, body, refs) VALUES (${wo.department}, ${wo.role}, ${`${body}\n\n— ${by}, as of ${c.snapshot.asOf}`}, ${sql.json(refs as never)})`;
   return { summary: `answered (${by})`, refs: refs.length };

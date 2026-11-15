@@ -15,6 +15,7 @@
  *                  compatibility check, result returned to the requester.
  * eng.post_release — re-runs the original evidence check to measure the outcome.
  */
+import { plural } from './ui.ts';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -315,7 +316,7 @@ export function scanA11y(root: string): Finding[] {
   for (const h of hits) { const f = h.split(':')[0]!; byFile.set(f, [...(byFile.get(f) ?? []), h]); }
   // One proposal per file keeps tasks bounded and reviewable.
   return [...byFile].slice(0, 20).map(([file, lines]) => ({
-    fingerprint: `a11y:${file}:${lines.length}`, title: `Accessibility: ${lines.length} pressable(s) without a label in ${file}`,
+    fingerprint: `a11y:${file}:${lines.length}`, title: `Accessibility: ${plural(lines.length, 'pressable')} without a label in ${file}`,
     evidence: `Heuristic scan (accessibilityLabel/Role absent on the opening tag):\n${lines.join('\n')}`,
     benefit: 'Screen-reader users can identify and operate these controls (WCAG 4.1.2).', scope: [file],
     acceptance: ['Each listed pressable has an accessibilityLabel (and role where meaningful)', 'pnpm typecheck and pnpm lint pass', 'No visual change'],
@@ -397,7 +398,7 @@ async function planner(ctx: Ctx): Promise<Record<string, unknown>> {
   // 4. Explain the state (M2: idle must be explained).
   const providers = await candidates(sql, 'strong');
   const [{ coding }] = await sql<{ coding: number }[]>`SELECT count(*)::int AS coding FROM workers WHERE kind = 'coding' AND status <> 'gone' AND last_heartbeat > now() - interval '2 minutes'`;
-  const reason = scheduled.length ? `Scheduled ${scheduled.length} task(s).`
+  const reason = scheduled.length ? `Scheduled ${plural(scheduled.length, 'task')}.`
     : active >= maxActive ? `At the active-task limit (${active}/${maxActive}); next task starts when one finishes.`
     : waiting.length ? `Eligible work is waiting: ${waiting.join('; ')}`
     : open.length === 0 ? 'No eligible work: no open department requests, no unscheduled proposals, scanners found nothing new. Rejected and completed work is not repeated.'

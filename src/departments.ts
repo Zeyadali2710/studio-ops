@@ -3,6 +3,7 @@
  * of a department's queue. External effects are separate work orders (e.g.
  * support.reply), so when one needs a founder decision only that action waits.
  */
+import { plural } from './ui.ts';
 import { z } from 'zod';
 import { existsSync } from 'node:fs';
 import type { Sql } from './db.ts';
@@ -56,7 +57,7 @@ async function handoffReview(ctx: Ctx): Promise<Record<string, unknown>> {
       await completeHandoff(tx, h.id, { facts: lines.map((l) => ({ ...l, amount_cents: Number(l.amount_cents) })), verified: lines.length > 0, note: lines.length ? 'From imported Stripe/ledger lines' : 'No imported lines match these references' }, 'fin.recon');
       await tx`UPDATE cases SET status = 'done', closed_at = now() WHERE id = ${child}`;
     });
-    return { summary: `facts supplied for ${lines.length} line(s)` };
+    return { summary: `facts supplied for ${plural(lines.length, 'line')}` };
   }
   if (h.to_dept === 'compliance' && h.kind === 'policy_lookup') {
     const [policy] = await sql<{ slug: string; version: number; title: string }[]>`SELECT slug, version, title FROM knowledge WHERE kind = 'policy' AND status = 'approved' AND slug = ${req.policy ?? 'refund-policy'} ORDER BY version DESC LIMIT 1`;
@@ -262,7 +263,7 @@ async function financeReconcile(ctx: Ctx): Promise<Record<string, unknown>> {
     }));
     if (res.created) opened++;
   }
-  return { summary: `${r.matched} matched, ${r.exceptions.length} exception(s), ${opened} new case(s)`, exceptions: r.exceptions.length };
+  return { summary: `${r.matched} matched, ${plural(r.exceptions.length, 'exception')}, ${plural(opened, 'new case')}`, exceptions: r.exceptions.length };
 }
 
 /**
@@ -488,7 +489,7 @@ async function securityScan(ctx: Ctx): Promise<Record<string, unknown>> {
     configuredSecrets: (await sql<{ id: string; secret_ref: string | null }[]>`SELECT id, secret_ref FROM integrations WHERE secret_ref IS NOT NULL`).filter((i) => process.env[i.secret_ref!.split(' ')[0]!]).map((i) => i.id),
   };
   await saveArtifact(sql, { kind: 'access_review', body: JSON.stringify(access, null, 2), classification: 'restricted' });
-  return { summary: `${findings.length} new high/critical advisory case(s); access review recorded`, findings };
+  return { summary: `${plural(findings.length, 'new high/critical advisory case')}; access review recorded`, findings };
 }
 
 // ---------------------------------------------------------------- compliance
@@ -509,7 +510,7 @@ async function complianceSources(ctx: Ctx): Promise<Record<string, unknown>> {
     } catch (e) { failed.push(`${o.id}: ${(e as Error).message}`); continue; }
     if (await snapshotSource(sql, o, body)) changed.push(o.id);
   }
-  return { summary: `${obligations.length} source(s) checked, ${changed.length} changed${failed.length ? `, ${failed.length} unreachable` : ''}`, changed, failed };
+  return { summary: `${plural(obligations.length, 'source')} checked, ${changed.length} changed${failed.length ? `, ${failed.length} unreachable` : ''}`, changed, failed };
 }
 
 /** Stores a dated snapshot; a change opens an owned impact assessment. Returns true when changed. */
@@ -573,7 +574,7 @@ async function salesFollowups(ctx: Ctx): Promise<Record<string, unknown>> {
   const stale = await sql<{ id: string; name: string; stage: string }[]>`SELECT id, name, stage FROM contacts WHERE kind = 'salon' AND stage IN ('contacted','qualified','onboarding')
     AND (last_touch_at IS NULL OR last_touch_at < now() - interval '5 days') AND NOT suppressed`;
   for (const s of stale) await sql`UPDATE contacts SET next_action = ${s.stage === 'onboarding' ? 'Onboarding check-in: is the salon live?' : 'Follow up (approved template only)'} WHERE id = ${s.id}`;
-  return { summary: `${stale.length} follow-up(s) set` };
+  return { summary: `${plural(stale.length, 'follow-up')} set` };
 }
 
 async function productAggregate(ctx: Ctx): Promise<Record<string, unknown>> {
@@ -589,8 +590,8 @@ async function productRank(ctx: Ctx): Promise<Record<string, unknown>> {
      WHERE (kind = 'support' AND data->'triage'->>'category' IN ('feedback','bug')) AND created_at > now() - interval '30 days' GROUP BY 1 ORDER BY n DESC LIMIT 10`;
   const body = { asOf: new Date().toISOString(), ranked: themes, note: 'Frequency over 30 days. Revenue impact and effort estimates need pilot data.' };
   await sql.begin((tx) => openCase(tx, { kind: 'product', source: 'product.rank', sourceExternalId: `rank:${budgetPeriod()}:${new Date().toISOString().slice(0, 10)}`, department: 'product', owner: 'pr.lead',
-    title: `Weekly ranked opportunities (${themes.length} theme(s))`, data: body, nextAction: 'CEO/CTO review; founder approves objectives', actor: 'pr.feedback' }));
-  return { summary: `${themes.length} theme(s) ranked` };
+    title: `Weekly ranked opportunities (${plural(themes.length, 'theme')})`, data: body, nextAction: 'CEO/CTO review; founder approves objectives', actor: 'pr.feedback' }));
+  return { summary: `${plural(themes.length, 'theme')} ranked` };
 }
 
 // ---------------------------------------------------------------- knowledge
@@ -659,7 +660,7 @@ async function executiveHandoffSweep(ctx: Ctx): Promise<Record<string, unknown>>
   const { sql } = ctx;
   const escalated = await sweepHandoffs(sql);
   const stuck = await sql<{ id: string }[]>`SELECT id FROM work_orders WHERE status = 'queued' AND not_before < now() - interval '2 hours'`;
-  return { summary: `${escalated} handoff(s) escalated; ${stuck.length} work order(s) queued over 2h` };
+  return { summary: `${plural(escalated, 'handoff')} escalated; ${stuck.length} work order(s) queued over 2h` };
 }
 
 async function executiveBudgetReview(ctx: Ctx): Promise<Record<string, unknown>> {
