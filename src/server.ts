@@ -5,18 +5,31 @@
  */
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
+import { join, normalize } from 'node:path';
 import type { Sql } from './db.ts';
 import { audit, getSetting, setSetting, sha256 } from './db.ts';
 import { login, logout, sessionFor, canOpen, type Session } from './auth.ts';
-import { layout, html } from './ui.ts';
+import { layout, html, pageHead, icon, type LayoutOpts } from './ui.ts';
+import { hq, agentPage } from './office.ts';
 import * as P from './dashboard.ts';
 import { decide, activatePolicy, simulatePolicy } from './policy.ts';
 import { enqueue, requestCancel, resume } from './queue.ts';
 import { mutateCase, note } from './cases.ts';
 import { intakeSupport } from './departments.ts';
 import { parseBankCsv } from './finance.ts';
-import { DEPARTMENTS } from './org.ts';
+import { DEPARTMENTS, ROLES } from './org.ts';
+
+/** Confirmations shown once after a founder action (see act()). Keys only; the text never comes from the request. */
+const FLASH: Record<string, string> = {
+  approved: 'Decision approved. The waiting work resumes.', rejected: 'Decision rejected. The waiting work was cancelled.', policy: 'Policy approved. Matching routine work now runs without asking.',
+  paused_all: 'Everything is paused. Monitoring stays on.', resumed_all: 'Everything resumed. Workers are claiming work again.',
+  dept_paused: 'Department paused. Queued work is kept.', dept_resumed: 'Department resumed.', role_paused: 'Role paused. Its queued work is kept.', role_resumed: 'Role resumed.',
+  int_paused: 'Integration paused.', int_resumed: 'Integration resumed.', retried: 'Task requeued with a fresh attempt budget.', cancelled: 'Cancellation requested.',
+  assigned: 'Case reassigned.', case_rejected: 'Proposal rejected; its work was cancelled.', case_approved: 'Approved. The planner will schedule it.', approved_all: 'All dependency requests approved.',
+  linked: 'Cases linked.', planner: 'Planner queued.', budget: 'Monthly budget updated.', concurrency: 'Coding concurrency updated.', intake: 'Support case opened.',
+  materiality: 'Materiality threshold saved.', imported: 'Bank file imported.', command: 'Command confirmed and run.',
+};
 
 declare module 'fastify' { interface FastifyRequest { session: Session | null; token?: string } }
 
@@ -42,26 +55,43 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   });
   app.addHook('onSend', async (_req, reply) => {
     reply.header('X-Content-Type-Options', 'nosniff'); reply.header('Referrer-Policy', 'same-origin'); reply.header('X-Frame-Options', 'DENY');
-    reply.header('Content-Security-Policy', "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'");
+    // Scripts come only from /assets (no inline script); style attributes stay allowed for computed widths and hues.
+    reply.header('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'");
   });
 
-  const page = (title: string, fn: (req: FastifyRequest) => Promise<unknown>, live = false) => async (req: FastifyRequest, reply: FastifyReply) => {
+  const notFound = (s: Session, url: string) => layout('Not found', s, url, html`<div class="empty empty-page">${icon('search')}<p>There is nothing here, or your role cannot open it.</p><p><a class="btn" href="/overview">Back to headquarters</a></p></div>`);
+  /**
+   * A dashboard page. `X-Partial: 1` (the inspector drawer and live refresh) returns only the page header and body,
+   * after the same session and role checks as the full page.
+   */
+  const page = (title: string | ((req: FastifyRequest) => string), fn: (req: FastifyRequest) => Promise<P.PageOut | null>, live = false) => async (req: FastifyRequest, reply: FastifyReply) => {
     const s = req.session;
     if (!s) return reply.redirect(`/login?next=${encodeURIComponent(req.url)}`);
-    if (!canOpen(s.role, req.url.split('?')[0]!)) return reply.code(404).type('text/html').send(layout('Not found', s, req.url, html`<p>Not found.</p>`));
-    const body = await fn(req);
-    if (body === null) return reply.code(404).type('text/html').send(layout('Not found', s, req.url, html`<p>Not found.</p>`));
+    const path = req.url.split('?')[0]!;
+    const partial = req.headers['x-partial'] === '1';
+    reply.header('Vary', 'X-Partial');
+    if (!canOpen(s.role, path)) return reply.code(404).type('text/html').send(partial ? '' : notFound(s, req.url));
+    const out = await fn(req);
+    if (out === null) return reply.code(404).type('text/html').send(partial ? '' : notFound(s, req.url));
+    const { body, ...o } = 'body' in out ? out : { body: out } as LayoutOpts & { body: unknown };
+    const name = o.title ?? (typeof title === 'function' ? title(req) : title);
+    if (partial) return reply.type('text/html').header('Cache-Control', 'no-store').send(html`<div data-partial data-title="${name}">${pageHead(name, o)}${body}</div>`.s);
     const [{ n }] = await sql<{ n: number }[]>`SELECT count(*)::int n FROM decisions WHERE status = 'pending'`;
-    return reply.type('text/html').send(layout(title, s, req.url.split('?')[0]!, body, { live, badges: { '/decisions': n } }));
+    const flash = FLASH[cookies(req.headers.cookie).ops_flash ?? ''] ?? null;
+    if (flash) reply.header('Set-Cookie', 'ops_flash=; Path=/; Max-Age=0; SameSite=Strict');
+    return reply.type('text/html').send(layout(name, s, path, body, { ...o, live, flash, badges: { '/decisions': n } }));
   };
 
   /** Founder-only mutations with CSRF; every one is audited. */
-  const act = (fn: (req: FastifyRequest, s: Session) => Promise<string | void>, roles: Session['role'][] = ['founder']) => async (req: FastifyRequest, reply: FastifyReply) => {
+  const act = (fn: (req: FastifyRequest, s: Session) => Promise<string | void>, roles: Session['role'][] = ['founder'], done?: string | ((req: FastifyRequest, back: string | void) => string | undefined)) => async (req: FastifyRequest, reply: FastifyReply) => {
     const s = req.session;
     const body = (req.body ?? {}) as Record<string, string>;
     if (!s || !roles.includes(s.role)) return reply.code(404).send('Not found');
     if (!body.csrf || body.csrf !== s.csrf) return reply.code(403).send('CSRF token missing or wrong');
     const back = await fn(req, s);
+    // One-shot confirmation shown on the next page; a fixed key, never user text, and never in the URL.
+    const key = typeof done === 'function' ? done(req, back) : done;
+    if (key && FLASH[key]) reply.header('Set-Cookie', `ops_flash=${key}; Path=/; Max-Age=60; SameSite=Strict; HttpOnly`);
     return reply.redirect(back ?? safePath(req.headers.referer ? (() => { try { return new URL(req.headers.referer!).pathname; } catch { return undefined; } })() : undefined), 303);
   };
 
@@ -72,30 +102,52 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   });
 
   app.get('/', async (_r, reply) => reply.redirect('/overview'));
-  app.get('/login', async (req, reply) => reply.type('text/html').send(layout('Sign in', null, '/login', html`<section style="max-width:360px">
-    <form method="post" action="/login"><input type="hidden" name="next" value="${(req.query as any).next ?? '/overview'}">
-    <p><label>User<br><input name="id" autocomplete="username" required></label></p><p><label>Password<br><input name="password" type="password" autocomplete="current-password" required></label></p>
-    <p><label>Authenticator code<br><input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required></label></p><button class="primary">Sign in</button></form></section>`)));
+  // Static UI assets (CSS, JS, fonts, icon). A fixed allow-list of file types under public/; versioned URLs are cached for a year.
+  const PUBLIC = join(import.meta.dirname, '..', 'public');
+  const TYPES: Record<string, string> = { css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8', woff2: 'font/woff2', svg: 'image/svg+xml' };
+  app.get('/assets/*', async (req, reply) => {
+    const rel = normalize(String((req.params as any)['*'] ?? '')).replace(/^(\.\.(\/|\\|$))+/, '');
+    const file = join(PUBLIC, rel);
+    const type = TYPES[rel.split('.').pop() ?? ''];
+    if (!type || !file.startsWith(PUBLIC + '/') || !existsSync(file)) return reply.code(404).send('Not found');
+    reply.header('Cache-Control', (req.query as any).v ? 'public, max-age=31536000, immutable' : 'no-cache');
+    return reply.type(type).send(readFileSync(file));
+  });
+  const loginPage = (next: string, error = false) => layout('Sign in', null, '/login', html`<div class="login">
+    <div class="login-card"><div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>Studio Ops</span></div>
+    <h1>Sign in</h1><p class="dim">Headquarters for Studio's AI company. Founder, accountant, legal and viewer accounts.</p>
+    ${error ? html`<div class="callout t-bad" role="alert">${icon('alert')}<div>Those details did not match. Check the user, password and a fresh authenticator code.</div></div>` : ''}
+    <form method="post" action="/login" class="stack"><input type="hidden" name="next" value="${next}">
+    <label class="field"><span>User</span><input name="id" autocomplete="username" required autofocus></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label>
+    <label class="field"><span>Authenticator code</span><input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6 digits" required></label><button type="submit" class="btn btn-primary btn-block">Sign in</button></form></div></div>`);
+  app.get('/login', async (req, reply) => reply.type('text/html').send(loginPage(String((req.query as any).next ?? '/overview'))));
   app.post('/login', async (req, reply) => {
     const b = req.body as Record<string, string>;
     const r = await login(sql, String(b.id ?? ''), String(b.password ?? ''), String(b.code ?? ''), req.ip);
-    if (!r) return reply.code(401).type('text/html').send(layout('Sign in', null, '/login', html`<p>Those details did not match. <a href="/login">Try again</a>.</p>`));
+    if (!r) return reply.code(401).type('text/html').send(loginPage(safePath(b.next), true));
     reply.header('Set-Cookie', `ops_sid=${r.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${o.secureCookies ? '; Secure' : ''}`);
     return reply.redirect(safePath(b.next), 303);
   });
   app.post('/logout', act(async (req) => { if (req.token) await logout(sql, req.token); return '/login'; }, ['founder', 'accountant', 'legal', 'viewer']));
 
-  app.get('/overview', page('Overview', (req) => P.overview(sql, req.session!), true));
+  app.get('/overview', page('Headquarters', (req) => hq(sql, req.session!), true));
   app.get('/departments', page('Departments', () => P.departments(sql), true));
-  app.get('/departments/:id', page('Department', (req) => P.department(sql, req.session!, (req.params as any).id), true));
+  app.get('/departments/:id', page((req) => DEPARTMENTS.find((d) => d.id === (req.params as any).id)?.name ?? 'Department', (req) => P.department(sql, req.session!, (req.params as any).id, req.query as any), true));
   app.get('/work', page('Work', (req) => P.work(sql, req.query as any, req.session!)));
   app.get('/work/:id', page('Case', (req) => P.caseDetail(sql, req.session!, (req.params as any).id), true));
-  app.get('/agents', page('Employees', (req) => P.agents(sql, req.session!), true));
+  app.get('/agents', page('Team', (req) => P.agents(sql, req.session!), true));
+  app.get('/agents/:id', page((req) => ROLES.find((r) => r.id === (req.params as any).id)?.title ?? 'Agent', (req) => agentPage(sql, req.session!, (req.params as any).id), true));
+  // Command-menu search: the same role gate as /work, so other roles learn nothing about cases.
+  app.get('/search.json', async (req, reply) => {
+    const s = req.session;
+    if (!s || !canOpen(s.role, '/work')) return reply.code(404).send('Not found');
+    return reply.header('Cache-Control', 'no-store').send(await P.search(sql, String((req.query as any).q ?? '')));
+  });
   app.get('/engineering', page('Engineering', (req) => P.engineering(sql, req.session!), true));
   app.get('/releases', page('Releases', () => P.releases(sql)));
   app.get('/incidents', page('Incidents', () => P.incidents(sql), true));
   app.get('/support', page('Support', (req) => P.support(sql, req.session!), true));
-  app.get('/finance', page('Finance', (req) => P.finance(sql, req.session!)));
+  app.get('/finance', page('Finance', (req) => P.finance(sql, req.session!, req.query as any)));
   app.get('/compliance', page('Compliance', () => P.compliance(sql)));
   app.get('/growth', page('Growth & sales', () => P.growth(sql)));
   app.get('/knowledge', page('Knowledge', () => P.knowledge(sql)));
@@ -104,7 +156,8 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   app.get('/settings', page('Settings', (req) => P.settings(sql, req.session!)));
   app.get('/policies/:id/simulate', page('Policy simulation', async (req) => {
     const r = await simulatePolicy(sql, (req.params as any).id);
-    return html`<p>Replaying the last 2,000 recorded tool calls against this policy: <strong>${r.wouldAllow}</strong> would be allowed, <strong>${r.wouldDeny}</strong> denied.</p><pre class="json">${JSON.stringify(r.samples, null, 2)}</pre>`;
+    return { crumbs: [['Decisions', '/decisions'], ['Policy simulation']] as [string, string?][], subtitle: 'Replays the last 2,000 recorded tool calls against this policy.', body: html`<dl class="stats"><div class="stat"><dt>Would be allowed</dt><dd class="stat-value">${r.wouldAllow}</dd></div><div class="stat"><dt>Would be denied</dt><dd class="stat-value">${r.wouldDeny}</dd></div></dl>
+      <section class="panel"><header class="panel-head"><h2>Samples</h2><span class="meta">${r.samples.length} of the replayed calls</span></header><pre class="code">${JSON.stringify(r.samples, null, 2)}</pre></section>` };
   }));
   app.get('/artifacts/:id', async (req, reply) => {
     const s = req.session;
@@ -119,7 +172,8 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     if (!s || !canOpen(s.role, '/audit')) return reply.code(404).send('Not found');
     const q = req.query as Record<string, string>;
     const rows = await sql<Record<string, unknown>[]>`SELECT id, at, actor, action, result, policy, resource, case_id, work_order_id, evidence_digest FROM audit
-      WHERE (${q.actor ?? null}::text IS NULL OR actor ILIKE ${'%' + (q.actor ?? '') + '%'}) AND (${q.action ?? null}::text IS NULL OR action ILIKE ${'%' + (q.action ?? '') + '%'}) ORDER BY id DESC LIMIT 50000`;
+      WHERE (${q.actor ?? null}::text IS NULL OR actor ILIKE ${'%' + (q.actor ?? '') + '%'}) AND (${q.action ?? null}::text IS NULL OR action ILIKE ${'%' + (q.action ?? '') + '%'})
+        AND (${q.result || null}::text IS NULL OR result = ${q.result || null}) ORDER BY id DESC LIMIT 50000`;
     await audit(sql, { actor: s.userId, action: 'audit.exported', result: 'ok', detail: { rows: rows.length } });
     const cols = ['id', 'at', 'actor', 'action', 'result', 'policy', 'resource', 'case_id', 'work_order_id', 'evidence_digest'];
     const cell = (v: unknown) => { const t = v instanceof Date ? v.toISOString() : String(v ?? ''); return /[",\n]|^[=+\-@]/.test(t) ? `"${t.replace(/"/g, '""').replace(/^([=+\-@])/, "'$1")}"` : t; };
@@ -139,22 +193,22 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
       try {
         const rows = await sql<{ id: string; at: Date; actor: string; action: string; result: string; case_id: string | null }[]>`SELECT id, at, actor, action, result, case_id FROM audit WHERE id > ${last} ORDER BY id LIMIT 50`;
         for (const r of rows) { last = Number(r.id); reply.raw.write(`id: ${r.id}\nevent: activity\ndata: ${JSON.stringify({ at: r.at, actor: r.action.startsWith('auth.') ? 'auth' : r.actor, action: r.action, result: r.result, case: s.role === 'founder' ? r.case_id : null })}\n\n`); }
-        reply.raw.write(': ping\n\n');
+        reply.raw.write('event: ping\ndata: {}\n\n'); // lets the page tell "connected but quiet" from "stale"
       } catch { /* the next tick retries */ }
     }, 2000);
     req.raw.on('close', () => clearInterval(timer));
   });
 
   // ---- founder actions
-  app.post('/decisions/:id/approve', act(async (req, s) => { await decide(sql, (req.params as any).id, s.userId, true, (req.body as any).note ?? ''); }));
-  app.post('/decisions/:id/reject', act(async (req, s) => { await decide(sql, (req.params as any).id, s.userId, false, (req.body as any).note ?? ''); }));
-  app.post('/policies/:id/activate', act(async (req, s) => { await sql.begin((tx) => activatePolicy(tx, (req.params as any).id, s.userId, `dashboard approval by ${s.userId}`)); await resumeWaitingFor(sql, s.userId); }));
+  app.post('/decisions/:id/approve', act(async (req, s) => { await decide(sql, (req.params as any).id, s.userId, true, (req.body as any).note ?? ''); }, ['founder'], 'approved'));
+  app.post('/decisions/:id/reject', act(async (req, s) => { await decide(sql, (req.params as any).id, s.userId, false, (req.body as any).note ?? ''); }, ['founder'], 'rejected'));
+  app.post('/policies/:id/activate', act(async (req, s) => { await sql.begin((tx) => activatePolicy(tx, (req.params as any).id, s.userId, `dashboard approval by ${s.userId}`)); await resumeWaitingFor(sql, s.userId); }, ['founder'], 'policy'));
   app.post('/pause/global/:state', act(async (req, s) => {
     const on = (req.params as any).state === 'on';
     await setSetting(sql, 'pause.global', on, s.userId);
     if (on) await sql`UPDATE work_orders SET cancel_requested = true WHERE status = 'leased'`;
     await audit(sql, { actor: s.userId, action: on ? 'pause.global' : 'resume.global', result: 'ok' });
-  }));
+  }, ['founder'], (req) => (req.params as any).state === 'on' ? 'paused_all' : 'resumed_all'));
   app.post('/departments/:id/:op', act(async (req, s) => {
     const { id, op } = req.params as { id: string; op: string };
     if (!DEPARTMENTS.some((d) => d.id === id)) return;
@@ -169,54 +223,54 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
       const lead = DEPARTMENTS.find((d) => d.id === id)!.lead;
       await enqueue(sql, { idemKey: `advisor:${m!.id}`, department: id, kind: 'advisor.answer', role: lead, priority: 5, input: { messageId: m!.id, question: body, asker: s.userId } });
     }
-  }));
-  app.post('/chat/:id/confirm', act(async (req, s) => { const { runCommand } = await import('./advisor.ts'); await runCommand(sql, (req.params as any).id, s.userId); }));
+  }, ['founder'], (req) => (req.params as any).op === 'pause' ? 'dept_paused' : (req.params as any).op === 'resume' ? 'dept_resumed' : undefined));
+  app.post('/chat/:id/confirm', act(async (req, s) => { const { runCommand } = await import('./advisor.ts'); await runCommand(sql, (req.params as any).id, s.userId); }, ['founder'], 'command'));
   app.post('/roles/:id/:op', act(async (req, s) => {
     const { id, op } = req.params as { id: string; op: string };
     await sql`UPDATE roles SET paused = ${op === 'pause'} WHERE id = ${id}`;
     await audit(sql, { actor: s.userId, action: `role.${op}`, result: 'ok', resource: id });
-  }));
+  }, ['founder'], (req) => (req.params as any).op === 'pause' ? 'role_paused' : 'role_resumed'));
   app.post('/integrations/:id/:op', act(async (req, s) => {
     const { id, op } = req.params as { id: string; op: string };
     await sql`UPDATE integrations SET paused = ${op === 'pause'} WHERE id = ${id}`;
     await audit(sql, { actor: s.userId, action: `integration.${op}`, result: 'ok', resource: id });
-  }));
+  }, ['founder'], (req) => (req.params as any).op === 'pause' ? 'int_paused' : 'int_resumed'));
   app.post('/work-orders/:id/retry', act(async (req, s) => {
     const [w] = await sql`UPDATE work_orders SET attempts = 0 WHERE id = ${(req.params as any).id} AND status IN ('failed','blocked','waiting') RETURNING 1`;
     if (w) await resume(sql, (req.params as any).id, s.userId);
-  }));
-  app.post('/work-orders/:id/cancel', act(async (req, s) => { await requestCancel(sql, (req.params as any).id, s.userId); }));
-  app.post('/cases/:id/assign', act(async (req, s) => { await mutateCase(sql, (req.params as any).id, async () => ({ owner: String((req.body as any).owner).slice(0, 64) }), s.userId, 'assigned by founder'); }));
+  }, ['founder'], 'retried'));
+  app.post('/work-orders/:id/cancel', act(async (req, s) => { await requestCancel(sql, (req.params as any).id, s.userId); }, ['founder'], 'cancelled'));
+  app.post('/cases/:id/assign', act(async (req, s) => { await mutateCase(sql, (req.params as any).id, async () => ({ owner: String((req.body as any).owner).slice(0, 64) }), s.userId, 'assigned by founder'); }, ['founder'], 'assigned'));
   app.post('/cases/:id/reject', act(async (req, s) => {
     const id = (req.params as any).id;
     await mutateCase(sql, id, async () => ({ status: 'rejected', next_action: null }), s.userId, `rejected: ${(req.body as any).reason}`);
     await sql`UPDATE work_orders SET cancel_requested = true, status = CASE WHEN status IN ('queued','waiting','blocked') THEN 'cancelled' ELSE status END WHERE case_id = ${id} AND status NOT IN ('succeeded','failed','cancelled')`;
     await sql`DELETE FROM file_reservations WHERE work_order_id IN (SELECT id FROM work_orders WHERE case_id = ${id})`;
-  }));
+  }, ['founder'], 'case_rejected'));
   app.post('/cases/:id/approve', act(async (req, s) => {
     await mutateCase(sql, (req.params as any).id, async (c) => ['eng_proposal', 'engineering'].includes(c.kind) && c.department === 'engineering' ? { data: { approvedBy: s.userId } } : null, s.userId, 'approved by founder');
     await enqueue(sql, { idemKey: `approve-plan:${(req.params as any).id}`, department: 'engineering', kind: 'eng.plan', role: 'eng.cto', priority: 5, input: { trigger: 'founder approval' } });
-  }));
+  }, ['founder'], 'case_approved'));
   app.post('/engineering/approve-all-dependency', act(async (_req, s) => {
     const rows = await sql<{ id: string }[]>`SELECT id FROM cases WHERE kind = 'engineering' AND status IN ('open','waiting_files') AND jsonb_array_length(COALESCE(data->'tools','[]')) > 0 AND NOT data ? 'approvedBy'`;
     for (const r of rows) await mutateCase(sql, r.id, async () => ({ data: { approvedBy: s.userId } }), s.userId, 'approved by founder (approve all)');
     await audit(sql, { actor: s.userId, action: 'engineering.approve_all', result: 'ok', detail: { count: rows.length } });
     await enqueue(sql, { idemKey: `approve-plan:all:${Date.now()}`, department: 'engineering', kind: 'eng.plan', role: 'eng.cto', priority: 5, input: { trigger: 'founder approval' } });
-  }));
+  }, ['founder'], 'approved_all'));
   app.post('/cases/:id/link', act(async (req, s) => {
     const other = String((req.body as any).other ?? '');
     const [o] = await sql<{ id: string }[]>`SELECT id FROM cases WHERE id::text LIKE ${other + '%'} LIMIT 1`;
     if (o) { await note(sql, (req.params as any).id, s.userId, 'linked', { case: o.id }); await note(sql, o.id, s.userId, 'linked', { case: (req.params as any).id }); }
-  }));
-  app.post('/engineering/plan', act(async (_req, s) => { await enqueue(sql, { idemKey: `manual-plan:${Date.now()}`, department: 'engineering', kind: 'eng.plan', role: 'eng.cto', priority: 5, input: { discover: true, by: s.userId } }); }));
-  app.post('/settings/budget', act(async (req, s) => { await setSetting(sql, 'budget.monthly_total_cents', Math.max(0, Number((req.body as any).cents) | 0), s.userId); await audit(sql, { actor: s.userId, action: 'budget.changed', result: 'ok', detail: { cents: (req.body as any).cents } }); }));
-  app.post('/settings/concurrency', act(async (req, s) => { await setSetting(sql, 'coding_concurrency', Math.min(4, Math.max(1, Number((req.body as any).n) | 0)), s.userId); }));
+  }, ['founder'], 'linked'));
+  app.post('/engineering/plan', act(async (_req, s) => { await enqueue(sql, { idemKey: `manual-plan:${Date.now()}`, department: 'engineering', kind: 'eng.plan', role: 'eng.cto', priority: 5, input: { discover: true, by: s.userId } }); }, ['founder'], 'planner'));
+  app.post('/settings/budget', act(async (req, s) => { await setSetting(sql, 'budget.monthly_total_cents', Math.max(0, Number((req.body as any).cents) | 0), s.userId); await audit(sql, { actor: s.userId, action: 'budget.changed', result: 'ok', detail: { cents: (req.body as any).cents } }); }, ['founder'], 'budget'));
+  app.post('/settings/concurrency', act(async (req, s) => { await setSetting(sql, 'coding_concurrency', Math.min(4, Math.max(1, Number((req.body as any).n) | 0)), s.userId); }, ['founder'], 'concurrency'));
   app.post('/support/intake', act(async (req, s) => {
     const b = req.body as Record<string, string>;
     await intakeSupport(sql, { externalId: `manual:${sha256(b.message + Date.now()).slice(0, 16)}`, source: 'dashboard', app: b.app, topic: b.topic, message: String(b.message).slice(0, 4000) });
     await audit(sql, { actor: s.userId, action: 'support.manual_intake', result: 'ok' });
     return '/support';
-  }));
+  }, ['founder'], 'intake'));
   // Accountant-approved threshold; blank clears it, so every reconciliation difference escalates again.
   app.post('/finance/materiality', act(async (req, s) => {
     const raw = String((req.body as any).dollars ?? '').trim();
@@ -229,7 +283,7 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
       else await setSetting(tx, 'finance.materiality_cents', cents, s.userId);
       await audit(tx, { actor: s.userId, action: 'finance.materiality_changed', result: 'ok', detail: { before, after: cents, role: s.role } });
     });
-  }, ['founder', 'accountant']));
+  }, ['founder', 'accountant'], (_req, back) => back ? undefined : 'materiality'));
   app.post('/finance/import', act(async (req, s) => {
     const b = req.body as Record<string, string>;
     const { lines, errors } = parseBankCsv(String(b.csv ?? ''));
@@ -241,7 +295,7 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
       await audit(tx, { actor: s.userId, action: 'finance.import', result: 'ok', detail: { rows: lines.length } });
     });
     return '/finance';
-  }, ['founder', 'accountant']));
+  }, ['founder', 'accountant'], (_req, back) => back === '/finance' ? 'imported' : undefined));
 
   // ---- signed inbound webhooks (spec §5.6, §9)
   const verified = (req: FastifyRequest, secretEnv: string, header: string) => {

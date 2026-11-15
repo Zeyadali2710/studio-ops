@@ -1,0 +1,292 @@
+// Studio Ops progressive enhancement. Every link and form works without this file;
+// it adds the inspector drawer, command menu, confirmations, chat sending, targeted
+// live refresh, and office controls. No framework; one IIFE.
+(() => {
+  'use strict';
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const root = document.documentElement;
+  const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* unavailable */ } } };
+  const sess = { get: (k) => { try { return sessionStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { v == null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, v); } catch { /* unavailable */ } } };
+  const session = JSON.parse($('#session-data')?.textContent || '{}');
+
+  // ---------------------------------------------------------------- toasts
+  const toasts = $('#toasts');
+  const toast = (msg, tone) => {
+    const el = document.createElement('div'); el.className = `toast${tone ? ` t-${tone}` : ''}`; el.textContent = msg;
+    toasts.append(el); setTimeout(() => el.remove(), 4500);
+  };
+  $$('.toast', toasts).forEach((t) => setTimeout(() => t.remove(), 5000));
+
+  // ---------------------------------------------------------------- theme
+  const themeBtn = $('[data-theme-toggle]');
+  const themeLabel = () => { const t = root.dataset.theme || 'system'; themeBtn?.setAttribute('aria-label', `Theme: ${t}. Change theme`); themeBtn?.setAttribute('title', `Theme: ${t}`); };
+  themeBtn?.addEventListener('click', () => {
+    const next = { undefined: 'light', light: 'dark', dark: undefined }[root.dataset.theme];
+    if (next) root.dataset.theme = next; else delete root.dataset.theme;
+    store.set('ops-theme', next ?? null); themeLabel(); toast(`Theme: ${next ?? 'match system'}`);
+  });
+  themeLabel();
+
+  // ---------------------------------------------------------------- mobile navigation
+  const rail = $('#rail'); const menuBtn = $('[data-menu]');
+  const scrim = document.createElement('div'); scrim.className = 'scrim'; document.body.append(scrim);
+  const closeMenu = () => { rail?.classList.remove('open'); menuBtn?.setAttribute('aria-expanded', 'false'); if (!drawerOpen()) scrim.classList.remove('on'); };
+  menuBtn?.addEventListener('click', () => { const open = !rail.classList.contains('open'); rail.classList.toggle('open', open); menuBtn.setAttribute('aria-expanded', String(open)); scrim.classList.toggle('on', open); if (open) $('a', rail)?.focus(); });
+  scrim.addEventListener('click', () => { closeMenu(); if (drawerOpen()) closeDrawer(); });
+
+  // ---------------------------------------------------------------- confirmations and double-submit guard
+  const dlg = $('#confirm');
+  document.addEventListener('submit', (e) => {
+    const form = e.target;
+    if (!(form instanceof HTMLFormElement) || form.method.toLowerCase() !== 'post' || form.dataset.chat) return;
+    if (form.dataset.confirm && form.dataset.confirmed !== '1') {
+      e.preventDefault();
+      const btn = e.submitter || $('button[type=submit], button:not([type])', form);
+      $('#confirm-title').textContent = btn?.textContent.trim() || 'Confirm';
+      $('#confirm-text').textContent = form.dataset.confirm;
+      const ok = $('#confirm-ok'); ok.textContent = btn?.textContent.trim() || 'Confirm';
+      ok.className = `btn ${btn?.classList.contains('btn-danger') ? 'btn-danger' : 'btn-primary'}`;
+      dlg.returnValue = '';
+      dlg.showModal(); $('button[value=cancel]', dlg).focus();
+      dlg.addEventListener('close', () => { if (dlg.returnValue === 'ok') { form.dataset.confirmed = '1'; busy(btn); form.submit(); } else btn?.focus(); }, { once: true });
+      return;
+    }
+    const btn = e.submitter || $('button[type=submit], button:not([type])', form);
+    setTimeout(() => busy(btn), 0); // after the browser has captured the submission
+  });
+  const busy = (btn) => { if (!btn) return; btn.setAttribute('aria-busy', 'true'); btn.disabled = true; };
+
+  // ---------------------------------------------------------------- copy
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-copy]'); if (!b) return;
+    try { await navigator.clipboard.writeText(b.dataset.copy); toast('Copied'); } catch { toast('Copy failed: select the id instead', 'bad'); }
+  });
+
+  // ---------------------------------------------------------------- inspector drawer (history-backed: Back closes it, links reopen it)
+  const drawer = $('#inspector'); const dBody = $('.drawer-body', drawer); const dFull = $('[data-drawer-full]', drawer); const dTitle = $('#drawer-title');
+  let opener = null; let lastOpener = null; let drawerUrl = null; let pushed = false;
+  const drawerOpen = () => drawer && !drawer.hidden;
+  const sameOrigin = (href) => { try { const u = new URL(href, location.href); return u.origin === location.origin && u.pathname.startsWith('/') ? u : null; } catch { return null; } };
+  async function openDrawer(url, push) {
+    const u = sameOrigin(url); if (!u) return;
+    drawerUrl = u.pathname + u.search; drawer.hidden = false; scrim.classList.add('on');
+    dFull.href = drawerUrl; dTitle.textContent = 'Loading…'; dBody.innerHTML = '<div class="loading" aria-hidden="true"></div>';
+    if (push) { const p = new URL(location.href); p.searchParams.set('inspect', drawerUrl); history.pushState({ inspect: drawerUrl }, '', p); pushed = true; }
+    try {
+      const r = await fetch(drawerUrl, { headers: { 'X-Partial': '1' }, credentials: 'same-origin' });
+      if (r.redirected && new URL(r.url).pathname === '/login') { location.href = r.url; return; }
+      if (!r.ok) throw new Error(r.status === 404 ? 'This record does not exist or your role cannot open it.' : `Could not load (${r.status}).`);
+      dBody.innerHTML = await r.text();
+      const part = $('[data-partial]', dBody);
+      dTitle.textContent = part?.dataset.title || 'Details';
+      $$('h1', dBody).forEach((h) => { const h2 = document.createElement('h2'); h2.innerHTML = h.innerHTML; h2.className = 'drawer-h'; h.replaceWith(h2); });
+      enhance(dBody); dBody.focus();
+    } catch (err) { dTitle.textContent = 'Details'; dBody.innerHTML = ''; const p = document.createElement('div'); p.className = 'empty'; p.textContent = err.message; dBody.append(p); }
+  }
+  function closeDrawer(fromPop) {
+    if (!drawerOpen()) return;
+    drawer.hidden = true; scrim.classList.remove('on'); drawerUrl = null;
+    if (!fromPop) { if (pushed && history.state?.inspect) history.back(); else { const p = new URL(location.href); p.searchParams.delete('inspect'); history.replaceState(null, '', p); } }
+    pushed = false; opener?.focus(); opener = null;
+  }
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('a[data-inspect]');
+    if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault(); if (!drawerOpen()) opener = lastOpener = a; openDrawer(a.getAttribute('href'), true);
+  });
+  $('[data-drawer-close]', drawer)?.addEventListener('click', () => closeDrawer());
+  window.addEventListener('popstate', () => { const i = new URL(location.href).searchParams.get('inspect'); if (i) { if (!drawerOpen() && lastOpener?.isConnected) opener = lastOpener; openDrawer(i, false); } else closeDrawer(true); });
+  { const i = new URL(location.href).searchParams.get('inspect'); if (i) openDrawer(i, false); }
+
+  // ---------------------------------------------------------------- command menu
+  const cmdk = $('#cmdk'); const cInput = $('input', cmdk); const cList = $('#cmdk-list');
+  const base = JSON.parse($('#cmdk-data')?.textContent || '[]');
+  let items = []; let sel = 0; let searchTimer; let remote = [];
+  const render = () => {
+    const q = cInput.value.trim().toLowerCase(); const words = q.split(/\s+/).filter(Boolean);
+    const local = base.filter((c) => words.every((w) => `${c.label} ${c.group} ${c.hint || ''}`.toLowerCase().includes(w)));
+    items = [...(q ? local : local.filter((c) => c.group === 'Go to' || c.group === 'Controls')), ...remote].slice(0, 40);
+    sel = Math.min(sel, Math.max(0, items.length - 1));
+    cList.innerHTML = '';
+    if (!items.length) { const li = document.createElement('li'); li.className = 'none'; li.textContent = q ? `Nothing matches “${cInput.value}”.` : 'Type to search.'; cList.append(li); return; }
+    let group = '';
+    items.forEach((c, i) => {
+      if (c.group !== group) { group = c.group; const g = document.createElement('li'); g.className = 'grp'; g.setAttribute('role', 'presentation'); g.textContent = group; cList.append(g); }
+      const li = document.createElement('li'); li.id = `cmd-${i}`; li.setAttribute('role', 'option'); li.setAttribute('aria-selected', String(i === sel));
+      const t = document.createElement('span'); t.textContent = c.label; li.append(t);
+      if (c.hint) { const h = document.createElement('span'); h.className = 'hint'; h.textContent = c.hint; li.append(h); }
+      li.addEventListener('click', () => go(i)); li.addEventListener('mousemove', () => { if (sel !== i) { sel = i; mark(); } });
+      cList.append(li);
+    });
+    cInput.setAttribute('aria-activedescendant', `cmd-${sel}`);
+  };
+  const mark = () => { $$('[role=option]', cList).forEach((li) => li.setAttribute('aria-selected', String(li.id === `cmd-${sel}`))); cInput.setAttribute('aria-activedescendant', `cmd-${sel}`); $(`#cmd-${sel}`)?.scrollIntoView({ block: 'nearest' }); };
+  const go = (i) => { const c = items[i]; if (!c) return; cmdk.close(); location.href = c.href; };
+  const openCmdk = () => { if (cmdk.open) return; cInput.value = ''; remote = []; sel = 0; render(); cmdk.showModal(); cInput.focus(); if (session.search) fetchRemote(''); };
+  const fetchRemote = (q) => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(async () => {
+      try { const r = await fetch(`/search.json?q=${encodeURIComponent(q)}`, { credentials: 'same-origin' }); if (r.ok && cInput.value.trim() === q) { remote = await r.json(); render(); } } catch { /* offline: local entries still work */ }
+    }, q ? 160 : 0);
+  };
+  cInput?.addEventListener('input', () => { sel = 0; remote = []; render(); if (session.search) fetchRemote(cInput.value.trim()); });
+  cInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(items.length - 1, sel + 1); mark(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, sel - 1); mark(); }
+    else if (e.key === 'Enter') { e.preventDefault(); go(sel); }
+  });
+  cmdk?.addEventListener('click', (e) => { if (e.target === cmdk) cmdk.close(); });
+  $('[data-cmdk]')?.addEventListener('click', openCmdk);
+  if (!/Mac|iPhone|iPad/.test(navigator.platform)) $$('.cmdk-btn kbd').forEach((k) => { k.textContent = 'Ctrl K'; });
+
+  const typing = (el) => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+  document.addEventListener('keydown', (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); cmdk.open ? cmdk.close() : openCmdk(); return; }
+    if (e.key === '/' && !typing(document.activeElement) && !cmdk.open) { e.preventDefault(); openCmdk(); return; }
+    if (e.key === 'Escape') {
+      if (cmdk.open || dlg.open) return; // dialogs close themselves
+      if (drawerOpen()) { e.preventDefault(); closeDrawer(); return; }
+      if (rail?.classList.contains('open')) { closeMenu(); menuBtn.focus(); return; }
+      const office = $('.office[data-focus]'); if (office) { unfocusRoom(); }
+    }
+  });
+
+  // ---------------------------------------------------------------- office: view, filter, focus, keyboard
+  let filter = sess.get('ops-filter') || 'all'; let focusRoom = sess.get('ops-room');
+  function applyOffice() {
+    const office = $('.office'); if (!office) return;
+    office.dataset.filter = filter;
+    $$('[data-filter-set]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.filterSet === filter)));
+    $$('[data-view-set]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.viewSet === (root.dataset.view || 'office'))));
+    const room = focusRoom && $(`.room[data-room="${CSS.escape(focusRoom)}"]`, office);
+    if (room) { office.dataset.focus = focusRoom; $$('.room', office).forEach((r) => { r.classList.toggle('is-focus', r === room); $('.room-focus', r)?.setAttribute('aria-pressed', String(r === room)); }); }
+    else { delete office.dataset.focus; $$('.room', office).forEach((r) => { r.classList.remove('is-focus'); $('.room-focus', r)?.setAttribute('aria-pressed', 'false'); }); }
+    const un = $('[data-unfocus]'); if (un) un.hidden = !room;
+    observeOffice(office);
+  }
+  function unfocusRoom() { focusRoom = null; sess.set('ops-room', null); applyOffice(); }
+  document.addEventListener('click', (e) => {
+    const v = e.target.closest('[data-view-set]'); if (v) { const view = v.dataset.viewSet; if (view === 'directory') root.dataset.view = view; else delete root.dataset.view; store.set('ops-view', view === 'directory' ? view : null); applyOffice(); return; }
+    const f = e.target.closest('[data-filter-set]'); if (f) { filter = f.dataset.filterSet; sess.set('ops-filter', filter); applyOffice(); return; }
+    const r = e.target.closest('[data-focus-room]'); if (r) { focusRoom = focusRoom === r.dataset.focusRoom ? null : r.dataset.focusRoom; sess.set('ops-room', focusRoom); applyOffice(); if (focusRoom) $(`.room[data-room="${CSS.escape(focusRoom)}"] .desk`)?.focus(); return; }
+    if (e.target.closest('[data-unfocus]')) unfocusRoom();
+  });
+  document.addEventListener('keydown', (e) => {
+    const desk = e.target.closest?.('.office .desk'); if (!desk || !['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    const visible = (el) => el.offsetParent !== null;
+    const desks = $$('.office .desk').filter(visible);
+    const i = desks.indexOf(desk); let next;
+    if (e.key === 'ArrowRight') next = desks[i + 1]; else if (e.key === 'ArrowLeft') next = desks[i - 1];
+    else if (e.key === 'Home') next = desks[0]; else if (e.key === 'End') next = desks.at(-1);
+    else { const rooms = $$('.office .room').filter(visible); const ri = rooms.indexOf(desk.closest('.room')); const target = rooms[ri + (e.key === 'ArrowDown' ? 1 : -1)]; next = target && $$('.desk', target).find(visible); }
+    if (next) { e.preventDefault(); next.focus(); }
+  });
+  // Decorative loops pause when the tab is hidden or the office is off-screen.
+  let io;
+  function observeOffice(office) {
+    if (!('IntersectionObserver' in window) || office.dataset.observed) return;
+    office.dataset.observed = '1'; io ??= new IntersectionObserver((es) => es.forEach((x) => x.target.classList.toggle('offscreen', !x.isIntersecting)));
+    io.observe(office);
+  }
+  document.addEventListener('visibilitychange', () => { root.classList.toggle('anim-paused', document.hidden); if (!document.hidden && pending) refresh(); });
+
+  // ---------------------------------------------------------------- chat
+  function chat(scope) {
+    const form = $('form[data-chat]', scope); const scroller = $('[data-thread]', scope); if (!scroller) return;
+    const newBtn = $('[data-new-msgs]', scope);
+    const nearBottom = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+    scroller.scrollTop = scroller.scrollHeight;
+    scroller.addEventListener('scroll', () => { if (nearBottom() && newBtn) newBtn.hidden = true; });
+    newBtn?.addEventListener('click', () => { scroller.scrollTop = scroller.scrollHeight; newBtn.hidden = true; });
+    if (!form) return;
+    const ta = $('textarea', form); const btn = $('button[type=submit]', form); const status = $('[data-chat-status]', form);
+    const key = `ops-draft:${form.dataset.chat}`; const idle = status?.textContent;
+    const grow = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(200, ta.scrollHeight + 2)}px`; };
+    const saved = sess.get(key); if (saved && !ta.value) { ta.value = saved; grow(); }
+    // The browser's own jump to #composer runs after this script and resets focus, so focus once loading has settled.
+    if (location.hash === '#composer') { const f = () => requestAnimationFrame(() => ta.focus({ preventScroll: true })); document.readyState === 'complete' ? f() : addEventListener('load', f, { once: true }); }
+    ta.addEventListener('input', () => { sess.set(key, ta.value || null); grow(); });
+    ta.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
+    let sending = false;
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (sending || !ta.value.trim()) return;
+      sending = true; btn.disabled = true; btn.setAttribute('aria-busy', 'true'); status.textContent = 'Sending…'; status.className = 'hint';
+      try {
+        const r = await fetch(form.action, { method: 'POST', body: new URLSearchParams(new FormData(form)), credentials: 'same-origin' });
+        if (!r.ok || new URL(r.url).pathname === '/login') throw new Error(r.status === 403 ? 'Session check failed: reload the page and try again.' : `Not sent (${r.status}).`);
+        ta.value = ''; sess.set(key, null); grow(); status.textContent = 'Sent. The advisor answers from current records.';
+        await refresh(true); scroller.scrollTop = scroller.scrollHeight;
+        setTimeout(() => { if (status.textContent.startsWith('Sent')) status.textContent = idle; }, 4000);
+      } catch (err) {
+        status.textContent = `${err.message || 'Not sent: connection lost.'} Your message is kept; press Send to retry.`; status.className = 'hint t-bad';
+      } finally { sending = false; btn.disabled = false; btn.removeAttribute('aria-busy'); }
+    });
+  }
+
+  // ---------------------------------------------------------------- live: status, targeted region refresh, desk pings
+  const live = $('#live'); const liveText = $('.live-text', live);
+  const setLive = (state, text) => { if (!live) return; live.dataset.state = state; liveText.textContent = text; live.title = text; };
+  let lastBeat = Date.now(); let pending = false; let lastRefresh = 0; let refreshTimer; let skipped = false;
+  if (live && window.EventSource) {
+    const es = new EventSource('/events/stream');
+    es.onopen = () => { lastBeat = Date.now(); setLive('live', 'Live'); };
+    es.onerror = () => setLive('reconnecting', 'Reconnecting…');
+    es.addEventListener('ping', () => { lastBeat = Date.now(); if (live.dataset.state !== 'live' && live.dataset.state !== 'updates') setLive('live', 'Live'); });
+    es.addEventListener('activity', (e) => {
+      lastBeat = Date.now();
+      let a; try { a = JSON.parse(e.data); } catch { return; }
+      $$(`[data-agent="${CSS.escape(a.actor || '')}"]`).forEach((d) => { d.classList.remove('ping'); void d.offsetWidth; d.classList.add('ping'); });
+      if (document.body.dataset.live) schedule();
+    });
+    setInterval(() => { if (Date.now() - lastBeat > 30_000) setLive('stale', `Offline: showing data from ${new Date(lastBeat).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`); }, 5000);
+  }
+  live?.addEventListener('click', () => { if (live.dataset.state === 'updates') { skipped = false; refresh(true); } });
+  function schedule() {
+    pending = true; clearTimeout(refreshTimer);
+    const wait = Math.max(1500, 5000 - (Date.now() - lastRefresh)); // debounce bursts; at most one refresh per 5 s
+    refreshTimer = setTimeout(() => refresh(), wait);
+  }
+  // A region the founder is using is never replaced: focus inside, an open <details>, a dirty field, or selected text.
+  const busyRegion = (el) => el.contains(document.activeElement) && document.activeElement !== document.body || $('details[open]', el) || $$('input, textarea, select', el).some((f) => f.value !== f.defaultValue) || (getSelection()?.toString() && el.contains(getSelection().anchorNode));
+  async function refresh(force) {
+    if (document.hidden && !force) return; // resumes on visibilitychange
+    if (!force && (drawerOpen() || dlg?.open || cmdk?.open)) { pending = true; refreshTimer = setTimeout(() => refresh(), 4000); return; }
+    pending = false; lastRefresh = Date.now();
+    let doc;
+    try {
+      const r = await fetch(location.pathname + location.search.replace(/([?&])inspect=[^&]*/, '$1'), { headers: { 'X-Partial': '1' }, credentials: 'same-origin' });
+      if (!r.ok || r.redirected) return;
+      doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+    } catch { return; }
+    let held = 0;
+    for (const el of $$('[data-region]')) {
+      const fresh = $(`[data-region="${CSS.escape(el.dataset.region)}"]`, doc); if (!fresh) continue;
+      if (!force && busyRegion(el)) { held++; continue; }
+      if (el.innerHTML === fresh.innerHTML) continue;
+      const thread = el.matches('[data-thread]') ? el : null;
+      const atBottom = thread ? thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80 : false;
+      const before = thread ? $$('[data-msg]', thread).length : 0;
+      const oldFeed = new Set($$('.feed-item', el).map((x) => x.dataset.id));
+      const keepScroll = el.scrollTop;
+      el.innerHTML = fresh.innerHTML;
+      $$('.feed-item', el).forEach((x) => { if (oldFeed.size && !oldFeed.has(x.dataset.id)) x.classList.add('is-new'); });
+      if (thread) { if (atBottom || force) thread.scrollTop = thread.scrollHeight; else { thread.scrollTop = keepScroll; if ($$('[data-msg]', thread).length > before) { const nb = thread.parentElement.querySelector('[data-new-msgs]'); if (nb) nb.hidden = false; } } }
+      else el.scrollTop = keepScroll;
+      enhance(el);
+    }
+    // Header facts (subtitle) refresh too, unless in use.
+    const sub = $('.page-sub'); const nsub = $('.page-sub', doc); if (sub && nsub && !busyRegion(sub)) sub.innerHTML = nsub.innerHTML;
+    applyOffice();
+    if (held) { skipped = true; setLive('updates', 'Updates paused while you work · click to refresh'); }
+    else if (live?.dataset.state === 'updates' || skipped) { skipped = false; setLive('live', 'Live'); }
+  }
+
+  // ---------------------------------------------------------------- relative times stay fresh without a refetch
+  const rel = (d) => { const s = Math.round((Date.now() - d) / 1000); const a = Math.abs(s); const v = a < 60 ? `${a}s` : a < 3600 ? `${Math.round(a / 60)}m` : a < 86400 ? `${Math.round(a / 3600)}h` : `${Math.round(a / 86400)}d`; return s < 0 ? `in ${v}` : `${v} ago`; };
+  setInterval(() => $$('time[datetime]').forEach((t) => { if (/ago$|^in /.test(t.textContent)) t.textContent = rel(new Date(t.getAttribute('datetime'))); }), 30_000);
+
+  function enhance(scope) { chat(scope); }
+  enhance(document); applyOffice();
+})();

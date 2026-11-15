@@ -153,3 +153,65 @@ test('accountant sets and clears materiality on /finance; viewer cannot; change 
   const [a] = await sql<{ detail: { before: number; after: null } }[]>`SELECT detail FROM audit WHERE action = 'finance.materiality_changed' ORDER BY id DESC LIMIT 1`;
   assert.deepEqual([a!.detail.before, a!.detail.after], [12550, null]);
 });
+
+// ---- OPS-UI-01 redesign: the new surfaces keep the same server-side gates.
+
+test('inspector partials are role-gated like full pages and return only the page body', async () => {
+  const { cookie } = await signIn('founder');
+  const [c] = await sql<{ id: string }[]>`SELECT id FROM cases WHERE source_external_id = 'secret-case'`;
+  const part = await app.inject({ method: 'GET', url: `/work/${c!.id}`, headers: { cookie, 'x-partial': '1' } });
+  assert.equal(part.statusCode, 200);
+  assert.match(part.body, /^<div data-partial/);
+  assert.doesNotMatch(part.body, /<html|class="rail"/, 'no shell in a partial');
+  const view = await signIn('view');
+  const denied = await app.inject({ method: 'GET', url: `/work/${c!.id}`, headers: { cookie: view.cookie, 'x-partial': '1' } });
+  assert.equal(denied.statusCode, 404); assert.equal(denied.body, '', 'restricted case leaks nothing to a viewer partial');
+  assert.equal((await app.inject({ method: 'GET', url: '/agents/eng.cto', headers: { cookie: view.cookie } })).statusCode, 404);
+  const agent = await app.inject({ method: 'GET', url: '/agents/eng.cto', headers: { cookie } });
+  assert.equal(agent.statusCode, 200); assert.match(agent.body, /CTO \(planner\)/);
+  assert.equal((await app.inject({ method: 'GET', url: '/agents/nobody', headers: { cookie } })).statusCode, 404);
+});
+
+test('command-menu search needs Work access; viewers and accountants learn nothing about cases', async () => {
+  const { cookie } = await signIn('founder');
+  const r = await app.inject({ method: 'GET', url: '/search.json?q=card', headers: { cookie } });
+  assert.equal(r.statusCode, 200); assert.ok(JSON.parse(r.body).some((x: any) => /card problem/.test(x.label)));
+  for (const who of ['view', 'acct']) assert.equal((await app.inject({ method: 'GET', url: '/search.json?q=card', headers: { cookie: (await signIn(who)).cookie } })).statusCode, 404);
+  assert.equal((await app.inject({ method: 'GET', url: '/search.json?q=card' })).statusCode, 404);
+  // The command list embedded in a viewer's page names only pages that role can open.
+  const page = (await app.inject({ method: 'GET', url: '/overview', headers: { cookie: (await signIn('view')).cookie } })).body;
+  const cmds = JSON.parse(page.match(/<script type="application\/json" id="cmdk-data">([^<]*)<\/script>/)![1]!);
+  assert.deepEqual(cmds.map((c: any) => c.href), ['/overview']);
+});
+
+test('pages ship no inline script, assets are an allow-list, and a founder action leaves a one-shot confirmation', async () => {
+  const { cookie, csrf } = await signIn('founder');
+  const page = await app.inject({ method: 'GET', url: '/overview', headers: { cookie } });
+  assert.match(String(page.headers['content-security-policy']), /script-src 'self';/);
+  assert.doesNotMatch(page.body, /<script(?![^>]*(src=|type="application\/json"))/, 'every executable script is external');
+  assert.equal((await app.inject({ method: 'GET', url: '/assets/app.css?v=1' })).statusCode, 200);
+  for (const bad of ['/assets/../src/auth.ts', '/assets/%2e%2e/src/auth.ts', '/assets/..%2f.env', '/assets/fonts/OFL-Geist.txt']) assert.equal((await app.inject({ method: 'GET', url: bad })).statusCode, 404, bad);
+  const r = await app.inject({ method: 'POST', url: '/departments/growth/pause', payload: `csrf=${csrf}`, headers: { cookie, 'content-type': 'application/x-www-form-urlencoded', referer: 'http://x/departments/growth' } });
+  assert.equal(r.statusCode, 303); assert.equal(r.headers.location, '/departments/growth', 'redirect stays a bare path');
+  const flash = String(r.headers['set-cookie']).split(';')[0]!;
+  assert.equal(flash, 'ops_flash=dept_paused');
+  const next = await app.inject({ method: 'GET', url: '/departments/growth', headers: { cookie: `${cookie}; ${flash}` } });
+  assert.match(next.body, /Department paused/); assert.match(String(next.headers['set-cookie']), /ops_flash=; .*Max-Age=0/, 'shown once');
+  const forged = await app.inject({ method: 'GET', url: '/overview', headers: { cookie: `${cookie}; ops_flash=%3Cscript%3E` } });
+  assert.doesNotMatch(forged.body, /class="toast"/, 'unknown keys show nothing');
+  await app.inject({ method: 'POST', url: '/departments/growth/resume', payload: `csrf=${csrf}`, headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' } });
+});
+
+test('audit CSV honours the result filter like the page does; an empty filter means any', async () => {
+  const { cookie } = await signIn('founder');
+  const denied = await app.inject({ method: 'GET', url: '/audit.csv?result=denied', headers: { cookie } });
+  assert.ok(denied.body.split('\n').slice(1).every((l) => l.split(',')[4] === 'denied'));
+  const page = await app.inject({ method: 'GET', url: '/audit?actor=&action=&result=', headers: { cookie } });
+  assert.doesNotMatch(page.body, /No entries match/, 'blank filters return rows');
+});
+
+test('a schedule that was never planned does not show as 1970', async () => {
+  const { cookie } = await signIn('founder');
+  await sql`UPDATE schedules SET next_run_at = NULL`;
+  for (const url of ['/overview', '/departments', '/departments/executive?tab=setup']) assert.doesNotMatch((await app.inject({ method: 'GET', url, headers: { cookie } })).body, /1970/, url);
+});
