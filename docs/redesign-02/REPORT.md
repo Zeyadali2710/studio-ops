@@ -92,3 +92,7 @@ Steps for the brief's tasks (clicks from Headquarters):
 - Conversations has no unread state, because none is recorded.
 - Filter memory and the collapsed rail are per browser (localStorage).
 - Dark theme was inspected on Headquarters, Finance, Engineering and the board only.
+
+## Follow-up: OPS-UI-03 and OPS-UI-04
+
+The finish review found OPS-UI-02 was mostly a re-skin. OPS-UI-03 and 04 changed layout: separate stat cards with a card title and hairline, a 28 px title and 36 px figures, Headquarters opening on a Departments table (Office floor plan is a toggle), Work as a table with summary cards, Team as agent cards with idle agents collapsed, a two-column department page, Finance with chart beside spend and a highlighted exceptions card, Settings as cards, Engineering as a proportional pipeline bar, and real 7-day change pills on AI spend and cases opened. Screenshots in `after/` were regenerated from the final build (1440, 1024, 390; dark for Headquarters, Engineering, Finance and the board). Not built: a Finance range toggle (only the 13-week forecast exists).

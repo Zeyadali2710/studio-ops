@@ -190,10 +190,10 @@ Canvas (page), Surface (panels, rooms, controls), Sunken (segmented troughs, cod
 
 One family, Geist, with Geist Mono for things a person copies (ids, tool names, code, payloads).
 
-- **Page title** 22/600: the `h1` only; 18 px under 640 px and in the inspector.
-- **Figure** 26/600, tabular: tile values and pipeline counts.
+- **Page title** 28/600, tight tracking: the `h1` only; 18 px under 640 px and in the inspector.
+- **Figure** 36/600, tabular: stat-card values (28 px inside the department page's narrower column).
 - **Record title** 18/600: decision titles, dialog titles.
-- **Section** 15/600: panel headings.
+- **Card title** 14/500, ink-secondary: panel and stat-card headings, sitting above a hairline.
 - **Body** 14/400, **Row** 13/400: text and list rows. Prose caps at 80 to 90ch.
 - **Label** 12/500 sentence case, ink-tertiary: field labels, tile labels, table headers, metadata. **Micro** 11/500: counts and compact pills only.
 - Any number that changes or aligns uses tabular numerals. Headline money is whole dollars; tables keep cents.
@@ -202,30 +202,32 @@ One family, Geist, with Geist Mono for things a person copies (ids, tool names, 
 
 A 224 px rail (60 px collapsed, remembered per browser) and a fluid main column capped at 1360 px; the Work board runs full width. A 52 px sticky top bar holds the section name, its tabs, live status, the attention button and the theme control. The rail lists six destinations, plus a "Needs you" group that appears only while decisions or incidents are open.
 
-Page anatomy, top to bottom: optional breadcrumb for records, title, situation sentence, primary action at the right; then in-page tabs where a page has views; then a figure strip; then the working area, usually a main column with a 360 px side column.
+Page anatomy, top to bottom: optional breadcrumb for records, title, situation sentence, primary action at the right; then in-page tabs where a page has views; then a row of separate stat cards; then the working area, usually a main column with a 360 px side column.
 
-Spacing is a 4 px scale (4, 8, 12, 16, 24, 32, 48). Panels pad 16/24 px and sit 16 px apart; list rows separate with 12 px and a hairline.
+Spacing is a 4 px scale (4, 8, 12, 16, 24, 32, 48). Cards pad 20 px and sit 16 px apart; list rows separate with 12 px and a hairline.
 
 Responsive: at 1180 px side columns fold under the main column (attention moves first), the department chat becomes a tab and the pipeline wraps to three per row. At 900 px the rail becomes an off-canvas drawer, section tabs drop to a scrolling second row with a fade at the edge, and Conversations becomes list then thread. At 640 px figures go two-up, tables become stacked label and value records, page actions go full width, the inspector fills the screen and targets grow to 36 to 40 px.
 
 ## Elevation
 
-Flat at rest. Panels carry a hairline and no shadow. **Lift** (`0 1px 2px rgb(16 24 40 / .06), 0 1px 3px rgb(16 24 40 / .05)`) marks rooms on the office floor, board cards, the search field and the selected segment or section tab. **Float** (`0 16px 40px -12px rgb(16 24 40 / .22), 0 4px 12px -4px rgb(16 24 40 / .08)`) is for the inspector, dialogs, the command menu, toasts, the mobile rail and a hovered seat or card.
+Cards (panels and stat cards) carry a hairline and the **Lift** shadow so they read as raised from the canvas. **Lift** (`0 1px 2px rgb(16 24 40 / .06), 0 1px 3px rgb(16 24 40 / .05)`) also marks rooms on the office floor, board cards, the search field and the selected segment or section tab. **Float** (`0 16px 40px -12px rgb(16 24 40 / .22), 0 4px 12px -4px rgb(16 24 40 / .08)`) is for the inspector, dialogs, the command menu, toasts, the mobile rail and a hovered seat or card.
 
 ## Shapes
 
-4 px for code and focus rings, 6 px for small controls and tags, 8 px for buttons, inputs and rail items, 12 px for panels, rooms and dialogs, full pills for status and counts. Avatars are rounded squares (25%). Chat bubbles keep one 4 px corner toward the speaker. The office floor is a 16 px dot grid; the sign-in page uses the same ground.
+4 px for code and focus rings, 6 px for small controls and tags, 8 px for buttons, inputs and rail items, 16 px for cards, panels, rooms and dialogs, full pills for status and counts. Avatars are rounded squares (25%). Chat bubbles keep one 4 px corner toward the speaker. The office floor is a 16 px dot grid; the sign-in page uses the same ground.
 
 ## Components
 
 - **Buttons:** 32 px, 8 px radius, 13/500. Default is white with a strong hairline; primary is cobalt, one per decision or form; danger is bad-tone text; ghost is transparent. Everything presses down 1 px. Busy shows a spinner; disabled drops to 55%.
-- **Figure strip (`.tiles`):** one bordered surface divided by hairlines. Each cell is a label, a value and a plain-words line naming period and source. A figure that moves over time may carry a mini bar series drawn from records; it renders only with two or more non-zero periods.
+- **Stat cards (`.tiles`, `kpi()`):** separate rounded cards in an auto-fit grid, 16 px apart. Each is a muted title, a hairline, a 36 px value and a plain-words line naming period and source. An optional change pill (`delta`) appears only where a real prior period exists (AI spend and cases opened, each against the previous 7 days); cost going up is red. A figure that moves over time may carry a mini bar series; it renders only with two or more non-zero periods.
 - **Tabs:** section tabs in the top bar are pills (the current one lifted white); in-page tabs are text with a 2 px cobalt underline. Both are links, so history and no-JavaScript use work.
 - **Segmented control:** a sunken trough with a lifted current segment, for view switches (List or Board) and filters with few values.
-- **Lists (`.caselist`):** priority, title with one next-action line, status at the right; grouped under small headings where stages matter.
-- **Room and seat (signature):** a room is a white lifted plate with the department dot, name and state pill; its agents sit as 36 px portraits with a state mark; up to three lines name the agents who are blocked, waiting, working or queued and what on; the footer always holds "Ask the advisor". Paused and unavailable rooms state the reason once. A working seat's mark breathes (2.4 s) only while a lease is held, and pings once when that agent's audit event arrives.
-- **Attention list:** tone-tinted icon, title, two-line reason and one action; most urgent first, the first action primary.
-- **Pipeline:** stage counts along the path an engineering request travels; each stage links to its group in the queue.
+- **Tables:** header row in label style, rows about 44 px with a hover tint. Work is a table of priority, title with department, owner avatar, status and age; Headquarters' Departments table has status, team avatar stack, active, queue and spend. Under 720 px tables become stacked records, except the Departments table, which keeps columns and drops Team and Queue.
+- **Agent card:** avatar, full wrapping name, state pill, department and one reason line; active agents sit in a grid, idle agents collapse into one disclosure.
+- **Settings card:** icon chip, title, one-line live state and a Manage link; Emergency stop is a full-width danger-tinted card.
+- **Room and seat (secondary view, Office toggle):** a room is a white lifted plate with the department dot, name and state pill; its agents sit as 36 px portraits with a state mark; up to three lines name the agents who are blocked, waiting, working or queued and what on; the footer always holds "Ask the advisor". Paused and unavailable rooms state the reason once. A working seat's mark breathes (2.4 s) only while a lease is held, and pings once when that agent's audit event arrives.
+- **Attention list:** tinted sub-cards each with a tone icon, title, two-line reason and one action; most urgent first, the first action primary.
+- **Pipeline bar:** one stacked proportional bar of real stage counts with a linked legend, in one hue and its tints; text alternative lists the counts; hidden when every count is 0.
 - **Linked-work chain:** the cases a record came from and led to, with outcomes, as a row of linked nodes.
 - **Charts:** inline SVG from records. The cash forecast is a single line over a zero baseline with a dashed, labelled reserve line and a "Forecast on placeholder inputs" marker; comparisons are horizontal bars with exact values. Each has a text alternative and a table one click away.
 - **Inspector:** a 560 px drawer over a scrim, history-backed, with "Open full page"; closing returns focus to the opener.
@@ -241,7 +243,7 @@ Flat at rest. Panels carry a hairline and no shadow. **Lift** (`0 1px 2px rgb(16
 - **Do** keep ids, hashes, tool names and payloads in disclosures with a copy control.
 - **Do** label forecasts as forecasts and name the period, unit and source of every figure and chart.
 - **Do** define new colours as light and dark token pairs.
-- **Don't** add a second accent, gradient fills, or decorative shadows on panels.
+- **Don't** add a second accent, gradient fills, or shadows heavier than Lift on cards.
 - **Don't** show a trend, score or percentage that is not computed from recorded data.
-- **Don't** put a table on a page's first view when a sentence, a figure or a short list answers the question.
+- **Don't** fake a comparison: if there is no prior period, show no change pill.
 - **Don't** use uppercase tracked labels or eyebrows above headings.
