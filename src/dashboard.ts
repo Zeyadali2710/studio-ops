@@ -155,12 +155,14 @@ export async function department(sql: Sql, s: Session, id: string, q: Q = {}): P
       kpi('Ready', st.counts.queued, 'Queued now'), kpi('Waiting or blocked', st.counts.waiting + st.counts.blocked, 'On a decision, budget or dependency', st.counts.blocked ? 'bad' : st.counts.waiting ? 'warn' : ''),
       kpi('Failed', st.counts.failed, 'Out of retries, last 7 days', st.counts.failed ? 'bad' : ''),
       kpi('Spend this month', money(st.costMonth), html`${meter(st.budget.ratio, `${d.name} budget used`)} ${Math.round(st.budget.ratio * 100)}% of ${dollars(st.budget.capCents)} incl. reserved`))}
-      ${blockers.length ? section('Blockers', table(blockers, [['Case', (c) => caseLink(c.id, c.title)], ['Next action', (c) => c.next_action ?? '—']])) : ''}
-      ${section('Current work', queueRows(queue.slice(0, 5)), queue.length > 5 ? html`<a href="/departments/${id}?tab=queue">All ${queue.length}</a>` : '')}
-      <div class="cols">
-        ${section('Next scheduled', next ? html`<p><span class="strong">${workflowName(next.workflow)}</span> runs ${time(next.next_run_at)} <span class="dim">(${sydney(next.next_run_at!)} Sydney)</span>.</p>` : emptyState('Nothing planned yet.'), html`<a href="/departments/${id}?tab=setup">All schedules</a>`)}
-        ${section('Objectives', objectives.length ? html`<ul class="plain">${objectives.map((o) => html`<li>${o.title} ${badge(o.status)}</li>`)}</ul>` : emptyState('No objectives.', 'The executive advisor proposes objectives; you approve them.'))}
+      <div class="dept-overview-grid">
+        ${section('Current work', queueRows(queue.slice(0, 5)), queue.length > 5 ? html`<a href="/departments/${id}?tab=queue">All ${queue.length}</a>` : '', { cls: queue.length ? '' : 'compact-empty' })}
+        <div class="stack-4">
+          ${section('Next scheduled', next ? html`<p><span class="strong">${workflowName(next.workflow)}</span> runs ${time(next.next_run_at)} <span class="dim">(${sydney(next.next_run_at!)} Sydney)</span>.</p>` : emptyState('Nothing planned yet.'), html`<a href="/departments/${id}?tab=setup">All schedules</a>`, { cls: next ? '' : 'compact-empty' })}
+          ${section('Objectives', objectives.length ? html`<ul class="plain">${objectives.map((o) => html`<li>${o.title} ${badge(o.status)}</li>`)}</ul>` : emptyState('No objectives.'), '', { cls: objectives.length ? '' : 'compact-empty' })}
+        </div>
       </div>
+      ${blockers.length ? section('Blockers', table(blockers, [['Case', (c) => caseLink(c.id, c.title)], ['Next action', (c) => c.next_action ?? '—']])) : ''}
       <p class="charter"><span class="dim">Charter:</span> ${d.charter} <span class="dim">Lead: ${roleTitle(d.lead)}.</span></p></div>`;
   }
   return {
@@ -214,6 +216,12 @@ const STAGES: [string, string, string[]][] = [
 const stageOf = (status: string) => (STAGES.find(([, , st]) => st.includes(status)) ?? STAGES[2]!)[0];
 
 export async function work(sql: Sql, q: Q, s: Session): Promise<PageOut> {
+  const [summary] = await sql<{ open: number; urgent: number; waiting: number; opened_week: number }[]>`
+    SELECT count(*) FILTER (WHERE closed_at IS NULL)::int open,
+      count(*) FILTER (WHERE closed_at IS NULL AND severity IN ('P0','P1'))::int urgent,
+      count(*) FILTER (WHERE closed_at IS NULL AND status IN ('waiting_files','blocked','escalated','awaiting_customer_confirmation','awaiting_founder','needs_scope'))::int waiting,
+      count(*) FILTER (WHERE created_at >= now() - interval '7 days')::int opened_week
+    FROM cases`;
   const rows = await sql<{ id: string; title: string; kind: string; department: string; owner: string; status: string; severity: string; source: string; created_at: Date; next_action: string | null; demo: boolean; sensitivity: string; closed_at: Date | null }[]>`
     SELECT id, title, kind, department, owner, status, severity, source, created_at, next_action, demo, sensitivity, closed_at FROM cases
      WHERE (${q.department ?? null}::text IS NULL OR department = ${q.department ?? null}) AND (${q.status ?? null}::text IS NULL OR status = ${q.status ?? null})
@@ -224,27 +232,29 @@ export async function work(sql: Sql, q: Q, s: Session): Promise<PageOut> {
   const sel = (name: string, lab: string, opts: [string, string][]) => html`<label class="field"><span>${lab}</span><select name="${name}"><option value="">Any</option>${opts.map(([v, l]) => html`<option value="${v}" ${q[name] === v ? raw('selected') : ''}>${l}</option>`)}</select></label>`;
   const active = ['department', 'severity', 'status', 'owner', 'source'].filter((k) => q[k]).length + (q.open === '0' ? 1 : 0);
   const titleOf = (c: typeof rows[number]) => s.role !== 'founder' && c.sensitivity === 'restricted' ? `Restricted ${humanize(c.kind).toLowerCase()}` : c.title;
-  const urgent = rows.filter((c) => ['P0', 'P1'].includes(c.severity) && !c.closed_at).length;
-  const waiting = rows.filter((c) => stageOf(c.status) === 'waiting').length;
-  const list = html`<ul class="caselist" role="list">${rows.map((c) => html`<li class="case-row ${c.closed_at ? 'is-closed' : ''}">
-      <span class="case-pri">${badge(c.severity)}</span>
-      <div class="case-main"><a href="/work/${c.id}" data-inspect class="case-title">${titleOf(c)}</a> ${demo(c.demo)}
-        <p class="case-meta">${deptDot(c.department)}${deptName(c.department)} · ${roleTitle(c.owner)} · ${humanize(c.kind)} · ${time(c.created_at)}</p>
-        ${c.next_action ? html`<p class="case-next">${icon('arrowRight')}${c.next_action}</p>` : ''}</div>
-      <span class="case-status">${badge(c.status)}</span></li>`)}</ul>`;
+  const urgent = summary?.urgent ?? 0;
+  const waiting = summary?.waiting ?? 0;
+  const list = table(rows, [
+    ['Priority', (c) => badge(c.severity)],
+    ['Work', (c) => html`<a href="/work/${c.id}" data-inspect class="strong">${titleOf(c)}</a> ${demo(c.demo)}<span class="dim block">${deptDot(c.department)}${deptName(c.department)}</span>`],
+    ['Owner', (c) => html`<span class="who-inline">${avatar(c.owner, 24)}${roleTitle(c.owner)}</span>`],
+    ['Status', (c) => badge(c.status)],
+    ['Age', (c) => time(c.created_at)],
+  ], 'No cases match these filters.', 'work-table');
   const board = html`<div class="board" role="list" aria-label="Cases by stage">${STAGES.filter(([id]) => id !== 'done' || q.open === '0').map(([id, name]) => { const col = rows.filter((c) => stageOf(c.status) === id);
     return html`<section class="board-col" role="listitem" aria-label="${name}, ${plural(col.length, 'case')}"><header><h3>${name}</h3><span class="n">${col.length}</span></header>
       ${col.length ? html`<ul role="list">${col.map((c) => html`<li><article class="card"><p class="card-top">${badge(c.severity)}${badge(c.status)}</p><a href="/work/${c.id}" data-inspect class="card-title">${titleOf(c)}</a>
         ${c.next_action ? html`<p class="card-next">${c.next_action}</p>` : ''}<p class="card-foot">${avatar(c.owner, 20)}<span>${roleTitle(c.owner)}</span><span class="dim">${time(c.created_at)}</span></p></article></li>`)}</ul>` : html`<p class="board-empty">None</p>`}</section>`; })}</div>`;
-  return { wide: view === 'board', subtitle: rows.length ? `${plural(rows.length, q.open === '0' ? 'case' : 'open case')}${urgent ? `, ${urgent} urgent` : ''}${waiting ? `, ${waiting} waiting on something` : ''}.` : 'No cases match.',
-    actions: seg('/work', q, 'view', view, [['list', html`${icon('list')}List`], ['board', html`${icon('board')}Board`]], 'View'),
-    body: html`<form class="filters" method="get" role="search" aria-label="Filter cases" data-autosubmit data-persist="work">${view === 'board' ? raw('<input type="hidden" name="view" value="board">') : ''}
+  const filters = html`<form class="filters work-filters" method="get" role="search" aria-label="Filter cases" data-autosubmit data-persist="work">${view === 'board' ? raw('<input type="hidden" name="view" value="board">') : ''}
     ${sel('department', 'Department', DEPARTMENTS.map((d) => [d.id, d.name]))}${sel('severity', 'Priority', ['P0', 'P1', 'P2', 'P3'].map((p) => [p, humanize(p)]))}
     ${sel('status', 'Status', ['open', 'triaged', 'scheduled', 'in_review', 'pr_open', 'waiting_files', 'escalated', 'blocked', 'done', 'rejected'].map((x) => [x, humanize(x)]))}
-    <label class="field"><span>Owner</span><input name="owner" value="${q.owner ?? ''}" placeholder="Role id, e.g. cx.lead" size="16"></label><label class="field"><span>Source</span><input name="source" value="${q.source ?? ''}" placeholder="e.g. email" size="10"></label>
+    <label class="field"><span>Owner</span><input name="owner" value="${q.owner ?? ''}" placeholder="Role id" size="12"></label><label class="field"><span>Source</span><input name="source" value="${q.source ?? ''}" placeholder="e.g. email" size="10"></label>
     ${sel('open', 'Show', [['1', 'Open only'], ['0', 'Open and closed']])}
-    <div class="filter-actions"><button class="btn" data-autosubmit-hide>${icon('filter')}Apply</button>${active ? html`<a class="btn btn-ghost" href="/work${view === 'board' ? '?view=board' : ''}" data-clear-filters="work">Clear ${active}</a>` : ''}</div></form>
-  <div data-region="cases">${rows.length ? (view === 'board' ? board : html`<section class="panel">${list}</section>`) : html`<section class="panel">${emptyState('No cases match these filters.', active ? html`<a href="/work" data-clear-filters="work">Clear filters</a>` : 'Cases arrive from support, monitoring, schedules and handoffs.')}</section>`}</div>` };
+    <div class="filter-actions"><button class="btn" data-autosubmit-hide>${icon('filter')}Apply</button>${active ? html`<a class="btn btn-ghost" href="/work${view === 'board' ? '?view=board' : ''}" data-clear-filters="work">Clear ${active}</a>` : ''}</div></form>`;
+  return { wide: view === 'board', subtitle: summary?.open ? `${summary.open} open · ${urgent} urgent · ${waiting} waiting.` : 'No open cases.',
+    actions: seg('/work', q, 'view', view, [['list', html`${icon('list')}List`], ['board', html`${icon('board')}Board`]], 'View'),
+    body: html`${stats(kpi('Open', summary?.open ?? 0, 'Cases not closed'), kpi('Urgent', urgent, 'Open P0 and P1 cases', urgent ? 'bad' : ''), kpi('Waiting on something', waiting, 'Dependency, input or decision', waiting ? 'warn' : ''), kpi('Opened this week', summary?.opened_week ?? 0, 'Created in the last 7 days'))}
+  <div data-region="cases">${view === 'board' ? html`${filters}${rows.length ? board : html`<section class="panel">${emptyState('No cases match these filters.', active ? html`<a href="/work?view=board" data-clear-filters="work">Clear filters</a>` : 'Cases arrive from support, monitoring, schedules and handoffs.')}</section>`}` : html`<section class="panel work-list-panel"><header class="panel-head work-list-head"><h2>Cases</h2><span class="meta">${plural(rows.length, 'result')}</span>${filters}</header>${list}</section>`}</div>` };
 }
 
 export async function caseDetail(sql: Sql, s: Session, id: string): Promise<PageOut | null> {
@@ -311,7 +321,7 @@ export async function agents(sql: Sql, s: Session, q: Q = {}): Promise<PageOut> 
   const STATES = ['working', 'queued', 'waiting', 'blocked', 'paused', 'unavailable', 'idle'] as const;
   const counts = Object.fromEntries(STATES.map((k) => [k, f.agents.filter((a) => a.state === k).length]));
   const head = tabs('/agents', tab, [['agents', 'Agents', f.agents.length], ['infra', 'Workers and models']]);
-  const subtitle = `${counts.working} of ${f.agents.length} agents are working${counts.blocked ? `, ${counts.blocked} blocked` : ''}${counts.waiting ? `, ${counts.waiting} waiting` : ''}${counts.unavailable ? `, ${counts.unavailable} unavailable` : ''}.`;
+  const subtitle = `${counts.working} working · ${counts.blocked} blocked · ${counts.waiting} waiting.`;
   if (tab === 'infra') {
     const workers = await sql<{ id: string; kind: string; host: string; status: string; current_work_order: string | null; last_heartbeat: Date }[]>`SELECT id, kind, host, status, current_work_order, last_heartbeat FROM workers WHERE last_heartbeat > now() - interval '1 hour' ORDER BY last_heartbeat DESC LIMIT 20`;
     const health = await sql<{ provider: string; status: string; until: Date | null; last_error: string | null }[]>`SELECT provider, status, until, last_error FROM provider_health`;
@@ -320,24 +330,22 @@ export async function agents(sql: Sql, s: Session, q: Q = {}): Promise<PageOut> 
       ${section('Model providers', table(health, [['Provider', (h) => h.provider], ['Status', (h) => badge(h.status)], ['Until', (h) => time(h.until)], ['Last error', (h) => h.last_error?.slice(0, 120) ?? '']], 'No provider has been called yet.'), html`<a href="/settings?tab=routing">Model routing</a>`)}
     </div>` };
   }
-  const routing = await getSetting<Record<string, { provider: string; model: string }[]>>(sql, 'routing', (await import('./agents.ts')).DEFAULT_ROUTING);
-  const score = new Map((await getSetting<{ role: string; runs: number; ok: number; cost: number; invalid: number }[]>(sql, 'scorecards', [])).map((x) => [x.role, x]));
-  const live = await sql<{ role: string; runs: number; ok: number; cost: number }[]>`SELECT w.role, count(*)::int runs, count(*) FILTER (WHERE r.outcome='succeeded')::int ok, COALESCE(sum(r.cost_cents),0)::int cost FROM runs r JOIN work_orders w ON w.id = r.work_order_id WHERE r.started_at > now() - interval '30 days' GROUP BY w.role`;
-  const roles = await sql<{ id: string; paused: boolean }[]>`SELECT id, paused FROM roles`;
   const state = STATES.includes(q.state as never) ? q.state as AgentState : '';
-  // Agents that need attention or are busy come first, so the table opens on what matters rather than on 39 idle rows.
   const rank = ['blocked', 'unavailable', 'waiting', 'working', 'queued', 'paused', 'idle'];
   const shown = f.agents.filter((a) => (!state || a.state === state) && (!q.department || a.dept === q.department)).sort((a, b) => rank.indexOf(a.state) - rank.indexOf(b.state));
+  const active = shown.filter((a) => ['working', 'waiting', 'blocked'].includes(a.state));
+  const idle = shown.filter((a) => a.state === 'idle');
+  const other = shown.filter((a) => !['working', 'waiting', 'blocked', 'idle'].includes(a.state));
+  const agentChip = (a: typeof shown[number]) => html`<a href="/agents/${a.id}" data-inspect class="agent-chip">${avatar(a.id, 24)}<span>${a.title}</span></a>`;
   return { subtitle, body: html`${head}
+  ${stats(kpi('Working', counts.working, 'Leased to current work'), kpi('Blocked', counts.blocked, 'Needs intervention', counts.blocked ? 'bad' : ''), kpi('Waiting', counts.waiting, 'On input or dependency', counts.waiting ? 'warn' : ''), kpi('Idle', counts.idle, 'Ready for eligible work'))}
   <div class="toolbar">${seg('/agents', q, 'state', state, [['', html`All <span class="n">${f.agents.length}</span>`], ...STATES.filter((k) => counts[k]).map((k) => [k, html`${STATE_LABEL[k]} <span class="n">${counts[k]}</span>`] as [string, unknown])], 'State')}
     <form method="get" data-autosubmit class="toolbar-form">${state ? html`<input type="hidden" name="state" value="${state}">` : ''}<label class="field field-inline"><span>Department</span><select name="department"><option value="">All</option>${DEPARTMENTS.map((d) => html`<option value="${d.id}" ${q.department === d.id ? raw('selected') : ''}>${d.name}</option>`)}</select></label><button class="btn btn-sm" data-autosubmit-hide>Apply</button></form></div>
-  <section class="panel"><div class="team-table" data-region="team">${table(shown, [
-    ['Agent', (a) => html`<span class="who-inline">${avatar(a.id, 32)}<span><a href="/agents/${a.id}" data-inspect class="strong">${a.title}</a><span class="dim block">${deptName(a.dept)}</span></span></span>`],
-    ['State', (a) => statePill(a.state, f.stale)], ['Assignment or reason', (a) => html`<span class="clamp">${a.state === 'working' && a.task ? a.task.caseTitle ?? a.reason : a.reason}</span>`],
-    ['Model', (a) => a.tier === 'rules' ? html`<span class="dim">Automated</span>` : html`<span title="${(routing[a.tier] ?? []).map((c) => `${c.provider}/${c.model}`).join(' → ')}">${humanize(a.tier)}</span>`],
-    ['Last 30 days', (a) => { const x = live.find((l) => l.role === a.id) ?? score.get(a.id); return x ? html`${x.ok} of ${x.runs} ok <span class="dim">· ${money(x.cost)}</span>` : html`<span class="dim">No runs</span>`; }],
-    ['Last active', (a) => time(a.lastActive)],
-    ['', (a) => s.role === 'founder' ? (() => { const p = roles.find((r) => r.id === a.id)?.paused; return form(s, `/roles/${a.id}/${p ? 'resume' : 'pause'}`, '', p ? 'Resume' : 'Pause', 'btn-sm btn-ghost', { confirm: p ? `Resume ${a.title}?` : `Pause ${a.title}? It stops claiming new work; queued work is kept.` }); })() : '']], 'No agents match.', 'team')}</div></section>` };
+  <div data-region="team" class="agent-sections">
+    <section aria-labelledby="h-active-agents"><h2 id="h-active-agents" class="section-title">Active agents <span class="n">${active.length}</span></h2>${active.length ? html`<ul class="agent-grid" role="list">${active.map((a) => html`<li><a href="/agents/${a.id}" data-inspect class="agent-card s-${a.state}">${avatar(a.id, 40)}<span class="agent-card-main"><span class="agent-card-name">${a.title}</span><span class="agent-card-dept">${deptDot(a.dept)}${deptName(a.dept)}</span></span>${statePill(a.state, f.stale)}<span class="agent-card-reason">${a.state === 'working' && a.task ? a.task.caseTitle ?? a.reason : a.reason}</span></a></li>`)}</ul>` : emptyState('No active agents match.')}</section>
+    <details class="agent-fold"><summary>${icon('chevronRight')}Idle (${idle.length})</summary><div class="agent-chips">${idle.map(agentChip)}</div></details>
+    ${other.length ? html`<details class="agent-fold"><summary>${icon('chevronRight')}Other states (${other.length})</summary><div class="agent-chips">${other.map(agentChip)}</div></details>` : ''}
+  </div>` };
 }
 
 // ---------------------------------------------------------------- engineering
@@ -537,6 +545,8 @@ export async function finance(sql: Sql, s: Session, q: Q = {}): Promise<PageOut>
     const byDept = await sql<{ department: string; c: number }[]>`SELECT w.department, COALESCE(sum(r.cost_cents),0)::int c FROM runs r JOIN work_orders w ON w.id = r.work_order_id WHERE r.started_at > date_trunc('month', now()) GROUP BY 1 HAVING sum(r.cost_cents) > 0 ORDER BY 2 DESC`;
     const total = await getSetting(sql, 'budget.monthly_total_cents', 30000);
     const month = byDept.reduce((a, d) => a + d.c, 0); const week = daily.slice(-7).reduce((a, d) => a + d.value, 0);
+    const priorWeek = daily.slice(-14, -7).reduce((a, d) => a + d.value, 0);
+    const spendDelta = week || priorWeek ? { text: priorWeek ? `${week >= priorWeek ? '↑' : '↓'} ${Math.abs(Math.round((week - priorWeek) / priorWeek * 100))}%` : `↑ ${money(week)}`, dir: (week > priorWeek ? 'down' : week < priorWeek ? 'up' : 'flat') as 'up' | 'down' | 'flat' } : undefined;
     const periods: { label: string; closingCents: number; openingCents: number }[] = f13?.body.periods ?? [];
     const low = periods.reduce<typeof periods[number] | null>((m, p) => !m || p.closingCents < m.closingCents ? p : m, null);
     const reserve = used?.body.reserveCents ?? null;
@@ -544,20 +554,18 @@ export async function finance(sql: Sql, s: Session, q: Q = {}): Promise<PageOut>
       ${stats(
         kpi('Opening cash, week 1', f13 ? dollars(periods[0]!.openingCents) : '—', f13 ? html`Forecast · placeholder inputs${f13.demo ? ' · demo' : ''}` : 'No forecast yet'),
         kpi('Lowest closing cash, 13 weeks', low ? dollars(low.closingCents) : '—', low ? html`Week of ${low.label}${reserve != null ? ` · reserve ${dollars(reserve)}` : ''}` : 'No forecast yet', low && reserve != null && low.closingCents < reserve ? 'bad' : ''),
-        kpi('AI spend this month', money(month), html`Actual · ${money(week)} in the last 7 days · budget ${dollars(total)}`, total && month / total >= 0.85 ? 'warn' : '', miniBars(daily, money, 'AI spend per day, last 14 days')),
+        kpi('AI spend this month', money(month), html`Actual · versus prior 7 days · budget ${dollars(total)}`, total && month / total >= 0.85 ? 'warn' : '', miniBars(daily, money, 'AI spend per day, last 14 days'), spendDelta),
         kpi('Open exceptions', openEx.length, openEx.length ? `${money(exTotal)} unreconciled` : 'Ledger, Stripe and bank agree', openEx.length ? 'warn' : ''))}
-      <div class="split">
+      <div class="finance-visuals">
         ${section('Cash forecast, 13 weeks', f13 ? html`${cashChart(f13.body.periods, reserve)}<p class="chart-note">Closing cash per week, AUD. Forecast from assumptions v${f13.assumption_version}, computed ${time(f13.as_of)}. <a href="/finance?tab=forecast">Weekly figures and assumptions</a></p>` : emptyState('No forecast yet.', 'It runs Mondays at 08:00 Sydney.'),
           f13 ? (f13.body.runwayWeek ? html`<span class="pill t-muted">Forecast on placeholder inputs</span> <span class="pill t-bad">${icon('alert')}Below reserve in week ${f13.body.runwayWeek}</span>` : html`<span class="pill t-muted">Forecast on placeholder inputs</span> <span class="pill t-good">Above reserve all 13 weeks</span>`) : '', { id: 'cash' })}
-        <div class="stack-4">
-          ${section('Exceptions', html`${openEx.length ? html`<ul class="caselist" role="list">${openEx.slice(0, 4).map((e) => html`<li class="case-row"><div class="case-main">${caseLink(e.id, e.title)} ${demo(e.demo)}<p class="case-meta">${money(e.data.differenceCents)} · ${e.data.ageDays ?? '?'} days old</p></div><span class="case-status">${badge(e.status)}</span></li>`)}</ul>` : emptyState('Nothing to reconcile by hand.')}
-            <p class="hint">${materiality == null ? html`No materiality threshold is approved, so <strong>every difference escalates</strong>.` : html`Differences under <strong>${money(materiality)}</strong> do not escalate.`}</p>${materialityForm(s, materiality)}`, html`<a href="/finance?tab=reconciliation">Reconciliation</a>`, { id: 'exceptions' })}
-        </div>
+        ${section('AI spend by department', byDept.length ? hbars(byDept.map((d) => ({ label: s.role === 'founder' ? html`${deptDot(d.department)}<a href="/departments/${d.department}?tab=queue">${deptName(d.department)}</a>` : html`${deptDot(d.department)}${deptName(d.department)}`, value: d.c, text: money(d.c), hue: DEPT_HUE[d.department] })), 'AI spend by department this month') : emptyState('No model spend recorded this month.'), s.role === 'founder' ? html`Actual this month · AUD · <a href="/agents">By agent</a>` : 'Actual this month · AUD', { id: 'spend' })}
       </div>
-      ${section('AI spend by department, this month', byDept.length ? hbars(byDept.map((d) => ({ label: s.role === 'founder' ? html`${deptDot(d.department)}<a href="/departments/${d.department}?tab=queue">${deptName(d.department)}</a>` : html`${deptDot(d.department)}${deptName(d.department)}`, value: d.c, text: money(d.c), hue: DEPT_HUE[d.department] })), 'AI spend by department this month') : emptyState('No model spend recorded this month.'), s.role === 'founder' ? html`Actual, from recorded model runs · AUD · <a href="/agents">Runs and cost by agent</a>` : 'Actual, from recorded model runs · AUD', { id: 'spend' })}`;
+      ${section('Exceptions', html`<div class="exception-inner">${openEx.length ? html`<ul class="caselist" role="list">${openEx.slice(0, 4).map((e) => html`<li class="case-row"><div class="case-main">${caseLink(e.id, e.title)} ${demo(e.demo)}<p class="case-meta">${money(e.data.differenceCents)} · ${e.data.ageDays ?? '?'} days old</p></div><span class="case-status">${badge(e.status)}</span></li>`)}</ul>` : emptyState('Nothing to reconcile by hand.')}</div>
+        <div class="exception-foot"><p class="hint">${materiality == null ? html`No materiality threshold is approved, so <strong>every difference escalates</strong>.` : html`Differences under <strong>${money(materiality)}</strong> do not escalate.`}</p><div class="exception-actions"><a class="btn" href="/finance?tab=reconciliation">Open reconciliation</a>${materialityForm(s, materiality)}</div></div>`, openEx.length ? `${openEx.length} open · ${money(exTotal)}` : '', { id: 'exceptions', cls: 'finance-exceptions' })}`;
   }
   const lead = f13 ? (f13.body.runwayWeek ? `Forecast cash falls below the reserve in week ${f13.body.runwayWeek}.` : 'Forecast cash stays above the reserve for 13 weeks.') : 'No cash forecast yet.';
-  return { subtitle: html`<span>${lead} ${openEx.length ? `${plural(openEx.length, 'reconciliation exception')} open.` : ''}</span> <span class="dim">Read-only: Finance never changes Studio's ledger.</span>`,
+  return { subtitle: html`<span>${lead}${openEx.length ? ` · ${plural(openEx.length, 'exception')} open.` : ''}</span>`,
     body: html`${tabs('/finance', tab, [['overview', 'Overview'], ['forecast', 'Forecast'], ['reconciliation', 'Reconciliation', openEx.length], ['expenses', 'Expenses'], ['valuation', 'Valuation']])}${content}` };
 }
 
@@ -699,19 +707,19 @@ export async function settings(sql: Sql, s: Session, q: Q = {}): Promise<PageOut
   } else if (tab === 'people') {
     content = section('People', html`${table(users, [['User', (u) => u.id], ['Role', (u) => humanize(u.role)], ['Since', (u) => time(u.created_at)]])}<p class="hint">Accounts are added from the server: <code>node src/main.ts user:add &lt;id&gt; &lt;role&gt;</code></p>`, 'Founder, accountant, legal and viewer roles', { id: 'people' });
   } else {
-    // The landing view answers "where is it?": one row per category with its current state. Ids match the old page anchors.
-    const row = (id: string, tabId: string, title: string, state: unknown, detail: unknown) => html`<li id="${id}" class="setting-row"><a href="/settings?tab=${tabId}${tabId === 'controls' ? `#${id}` : ''}" class="setting-link"><span class="setting-title">${title}</span><span class="setting-state">${state}</span><span class="setting-detail">${detail}</span>${icon('chevronRight')}</a></li>`;
-    content = html`<section class="panel"><ul class="setting-list" role="list">
-      ${row('emergency', 'controls', 'Emergency stop', statePill(paused ? 'paused' : 'working'), paused ? 'Everything is paused' : 'The company is running')}
-      ${row('budgets', 'controls', 'Budgets', html`${meter(total ? spent / Number(total) : 0, 'Monthly budget used')} ${total ? Math.round(spent / Number(total) * 100) : 0}%`, `${dollars(spent)} of ${dollars(total)} this month · ${plural(concurrency, 'coding task')} at once`)}
-      ${row('integrations', 'integrations', 'Integrations', failing.length ? badge('failing') : html`<span class="pill t-good">${connected.length} connected</span>`, failing.length ? `${failing.map((i) => label(i.id)).join(', ')} ${failing.length === 1 ? 'needs' : 'need'} attention` : `${integrations.length - connected.length} not set up`)}
-      ${row('routing', 'routing', 'Model routing', html`<span class="dim">${plural(Object.keys(routing).length, 'tier')}</span>`, 'Which models each agent tier tries, in order')}
-      ${row('policies', 'policies', 'Policies', html`<span class="dim">${policies.filter((p) => p.status === 'active').length} active</span>`, policies.some((p) => p.status === 'proposed') ? `${plural(policies.filter((p) => p.status === 'proposed').length, 'proposal')} waiting for approval` : 'What agents may do without asking')}
-      ${row('schedules', 'schedules', 'Schedules', html`<span class="dim">${scheds.filter((x) => x.enabled).length} enabled</span>`, nextRun ? html`Next: ${workflowName(nextRun.id)} ${time(nextRun.next_run_at)}` : 'Nothing planned yet')}
-      ${row('people', 'people', 'People', html`<span class="dim">${plural(users.length, 'account')}</span>`, 'Who can sign in, and with which role')}
-    </ul></section>`;
+    // The landing view answers "where is it?" with live state. Ids keep the old deep links working.
+    const card = (id: string, tabId: string, title: string, ic: string, liveState: unknown, detail: unknown, cls = '') => html`<article id="${id}" class="setting-card ${cls}"><span class="setting-icon">${icon(ic)}</span><div class="setting-card-main"><h2>${title}</h2><div class="setting-card-state">${liveState}</div><p>${detail}</p></div><a href="/settings?tab=${tabId}${tabId === 'controls' ? `#${id}` : ''}" class="setting-manage">Manage ${icon('arrowRight')}</a></article>`;
+    content = html`<div class="settings-grid">
+      ${card('emergency', 'controls', 'Emergency stop', 'pause', statePill(paused ? 'paused' : 'working'), paused ? 'Everything is paused; monitoring and the emergency channel remain on.' : 'The company is running; use this to stop new claims and side effects.', 'setting-emergency')}
+      ${card('budgets', 'controls', 'Budgets', 'finance', html`${meter(total ? spent / Number(total) : 0, 'Monthly budget used')} ${total ? Math.round(spent / Number(total) * 100) : 0}% used`, `${dollars(spent)} of ${dollars(total)} this month · ${plural(concurrency, 'coding task')} at once`)}
+      ${card('integrations', 'integrations', 'Integrations', 'plug', failing.length ? badge('failing') : html`<span class="pill t-good">${connected.length} connected</span>`, failing.length ? `${failing.map((i) => label(i.id)).join(', ')} ${failing.length === 1 ? 'needs' : 'need'} attention` : `${integrations.length - connected.length} not set up`)}
+      ${card('routing', 'routing', 'Model routing', 'cpu', `${plural(Object.keys(routing).length, 'tier')}`, 'Models each agent tier tries, in order')}
+      ${card('policies', 'policies', 'Policies', 'compliance', `${policies.filter((p) => p.status === 'active').length} active`, policies.some((p) => p.status === 'proposed') ? `${plural(policies.filter((p) => p.status === 'proposed').length, 'proposal')} waiting for approval` : 'What agents may do without asking')}
+      ${card('schedules', 'schedules', 'Schedules', 'calendar', `${scheds.filter((x) => x.enabled).length} enabled`, nextRun ? html`Next: ${workflowName(nextRun.id)} ${time(nextRun.next_run_at)}` : 'Nothing planned yet')}
+      ${card('people', 'people', 'People', 'team', plural(users.length, 'account'), 'Who can sign in, and with which role')}
+    </div>`;
   }
-  return { subtitle: 'Company-wide controls. Every change is audited.', body: html`${nav}${content}` };
+  return { subtitle: 'Company-wide controls · every change is audited.', body: html`${nav}${content}` };
 }
 
 // ---------------------------------------------------------------- search (command menu)

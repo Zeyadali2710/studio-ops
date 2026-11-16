@@ -253,7 +253,7 @@ test('conversations is founder-only and posts to the existing department chat ro
 test('settings keeps its old anchors on the landing view and its actions on their tabs', async () => {
   const { cookie, csrf } = await signIn('founder');
   const landing = (await app.inject({ method: 'GET', url: '/settings', headers: { cookie } })).body;
-  for (const id of ['emergency', 'budgets', 'integrations', 'routing', 'policies', 'schedules', 'people']) assert.match(landing, new RegExp(`<li id="${id}" class="setting-row"><a href="/settings\\?tab=`), id);
+  for (const id of ['emergency', 'budgets', 'integrations', 'routing', 'policies', 'schedules', 'people']) assert.match(landing, new RegExp(`<article id="${id}" class="setting-card[^"]*">.*?href="/settings\\?tab=`, 's'), id);
   const controls = (await app.inject({ method: 'GET', url: '/settings?tab=controls', headers: { cookie } })).body;
   for (const action of ['/pause/global/on', '/settings/budget', '/settings/concurrency', '/finance/materiality']) assert.match(controls, new RegExp(`action="${action}"`), action);
   assert.match((await app.inject({ method: 'GET', url: '/settings?tab=integrations', headers: { cookie } })).body, /action="\/integrations\/[\w-]+\/pause"/);

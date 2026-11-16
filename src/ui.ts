@@ -18,7 +18,7 @@ export function html(strings: TemplateStringsArray, ...vals: unknown[]): Raw {
 }
 
 /** Bump when public/ assets change so browsers refetch them. */
-export const ASSET_VERSION = '20261116a';
+export const ASSET_VERSION = '20261116j';
 
 export const money = (cents: number | null | undefined) => cents == null ? '—' : `A$${(Number(cents) / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 export function ago(d: Date | string | null | undefined): string {
@@ -113,7 +113,7 @@ export function table<T>(rows: T[], cols: [string, (r: T) => unknown][], empty =
 }
 export const emptyState = (text: string, hint?: unknown) => html`<div class="empty"><p>${text}</p>${hint ? html`<p class="hint">${hint}</p>` : ''}</div>`;
 /** A labelled figure in a stat strip. The meta line names the window and source in plain words. */
-export const kpi = (label: string, value: unknown, meta: unknown, tone = '', extra?: unknown) => html`<div class="tile ${tone ? `t-${tone}` : ''}"><dt>${label}</dt><dd class="tile-value">${value}</dd>${meta ? html`<dd class="tile-meta">${meta}</dd>` : ''}${extra ? html`<dd class="tile-extra">${extra}</dd>` : ''}</div>`;
+export const kpi = (label: string, value: unknown, meta: unknown, tone = '', extra?: unknown, delta?: { text: string; dir: 'up' | 'down' | 'flat' }) => html`<div class="tile ${tone ? `t-${tone}` : ''}"><dt>${label}</dt><dd class="tile-value">${value}</dd>${delta ? html`<dd class="tile-meta"><span class="tile-delta ${delta.dir}">${delta.text}</span>${meta}</dd>` : meta ? html`<dd class="tile-meta">${meta}</dd>` : ''}${extra ? html`<dd class="tile-extra">${extra}</dd>` : ''}</div>`;
 export const stats = (...items: unknown[]) => html`<dl class="tiles">${items}</dl>`;
 /** Whole dollars for headline figures; exact cents stay in tables and drill-downs. */
 export const dollars = (cents: number | null | undefined) => cents == null ? '—' : `A$${Math.round(Number(cents) / 100).toLocaleString('en-AU')}`;
@@ -191,7 +191,7 @@ export interface LayoutOpts { title?: string; live?: boolean; attention?: number
 
 /** Page header: where you are (for records), the title, one line on the current situation, and the primary action. Also what an inspector shows. */
 export const pageHead = (title: string, o: LayoutOpts = {}) =>
-  html`<header class="page-head"><div class="page-titles">${o.crumbs?.length ? html`<nav class="crumbs" aria-label="Breadcrumb"><ol>${o.crumbs.map(([l, h]) => html`<li>${h ? html`<a href="${h}">${l}</a>` : html`<span>${l}</span>`}</li>`)}</ol></nav>` : ''}<h1>${title}</h1>${o.subtitle ? html`<p class="page-sub">${o.subtitle}</p>` : ''}</div>${o.actions ? html`<div class="page-actions">${o.actions}</div>` : ''}</header>`;
+  html`<header class="page-head">${o.crumbs?.length ? html`<nav class="crumbs" aria-label="Breadcrumb"><ol>${o.crumbs.map(([l, h]) => html`<li>${h ? html`<a href="${h}">${l}</a>` : html`<span>${l}</span>`}</li>`)}</ol></nav>` : ''}<div class="page-title-row"><h1>${title}</h1>${o.actions ? html`<div class="page-actions">${o.actions}</div>` : ''}</div>${o.subtitle ? html`<p class="page-sub">${o.subtitle}</p>` : ''}</header>`;
 
 export function layout(title: string, s: Session | null, path: string, body: unknown, o: LayoutOpts = {}): string {
   const head = html`<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">

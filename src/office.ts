@@ -171,6 +171,19 @@ export function officeView(f: Floor, s: Session): Raw {
   </div>`;
 }
 
+export function departmentsView(f: Floor, s: Session): Raw {
+  const founder = canOpen(s.role, '/departments/x');
+  const rows = [...DEPARTMENTS].map((d) => ({ d, st: f.depts.get(d.id)!, team: f.agents.filter((a) => a.dept === d.id).sort((a, b) => RANK[a.state] - RANK[b.state]) }))
+    .sort((a, b) => RANK[a.st.state] - RANK[b.st.state]);
+  return html`<div class="tablewrap"><table class="dept-table"><thead><tr><th scope="col">Department</th><th scope="col">Status</th><th scope="col">Team</th><th scope="col" class="num">Active</th><th scope="col" class="num">Queue</th><th scope="col" class="num">Spend (month)</th></tr></thead><tbody>
+    ${rows.map(({ d, st, team }) => { const active = team.filter((a) => ['working', 'waiting', 'blocked', 'queued'].includes(a.state)).length; const q = st.counts.queued + st.counts.waiting + st.counts.blocked;
+      return html`<tr data-room="${d.id}"><td><span class="dept-name"><span class="dept-dot" style="--hue:${DEPT_HUE[d.id] ?? '#667085'}" aria-hidden="true"></span>${founder ? html`<a href="/departments/${d.id}">${d.name}</a>` : d.name}</span></td>
+      <td>${statePill(st.state, f.stale, true)}<span class="dept-why">${st.state === 'idle' ? '' : st.why}</span></td>
+      <td><span class="avstack">${team.slice(0, 5).map((a) => avatar(a.id, 26))}${team.length > 5 ? html`<span class="more">+${team.length - 5}</span>` : ''}</span></td>
+      <td class="num">${active || '—'}</td><td class="num">${q || '—'}</td><td class="num">${st.costMonth ? money(st.costMonth) : '—'}</td></tr>`; })}
+  </tbody></table></div>`;
+}
+
 export function directoryView(f: Floor, s: Session): Raw {
   const open = canOpen(s.role, '/agents/x');
   return html`<div class="directory">${DEPARTMENTS.map((d) => {
@@ -190,7 +203,7 @@ export const floorToolbar = (f: Floor) => {
     <button type="button" class="seg-btn" data-filter-set="attention" aria-pressed="false">Needs attention <span class="n">${n(['blocked', 'waiting', 'unavailable'])}</span></button>
     <button type="button" class="seg-btn" data-filter-set="working" aria-pressed="false">Working <span class="n">${n(['working'])}</span></button>
   </div>
-  <div class="seg" role="group" aria-label="View"><button type="button" class="seg-btn" data-view-set="office" aria-pressed="true">${icon('grid')}Office</button><button type="button" class="seg-btn" data-view-set="directory" aria-pressed="false">${icon('list')}List</button></div>
+  <div class="seg" role="group" aria-label="View"><button type="button" class="seg-btn" data-view-set="departments" aria-pressed="true">${icon('list')}Departments</button><button type="button" class="seg-btn" data-view-set="office" aria-pressed="false">${icon('grid')}Office</button><button type="button" class="seg-btn" data-view-set="directory" aria-pressed="false">${icon('list')}Agents</button></div>
 </div>`;
 };
 
@@ -259,7 +272,7 @@ export async function hq(sql: Sql, s: Session): Promise<{ body: Raw; subtitle: R
   const need = items.filter((i) => i.tone !== 'info').length;
   const working = f.agents.filter((a) => a.state === 'working').length;
   const blocked = f.agents.filter((a) => a.state === 'blocked').length;
-  const connected = integ.filter((i) => i.status === 'ok' && !i.paused).length; const failing = integ.filter((i) => i.status === 'failing' && !i.paused).length;
+  const failing = integ.filter((i) => i.status === 'failing' && !i.paused).length;
   const spend7 = daily.slice(-7).reduce((a, d) => a + d.value, 0);
   // Where the rest of the list lives: the queue that holds most of what did not fit.
   const more = items.length - shown.length;
@@ -270,12 +283,11 @@ export async function hq(sql: Sql, s: Session): Promise<{ body: Raw; subtitle: R
     kpi('Working now', html`${working}<span class="of"> of ${f.agents.length} agents</span>`, `${snap.queued} queued · ${snap.waiting} waiting · ${snap.failed} failed in 24 h`),
     kpi('AI spend this month', money(snap.spendMonthCents), html`${money(spend7)} in the last 7 days`, '', miniBars(daily, money, 'AI spend per day, last 14 days')),
     fin ? kpi('Opening cash, week 1', cash ? dollars(cash.body.periods[0].openingCents) : '—', cash ? html`Forecast, placeholder inputs${cash.demo ? ', demo' : ''}. <a href="/finance">Open Finance</a>` : 'No forecast yet') : '',
-    kpi('Integrations', html`${connected}<span class="of"> of ${integ.length} connected</span>`, failing ? html`<span class="t-bad-text">${failing} failing</span>` : 'None failing'),
   )}</div>
   <div class="hq">
     <section class="panel floor" aria-labelledby="h-floor">
-      <header class="panel-head"><h2 id="h-floor">Office</h2>${f.stale ? html`<span class="pill t-warn">${icon('clock')}${f.supervisorAt ? `Last known · ${sydney(f.supervisorAt)}` : 'No supervisor report yet'}</span>` : ''}${floorToolbar(f)}</header>
-      <div data-region="floor"><div class="view view-office">${officeView(f, s)}</div><div class="view view-directory">${directoryView(f, s)}</div></div>
+      <header class="panel-head"><h2 id="h-floor">Departments</h2>${f.stale ? html`<span class="pill t-warn">${icon('clock')}${f.supervisorAt ? `Last known · ${sydney(f.supervisorAt)}` : 'No supervisor report yet'}</span>` : ''}${floorToolbar(f)}</header>
+      <div data-region="floor"><div class="view view-departments">${departmentsView(f, s)}</div><div class="view view-office">${officeView(f, s)}</div><div class="view view-directory">${directoryView(f, s)}</div></div>
     </section>
     <div class="hq-side">
       ${section('Needs you', shown.length ? html`<ul class="attention">${shown.map((i, n) => html`<li class="att t-${i.tone}">
