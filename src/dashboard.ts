@@ -222,6 +222,7 @@ export async function work(sql: Sql, q: Q, s: Session): Promise<PageOut> {
       count(*) FILTER (WHERE closed_at IS NULL AND status IN ('waiting_files','blocked','escalated','awaiting_customer_confirmation','awaiting_founder','needs_scope'))::int waiting,
       count(*) FILTER (WHERE created_at >= now() - interval '7 days')::int opened_week
     FROM cases`;
+  const [previous] = await sql<{ opened: number }[]>`SELECT count(*)::int opened FROM cases WHERE created_at >= now() - interval '14 days' AND created_at < now() - interval '7 days'`;
   const rows = await sql<{ id: string; title: string; kind: string; department: string; owner: string; status: string; severity: string; source: string; created_at: Date; next_action: string | null; demo: boolean; sensitivity: string; closed_at: Date | null }[]>`
     SELECT id, title, kind, department, owner, status, severity, source, created_at, next_action, demo, sensitivity, closed_at FROM cases
      WHERE (${q.department ?? null}::text IS NULL OR department = ${q.department ?? null}) AND (${q.status ?? null}::text IS NULL OR status = ${q.status ?? null})
@@ -234,6 +235,12 @@ export async function work(sql: Sql, q: Q, s: Session): Promise<PageOut> {
   const titleOf = (c: typeof rows[number]) => s.role !== 'founder' && c.sensitivity === 'restricted' ? `Restricted ${humanize(c.kind).toLowerCase()}` : c.title;
   const urgent = summary?.urgent ?? 0;
   const waiting = summary?.waiting ?? 0;
+  const opened = summary?.opened_week ?? 0;
+  const openedPrior = previous?.opened ?? 0;
+  const openedDelta = openedPrior ? {
+    text: `${opened > openedPrior ? '↑' : opened < openedPrior ? '↓' : '→'} ${Math.abs(Math.round((opened - openedPrior) / openedPrior * 100))}%`,
+    dir: (opened > openedPrior ? 'up' : opened < openedPrior ? 'down' : 'flat') as 'up' | 'down' | 'flat',
+  } : undefined;
   const list = table(rows, [
     ['Priority', (c) => badge(c.severity)],
     ['Work', (c) => html`<a href="/work/${c.id}" data-inspect class="strong">${titleOf(c)}</a> ${demo(c.demo)}<span class="dim block">${deptDot(c.department)}${deptName(c.department)}</span>`],
@@ -253,7 +260,7 @@ export async function work(sql: Sql, q: Q, s: Session): Promise<PageOut> {
     <div class="filter-actions"><button class="btn" data-autosubmit-hide>${icon('filter')}Apply</button>${active ? html`<a class="btn btn-ghost" href="/work${view === 'board' ? '?view=board' : ''}" data-clear-filters="work">Clear ${active}</a>` : ''}</div></form>`;
   return { wide: view === 'board', subtitle: summary?.open ? `${summary.open} open · ${urgent} urgent · ${waiting} waiting.` : 'No open cases.',
     actions: seg('/work', q, 'view', view, [['list', html`${icon('list')}List`], ['board', html`${icon('board')}Board`]], 'View'),
-    body: html`${stats(kpi('Open', summary?.open ?? 0, 'Cases not closed'), kpi('Urgent', urgent, 'Open P0 and P1 cases', urgent ? 'bad' : ''), kpi('Waiting on something', waiting, 'Dependency, input or decision', waiting ? 'warn' : ''), kpi('Opened this week', summary?.opened_week ?? 0, 'Created in the last 7 days'))}
+    body: html`${stats(kpi('Open', summary?.open ?? 0, 'Cases not closed'), kpi('Urgent', urgent, 'Open P0 and P1 cases', urgent ? 'bad' : ''), kpi('Waiting on something', waiting, 'Dependency, input or decision', waiting ? 'warn' : ''), kpi('Opened this week', opened, 'Created in the last 7 days', '', undefined, openedDelta))}
   <div data-region="cases">${view === 'board' ? html`${filters}${rows.length ? board : html`<section class="panel">${emptyState('No cases match these filters.', active ? html`<a href="/work?view=board" data-clear-filters="work">Clear filters</a>` : 'Cases arrive from support, monitoring, schedules and handoffs.')}</section>`}` : html`<section class="panel work-list-panel"><header class="panel-head work-list-head"><h2>Cases</h2><span class="meta">${plural(rows.length, 'result')}</span>${filters}</header>${list}</section>`}</div>` };
 }
 
@@ -342,7 +349,7 @@ export async function agents(sql: Sql, s: Session, q: Q = {}): Promise<PageOut> 
   <div class="toolbar">${seg('/agents', q, 'state', state, [['', html`All <span class="n">${f.agents.length}</span>`], ...STATES.filter((k) => counts[k]).map((k) => [k, html`${STATE_LABEL[k]} <span class="n">${counts[k]}</span>`] as [string, unknown])], 'State')}
     <form method="get" data-autosubmit class="toolbar-form">${state ? html`<input type="hidden" name="state" value="${state}">` : ''}<label class="field field-inline"><span>Department</span><select name="department"><option value="">All</option>${DEPARTMENTS.map((d) => html`<option value="${d.id}" ${q.department === d.id ? raw('selected') : ''}>${d.name}</option>`)}</select></label><button class="btn btn-sm" data-autosubmit-hide>Apply</button></form></div>
   <div data-region="team" class="agent-sections">
-    <section aria-labelledby="h-active-agents"><h2 id="h-active-agents" class="section-title">Active agents <span class="n">${active.length}</span></h2>${active.length ? html`<ul class="agent-grid" role="list">${active.map((a) => html`<li><a href="/agents/${a.id}" data-inspect class="agent-card s-${a.state}">${avatar(a.id, 40)}<span class="agent-card-main"><span class="agent-card-name">${a.title}</span><span class="agent-card-dept">${deptDot(a.dept)}${deptName(a.dept)}</span></span>${statePill(a.state, f.stale)}<span class="agent-card-reason">${a.state === 'working' && a.task ? a.task.caseTitle ?? a.reason : a.reason}</span></a></li>`)}</ul>` : emptyState('No active agents match.')}</section>
+    <section aria-labelledby="h-active-agents"><h2 id="h-active-agents" class="section-title">Active agents <span class="n">${active.length}</span></h2>${active.length ? html`<ul class="agent-grid" role="list">${active.map((a) => html`<li><a href="/agents/${a.id}" data-inspect class="agent-card s-${a.state}">${avatar(a.id, 40)}<span class="agent-card-main"><span class="agent-card-head"><span class="agent-card-name">${a.title}</span>${statePill(a.state, f.stale)}</span><span class="agent-card-dept">${deptDot(a.dept)}${deptName(a.dept)}</span></span><span class="agent-card-reason">${a.state === 'working' && a.task ? a.task.caseTitle ?? a.reason : a.reason}</span></a></li>`)}</ul>` : emptyState('No active agents match.')}</section>
     <details class="agent-fold"><summary>${icon('chevronRight')}Idle (${idle.length})</summary><div class="agent-chips">${idle.map(agentChip)}</div></details>
     ${other.length ? html`<details class="agent-fold"><summary>${icon('chevronRight')}Other states (${other.length})</summary><div class="agent-chips">${other.map(agentChip)}</div></details>` : ''}
   </div>` };
@@ -371,8 +378,13 @@ export async function engineering(sql: Sql, s: Session, q: Q = {}): Promise<Page
   const reqRow = (c: typeof incoming[number]) => html`<li class="case-row"><div class="case-main"><a href="/work/${c.id}" data-inspect class="case-title">${c.title}</a> ${demo(c.demo)}<p class="case-meta">${c.parent_id ? html`From ${caseLink(c.parent_id, 'another case')} · ` : ''}${time(c.created_at)}${c.next_action && !needsYou(c) ? html` · ${c.next_action}` : ''}</p>${needsYou(c) ? html`<p class="case-next">${icon('alert')}<span>Approving runs ${(c.data.tools as string[]).map((t, i) => html`${i ? ', ' : ''}<code>${t}</code>`)}${c.data.repo ? html` in ${c.data.repo}` : ''}${Array.isArray(c.data.scope) && c.data.scope.length ? html`, limited to ${c.data.scope.join(', ')}` : ''}. The change still goes through independent review.</span></p>` : ''}</div><span class="case-status">${badge(c.status)}</span>
     ${founder && needsYou(c) ? html`<div class="row-actions">${form(s, `/cases/${c.id}/approve`, '', 'Approve', 'primary btn-sm', { icon: 'check' })}${form(s, `/cases/${c.id}/reject`, html`<input name="reason" placeholder="Reason" aria-label="Reason for rejecting ${c.title}" size="14" required>`, 'Reject', 'btn-sm', { danger: true })}</div>` : ''}</li>`;
   const running = active.length;
-  const head = html`<ol class="pipeline" aria-label="Requests by stage">${PIPE.map(([id, name]) => { const n = inStage(id).length; return html`<li class="pipe-stage ${n ? '' : 'is-empty'} ${id === 'approval' && n ? 't-warn' : ''} ${id === 'files' ? 'is-side' : ''}">${n ? html`<a href="/engineering#stage-${id}"><span class="pipe-n">${n}</span><span class="pipe-name">${name}</span></a>` : html`<span class="pipe-cell"><span class="pipe-n">0</span><span class="pipe-name">${name}</span></span>`}</li>`; })}
-      <li class="pipe-stage is-end ${doneWeek.length ? '' : 'is-empty'}"><a href="/engineering?tab=evidence"><span class="pipe-n">${doneWeek.length}</span><span class="pipe-name">Done, last 7 days</span></a></li></ol>
+  const pipelineStages = [...PIPE.map(([id, name]) => ({ id, name, count: inStage(id).length, href: `/engineering#stage-${id}` })), { id: 'done', name: 'Done, last 7 days', count: doneWeek.length, href: '/engineering?tab=evidence' }];
+  const pipelineTotal = pipelineStages.reduce((n, x) => n + x.count, 0);
+  let pipelineOffset = 0;
+  const pipelineLabel = pipelineStages.map((x) => `${x.name}: ${x.count}`).join(', ');
+  const pipelineFigure = pipelineTotal ? html`<div class="pipeline-bar"><svg viewBox="0 0 ${pipelineTotal} 1" preserveAspectRatio="none" role="img" aria-label="Requests by stage. ${pipelineLabel}">${pipelineStages.map((x, i) => { const offset = pipelineOffset; pipelineOffset += x.count; return x.count ? html`<a href="${x.href}"><rect class="pipeline-segment pipeline-segment-${i + 1}" x="${offset}" y="0" width="${x.count}" height="1"><title>${x.name}: ${plural(x.count, 'request')}</title></rect></a>` : ''; })}</svg></div>
+    <ul class="pipeline-legend" role="list">${pipelineStages.map((x, i) => html`<li><span class="pipeline-key pipeline-key-${i + 1}" aria-hidden="true"></span>${x.count ? html`<a href="${x.href}">${x.name}</a>` : html`<span>${x.name}</span>`}<strong>${x.count}</strong></li>`)}</ul>` : html`<p class="pipeline-empty">No requests are in the engineering pipeline.</p>`;
+  const head = html`<section class="pipeline-card" aria-labelledby="h-pipeline"><h2 id="h-pipeline">Engineering pipeline</h2>${pipelineFigure}</section>
     ${tabs('/engineering', tab, [['queue', 'Queue', open.length], ['proposals', 'Proposals', openProposals.length], ['evidence', 'Reviews and outcomes']])}`;
   let content: Raw;
   if (tab === 'proposals') {

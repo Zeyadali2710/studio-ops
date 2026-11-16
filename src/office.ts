@@ -274,6 +274,11 @@ export async function hq(sql: Sql, s: Session): Promise<{ body: Raw; subtitle: R
   const blocked = f.agents.filter((a) => a.state === 'blocked').length;
   const failing = integ.filter((i) => i.status === 'failing' && !i.paused).length;
   const spend7 = daily.slice(-7).reduce((a, d) => a + d.value, 0);
+  const spendPrior7 = daily.slice(-14, -7).reduce((a, d) => a + d.value, 0);
+  const spendDelta = spendPrior7 ? {
+    text: `${spend7 > spendPrior7 ? '↑' : spend7 < spendPrior7 ? '↓' : '→'} ${Math.abs(Math.round((spend7 - spendPrior7) / spendPrior7 * 100))}%`,
+    dir: (spend7 > spendPrior7 ? 'down' : spend7 < spendPrior7 ? 'up' : 'flat') as 'up' | 'down' | 'flat',
+  } : undefined;
   // Where the rest of the list lives: the queue that holds most of what did not fit.
   const more = items.length - shown.length;
 
@@ -281,7 +286,7 @@ export async function hq(sql: Sql, s: Session): Promise<{ body: Raw; subtitle: R
   <div data-region="status">${stats(
     kpi('Needs you', need, need ? [decisions.length ? plural(decisions.length, 'decision') : '', incidents.length ? plural(incidents.length, 'incident') : '', blocked ? `${blocked} blocked` : '', failing ? `${failing} failing` : '', overdue.length ? `${overdue.length} overdue` : ''].filter(Boolean).join(' · ') : 'Nothing is waiting on you', need ? (items.some((i) => i.tone === 'bad') ? 'bad' : 'warn') : ''),
     kpi('Working now', html`${working}<span class="of"> of ${f.agents.length} agents</span>`, `${snap.queued} queued · ${snap.waiting} waiting · ${snap.failed} failed in 24 h`),
-    kpi('AI spend this month', money(snap.spendMonthCents), html`${money(spend7)} in the last 7 days`, '', miniBars(daily, money, 'AI spend per day, last 14 days')),
+    kpi('AI spend this month', money(snap.spendMonthCents), html`${money(spend7)} in the last 7 days`, '', miniBars(daily, money, 'AI spend per day, last 14 days'), spendDelta),
     fin ? kpi('Opening cash, week 1', cash ? dollars(cash.body.periods[0].openingCents) : '—', cash ? html`Forecast, placeholder inputs${cash.demo ? ', demo' : ''}. <a href="/finance">Open Finance</a>` : 'No forecast yet') : '',
   )}</div>
   <div class="hq">

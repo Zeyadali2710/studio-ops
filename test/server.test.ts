@@ -49,6 +49,7 @@ test('every dashboard route renders for the founder from live state', async () =
     const r = await app.inject({ method: 'GET', url, headers: { cookie } });
     assert.equal(r.statusCode, 200, `${url}: ${r.body.slice(0, 300)}`);
     assert.match(r.body, /<h1>/);
+    if (url === '/engineering') assert.match(r.body, /class="pipeline-card"/);
   }
   const [c] = await sql<{ id: string }[]>`SELECT id FROM cases LIMIT 1`;
   const detail = await app.inject({ method: 'GET', url: `/work/${c!.id}`, headers: { cookie } });
