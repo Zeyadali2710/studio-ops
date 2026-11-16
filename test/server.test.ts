@@ -215,3 +215,72 @@ test('a schedule that was never planned does not show as 1970', async () => {
   await sql`UPDATE schedules SET next_run_at = NULL`;
   for (const url of ['/overview', '/departments', '/departments/executive?tab=setup']) assert.doesNotMatch((await app.inject({ method: 'GET', url, headers: { cookie } })).body, /1970/, url);
 });
+
+// ---------------------------------------------------------------- OPS-UI-02: regrouped navigation
+
+const railLinks = (body: string) => [...body.match(/<ul class="nav">.*?<\/ul>/s)![0].matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
+
+test('each role lands on a tab it may open: no rail entry leads to a 404', async () => {
+  secrets.legal = (await createUser(sql, 'legal', 'legal', 'pw-legal')).secret;
+  const expected: Record<string, string[]> = {
+    founder: ['/overview', '/work', '/departments', '/conversations', '/finance', '/settings'],
+    acct: ['/overview', '/finance', '/audit'], legal: ['/overview', '/compliance'], view: ['/overview'],
+  };
+  for (const [who, links] of Object.entries(expected)) {
+    const { cookie } = await signIn(who);
+    const page = await app.inject({ method: 'GET', url: '/overview', headers: { cookie } });
+    assert.deepEqual(railLinks(page.body), links, who);
+    for (const url of links) assert.equal((await app.inject({ method: 'GET', url, headers: { cookie } })).statusCode, 200, `${who} ${url}`);
+  }
+  // Section tabs list only permitted siblings: legal sees Compliance and Knowledge, never Finance.
+  const legal = (await app.inject({ method: 'GET', url: '/compliance', headers: { cookie: (await signIn('legal')).cookie } })).body;
+  const tabs = legal.match(/<nav class="section-tabs".*?<\/nav>/s)![0];
+  assert.match(tabs, /href="\/knowledge"/); assert.doesNotMatch(tabs, /href="\/(finance|growth)"/);
+});
+
+test('conversations is founder-only and posts to the existing department chat route', async () => {
+  const { cookie } = await signIn('founder');
+  const list = await app.inject({ method: 'GET', url: '/conversations', headers: { cookie } });
+  assert.equal(list.statusCode, 200); assert.match(list.body, /href="\/conversations\?d=engineering"/);
+  const thread = await app.inject({ method: 'GET', url: '/conversations?d=engineering', headers: { cookie } });
+  assert.match(thread.body, /<form method="post" action="\/departments\/engineering\/chat" class="composer" id="composer"/);
+  assert.equal((await app.inject({ method: 'GET', url: '/conversations?d=nope', headers: { cookie } })).statusCode, 200, 'unknown department falls back to the list');
+  for (const who of ['acct', 'view']) assert.equal((await app.inject({ method: 'GET', url: '/conversations?d=engineering', headers: { cookie: (await signIn(who)).cookie } })).statusCode, 404, who);
+  // The department workspace still carries the same composer, so old chat links keep working.
+  assert.match((await app.inject({ method: 'GET', url: '/departments/engineering?tab=chat', headers: { cookie } })).body, /id="composer"/);
+});
+
+test('settings keeps its old anchors on the landing view and its actions on their tabs', async () => {
+  const { cookie, csrf } = await signIn('founder');
+  const landing = (await app.inject({ method: 'GET', url: '/settings', headers: { cookie } })).body;
+  for (const id of ['emergency', 'budgets', 'integrations', 'routing', 'policies', 'schedules', 'people']) assert.match(landing, new RegExp(`<li id="${id}" class="setting-row"><a href="/settings\\?tab=`), id);
+  const controls = (await app.inject({ method: 'GET', url: '/settings?tab=controls', headers: { cookie } })).body;
+  for (const action of ['/pause/global/on', '/settings/budget', '/settings/concurrency', '/finance/materiality']) assert.match(controls, new RegExp(`action="${action}"`), action);
+  assert.match((await app.inject({ method: 'GET', url: '/settings?tab=integrations', headers: { cookie } })).body, /action="\/integrations\/[\w-]+\/pause"/);
+  assert.equal((await app.inject({ method: 'GET', url: '/settings?tab=nonsense', headers: { cookie } })).statusCode, 200, 'unknown tab shows the landing view');
+  // The budget is entered in dollars and stored in cents; the older cents field still works.
+  const post = (payload: string) => app.inject({ method: 'POST', url: '/settings/budget', payload: `csrf=${csrf}&${payload}`, headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' } });
+  await post('dollars=250'); assert.equal((await sql`SELECT value FROM settings WHERE key = 'budget.monthly_total_cents'`)[0]!.value, 25000);
+  await post('cents=30000'); assert.equal((await sql`SELECT value FROM settings WHERE key = 'budget.monthly_total_cents'`)[0]!.value, 30000);
+});
+
+test('finance tabs: a bank import returns to the reconciliation tab with its outcome', async () => {
+  const { cookie, csrf } = await signIn('acct');
+  const post = (csv: string) => app.inject({ method: 'POST', url: '/finance/import', payload: `csrf=${csrf}&period=2026-11&csv=${encodeURIComponent(csv)}`, headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' } });
+  const bad = await post('not,a,bank,file');
+  assert.equal(bad.headers.location, '/finance?tab=reconciliation&import=rejected');
+  assert.match((await app.inject({ method: 'GET', url: String(bad.headers.location), headers: { cookie } })).body, /bank file was rejected/);
+  const ok = await post('date,description,amount,reference\n2026-11-03,PAYOUT,184.50,po_ui02');
+  assert.equal(ok.headers.location, '/finance?tab=reconciliation'); assert.match(String(ok.headers['set-cookie']), /ops_flash=imported/);
+  for (const tab of ['forecast', 'reconciliation', 'expenses', 'valuation']) assert.equal((await app.inject({ method: 'GET', url: `/finance?tab=${tab}`, headers: { cookie } })).statusCode, 200, tab);
+  assert.match((await app.inject({ method: 'GET', url: '/finance?tab=reconciliation', headers: { cookie } })).body, /action="\/finance\/import"/);
+});
+
+test('the attention count and the Decisions and Incidents badges come from records', async () => {
+  const { cookie } = await signIn('founder');
+  const [{ n }] = await sql<{ n: number }[]>`SELECT ((SELECT count(*) FROM decisions WHERE status = 'pending') + (SELECT count(*) FROM cases WHERE kind = 'incident' AND closed_at IS NULL) + (SELECT count(DISTINCT role) FROM work_orders WHERE status = 'blocked') + (SELECT count(*) FROM integrations WHERE status = 'failing' AND NOT paused))::int n`;
+  await sql.begin((tx) => openCase(tx, { kind: 'incident', source: 't', sourceExternalId: 'ui02-incident', department: 'reliability', owner: 'rel.incident_coord', title: 'Readiness failing', severity: 'P1', actor: 't' }));
+  const page = (await app.inject({ method: 'GET', url: '/overview', headers: { cookie } })).body;
+  assert.match(page, new RegExp(`aria-label="${n + 1} items? need you"`));
+  assert.match(page, /<a href="\/incidents" title="Incidents">.*?<span class="count" aria-label="\d+ waiting">/s, 'open incidents surface in the rail');
+});

@@ -18,7 +18,7 @@ export function html(strings: TemplateStringsArray, ...vals: unknown[]): Raw {
 }
 
 /** Bump when public/ assets change so browsers refetch them. */
-export const ASSET_VERSION = '20261115a';
+export const ASSET_VERSION = '20261116a';
 
 export const money = (cents: number | null | undefined) => cents == null ? '—' : `A$${(Number(cents) / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 export function ago(d: Date | string | null | undefined): string {
@@ -31,7 +31,7 @@ export function ago(d: Date | string | null | undefined): string {
 export const sydney = (d: Date | string) => new Date(d).toLocaleString('en-AU', { timeZone: 'Australia/Sydney', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 export const time = (d: Date | string | null | undefined) => d ? html`<time datetime="${new Date(d).toISOString()}" title="${sydney(d)} Sydney">${ago(d)}</time>` : html`<span class="dim">—</span>`;
 export const short = (id: string | null | undefined) => id ? id.slice(0, 8) : '—';
-export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+export const plural = (n: number, word: string, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
 
 export const icon = (name: keyof typeof ICONS | string, cls = '') =>
   raw(`<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICONS[name] ?? ''}</svg>`);
@@ -62,46 +62,48 @@ export const demo = (d: boolean) => d ? html`<span class="chip chip-demo" title=
 export type AgentState = 'working' | 'queued' | 'waiting' | 'blocked' | 'paused' | 'unavailable' | 'idle';
 const STATE_ICON: Record<AgentState, string> = { working: 'activity', queued: 'list', waiting: 'hourglass', blocked: 'alert', paused: 'pause', unavailable: 'ban', idle: '' };
 export const STATE_LABEL: Record<AgentState, string> = { working: 'Working', queued: 'Queued', waiting: 'Waiting', blocked: 'Blocked', paused: 'Paused', unavailable: 'Unavailable', idle: 'Idle' };
-export const statePill = (st: AgentState, stale = false) => html`<span class="pill s-${st}${stale ? ' is-stale' : ''}">${STATE_ICON[st] ? icon(STATE_ICON[st]) : raw('<span class="dot" aria-hidden="true"></span>')}${STATE_LABEL[st]}${stale ? ' (last known)' : ''}</span>`;
+/** `compact` drops the visible "(last known)" suffix where the surrounding panel already says so; the hatch and the accessible text stay. */
+export const statePill = (st: AgentState, stale = false, compact = false) => html`<span class="pill s-${st}${stale ? ' is-stale' : ''}">${STATE_ICON[st] ? icon(STATE_ICON[st]) : raw('<span class="dot" aria-hidden="true"></span>')}${STATE_LABEL[st]}${stale ? (compact ? raw('<span class="sr-only"> (last known)</span>') : ' (last known)') : ''}</span>`;
 
 // ---------------------------------------------------------------- avatars
 
+/** Department identity colours: avatar clothing, room dots and chart series. Never used as a fill behind text. */
 export const DEPT_HUE: Record<string, string> = {
-  executive: '#34506a', engineering: '#1f6f5c', reliability: '#9a6421', security: '#8a3530', support: '#2d6f95', complaints: '#a4523d',
-  finance: '#55702f', compliance: '#5d6170', growth: '#b8672b', sales: '#94701d', product: '#2b7f7c', knowledge: '#725e45',
+  executive: '#3b5b8c', engineering: '#2456d6', reliability: '#b7791f', security: '#b4423a', support: '#0e8a9a', complaints: '#c2603f',
+  finance: '#2f855a', compliance: '#5b6478', growth: '#d9772b', sales: '#a3841c', product: '#7a5ac8', knowledge: '#8a6a4a',
 };
-const SKIN = ['#f3d2b3', '#e8b892', '#d29b72', '#b57a52', '#8d5a3b', '#6a412a'];
-const HAIR = ['#2a211b', '#4b3426', '#7a5232', '#b98a4e', '#d9c08a', '#8c8a86', '#5a2d22', '#1f2a33'];
+const SKIN = ['#f6d7bd', '#eec09c', '#d9a179', '#bb7f58', '#93603f', '#6f452e'];
+const HAIR = ['#26201c', '#4a3527', '#7b5433', '#b88b52', '#d8c08e', '#8d8b88', '#5c2f24', '#1f2933'];
 const fnv = (s: string) => { let h = 2166136261; for (const c of s) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
+const HAIR_SHAPE = [
+  'M12 15.5c0-6 4-9.5 8-9.5s8 3.5 8 9.5c-2-3-5-4.2-8-4.2s-6 1.2-8 4.2z',
+  'M11.8 16.5c-1-7.5 4-10.5 8.2-10.5 5 0 9.2 3 8.2 10.5-1-4-4-5.5-7.2-5.5-4 0-7.2 1.5-9.2 5.5z',
+  'M11 25v-9.5c0-6 4-9.5 9-9.5s9 3.5 9 9.5V25h-2.8v-9.2c-2-3-4-4.3-6.2-4.3s-4.2 1.3-6.2 4.3V25z',
+  'M12 15.5c0-6 4-9.5 8-9.5s8 3.5 8 9.5c-2-3-5-4.2-8-4.2s-6 1.2-8 4.2zM20 1.5a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4z',
+  'M13.5 6.5a4 4 0 0 1 6.5-1.2 4 4 0 0 1 6.5 1.2 4 4 0 0 1 1.7 6.8c-1.6-1.7-4.6-2.5-8.2-2.5s-6.6.8-8.2 2.5a4 4 0 0 1 1.7-6.8z',
+  '',
+];
 
-/** Stable 12×12 pixel portrait from the role id: same agent, same face, everywhere. Pure SVG, so it passes the CSP. */
+/** Stable portrait from the role id: same agent, same face, everywhere; clothing carries the department colour. Pure SVG, so it passes the CSP. */
 export function avatar(roleId: string, size = 32, label?: string): Raw {
   const h = fnv(roleId);
   const dept = ROLES.find((r) => r.id === roleId)?.dept ?? roleId.split('.')[0]!;
-  const shirt = DEPT_HUE[dept] ?? DEPT_HUE[Object.keys(DEPT_HUE).find((k) => k.startsWith(dept.slice(0, 2))) ?? ''] ?? '#56605a';
+  const hue = DEPT_HUE[dept] ?? '#667085';
   const skin = SKIN[h % SKIN.length]!; const hair = HAIR[(h >>> 3) % HAIR.length]!;
   const style = (h >>> 6) % 6; const glasses = ((h >>> 9) % 10) < 3; const headset = dept === 'support' || dept === 'complaints';
-  const px: [number, number, string][] = [];
-  const fill = (x0: number, x1: number, y: number, c: string) => { for (let x = x0; x <= x1; x++) px.push([x, y, c]); };
-  for (let y = 3; y <= 7; y++) fill(4, 8, y, skin);            // head
-  fill(6, 6, 8, skin);                                          // neck
-  fill(2, 10, 9, shirt); fill(1, 11, 10, shirt); fill(1, 11, 11, shirt); // shoulders
-  fill(5, 7, 9, '#f4f1ea'); fill(6, 6, 10, '#f4f1ea');           // collar
-  if (style === 0) { fill(4, 8, 2, hair); fill(4, 4, 3, hair); fill(8, 8, 3, hair); }
-  if (style === 1) { fill(4, 8, 2, hair); fill(4, 6, 3, hair); }
-  if (style === 2) { fill(4, 8, 2, hair); fill(4, 8, 3, hair); for (let y = 3; y <= 8; y++) { px.push([3, y, hair]); px.push([9, y, hair]); } }
-  if (style === 3) { fill(5, 7, 1, hair); fill(4, 8, 2, hair); fill(4, 4, 3, hair); fill(8, 8, 3, hair); }
-  if (style === 4) { px.push([4, 1, hair], [6, 1, hair], [8, 1, hair]); fill(3, 9, 2, hair); px.push([3, 3, hair], [9, 3, hair]); }
-  if (style === 5) { fill(4, 8, 1, shirt); fill(3, 9, 2, shirt); fill(4, 4, 3, hair); fill(8, 8, 3, hair); }
-  const eye = '#1d1f1c';
-  if (glasses) { fill(4, 8, 5, '#2b2b2b'); px.push([5, 5, '#cfe3ea'], [7, 5, '#cfe3ea']); } else px.push([5, 5, eye], [7, 5, eye]);
-  px.push([6, 7, '#00000022']);
-  if (headset) { for (let y = 4; y <= 6; y++) px.push([3, y, '#2b2b2b']); px.push([4, 7, '#2b2b2b'], [5, 7, '#2b2b2b']); }
-  const rects = px.map(([x, y, c]) => `<rect x="${x}" y="${y}" width="1.02" height="1.02" fill="${c}"/>`).join('');
-  return raw(`<svg class="avatar" width="${size}" height="${size}" viewBox="0 0 12 12" shape-rendering="crispEdges" ${label ? `role="img" aria-label="${esc(label)}"` : 'aria-hidden="true"'}><rect width="12" height="12" rx="2.6" fill="${shirt}1f"/>${rects}</svg>`);
+  const face = glasses
+    ? '<g fill="none" stroke="#1f2933" stroke-width="1.1"><circle cx="16.6" cy="16.8" r="2.5"/><circle cx="23.4" cy="16.8" r="2.5"/><path d="M19.1 16.8h1.8"/></g>'
+    : '<circle cx="16.8" cy="16.8" r="1" fill="#1f2933"/><circle cx="23.2" cy="16.8" r="1" fill="#1f2933"/>';
+  return raw(`<svg class="avatar" width="${size}" height="${size}" viewBox="0 0 40 40" ${label ? `role="img" aria-label="${esc(label)}"` : 'aria-hidden="true"'}><rect width="40" height="40" rx="10" fill="${hue}" fill-opacity=".16"/>`
+    + `<path d="M5 40c0-8.5 6.5-12.5 15-12.5S35 31.5 35 40z" fill="${hue}"/><path d="M16.8 23h6.4v5.5a3.2 3.2 0 0 1-6.4 0z" fill="${skin}"/><circle cx="20" cy="16" r="8" fill="${skin}"/>`
+    + (style === 5 ? `<path d="M11.7 13.5C12 8.5 15.5 6 20 6s8 2.5 8.3 7.5z" fill="${hue}"/>` : `<path d="${HAIR_SHAPE[style]}" fill="${hair}"/>`) + face
+    + (headset ? '<path d="M11.3 17.5v-2a8.7 8.7 0 0 1 17.4 0v2" fill="none" stroke="#374151" stroke-width="1.5"/><rect x="9.8" y="15.5" width="3" height="5.2" rx="1.5" fill="#374151"/>' : '')
+    + '</svg>');
 }
 export const roleTitle = (id: string) => ROLES.find((r) => r.id === id)?.title ?? id;
 export const deptName = (id: string) => DEPARTMENTS.find((d) => d.id === id)?.name ?? id;
+/** A department's colour dot: the same hue as its avatars and chart series. */
+export const deptDot = (id: string) => raw(`<span class="dept-dot" style="--hue:${DEPT_HUE[id] ?? '#667085'}" aria-hidden="true"></span>`);
 
 // ---------------------------------------------------------------- building blocks
 
@@ -111,8 +113,22 @@ export function table<T>(rows: T[], cols: [string, (r: T) => unknown][], empty =
 }
 export const emptyState = (text: string, hint?: unknown) => html`<div class="empty"><p>${text}</p>${hint ? html`<p class="hint">${hint}</p>` : ''}</div>`;
 /** A labelled figure in a stat strip. The meta line names the window and source in plain words. */
-export const kpi = (label: string, value: unknown, meta: unknown, tone = '') => html`<div class="stat ${tone ? `t-${tone}` : ''}"><dt>${label}</dt><dd class="stat-value">${value}</dd><dd class="stat-meta">${meta}</dd></div>`;
-export const stats = (...items: unknown[]) => html`<dl class="stats">${items}</dl>`;
+export const kpi = (label: string, value: unknown, meta: unknown, tone = '', extra?: unknown) => html`<div class="tile ${tone ? `t-${tone}` : ''}"><dt>${label}</dt><dd class="tile-value">${value}</dd>${meta ? html`<dd class="tile-meta">${meta}</dd>` : ''}${extra ? html`<dd class="tile-extra">${extra}</dd>` : ''}</div>`;
+export const stats = (...items: unknown[]) => html`<dl class="tiles">${items}</dl>`;
+/** Whole dollars for headline figures; exact cents stay in tables and drill-downs. */
+export const dollars = (cents: number | null | undefined) => cents == null ? '—' : `A$${Math.round(Number(cents) / 100).toLocaleString('en-AU')}`;
+/** Views of one page. Links, so they work without JavaScript and in browser history; other query parameters are dropped on purpose (a tab is a fresh view). */
+export const tabs = (base: string, current: string, items: [string, string, number?][], label = 'Views') => html`<nav class="tabs" aria-label="${label}">${items.map(([id, l, n]) => html`<a href="${base}${base.includes('?') ? '&' : '?'}tab=${id}" class="tab tab-${id}" ${current === id ? raw('aria-current="page"') : ''}>${l}${n ? html`<span class="n">${n}</span>` : ''}</a>`)}</nav>`;
+export const meter = (ratio: number, label: string) => html`<span class="meter ${ratio >= 1 ? 't-bad' : ratio >= 0.85 ? 't-warn' : ''}" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(ratio * 100)}" aria-label="${label}"><span style="width:${Math.min(100, Math.round(ratio * 100))}%"></span></span>`;
+/**
+ * Small bar series for a figure that moves over time. Zero baseline, one series, native tooltips per bar and a text summary for assistive tech.
+ * Renders nothing unless at least two periods have data, so a flat line of zeros never poses as a trend.
+ */
+export function miniBars(points: { label: string; value: number }[], fmt: (v: number) => string, what: string): Raw | '' {
+  if (points.filter((p) => p.value > 0).length < 2) return '';
+  const max = Math.max(...points.map((p) => p.value)); const w = 100 / points.length;
+  return raw(`<svg class="minibars" viewBox="0 0 100 28" preserveAspectRatio="none" role="img" aria-label="${esc(`${what}: ${points.map((p) => `${p.label} ${fmt(p.value)}`).join(', ')}`)}">${points.map((p, i) => { const h = p.value ? Math.max(1.5, p.value / max * 26) : 0.6; return `<rect class="${p.value ? '' : 'zero'}" x="${(i * w + w * 0.14).toFixed(2)}" y="${(28 - h).toFixed(2)}" width="${(w * 0.72).toFixed(2)}" height="${h.toFixed(2)}" rx="0.8"><title>${esc(`${p.label}: ${fmt(p.value)}`)}</title></rect>`; }).join('')}</svg>`);
+}
 export const section = (title: string, body: unknown, meta?: unknown, o: { id?: string; region?: string; actions?: unknown; cls?: string } = {}) =>
   html`<section class="panel ${o.cls ?? ''}" ${o.id ? raw(`id="${esc(o.id)}"`) : ''} ${o.region ? raw(`data-region="${esc(o.region)}"`) : ''} aria-labelledby="h-${esc(o.id ?? slug(title))}">
   <header class="panel-head"><h2 id="h-${o.id ?? slug(title)}">${title}</h2>${meta ? html`<span class="meta">${meta}</span>` : ''}${o.actions ? html`<div class="panel-actions">${o.actions}</div>` : ''}</header>${body}</section>`;
@@ -130,39 +146,52 @@ export const idChip = (id: string, label?: string) => html`<span class="idchip">
 export const callout = (body: unknown, tone: 'info' | 'warn' | 'bad' | 'good' = 'info', ic = 'info') => html`<div class="callout t-${tone}" role="${tone === 'bad' ? 'alert' : 'status'}">${icon(ic)}<div>${body}</div></div>`;
 export const inspectLink = (href: string, label: unknown, cls = '') => html`<a href="${href}" data-inspect class="${cls}">${label}</a>`;
 
-// ---------------------------------------------------------------- shell
+// ---------------------------------------------------------------- navigation
 
-interface NavItem { href: string; label: string; icon: string }
-export const NAV: [string, NavItem[]][] = [
-  ['Company', [
-    { href: '/overview', label: 'Headquarters', icon: 'home' }, { href: '/decisions', label: 'Decisions', icon: 'decisions' }, { href: '/work', label: 'Work', icon: 'work' },
-    { href: '/departments', label: 'Departments', icon: 'departments' }, { href: '/agents', label: 'Team', icon: 'team' }]],
-  ['Operations', [
-    { href: '/engineering', label: 'Engineering', icon: 'engineering' }, { href: '/releases', label: 'Releases', icon: 'releases' }, { href: '/incidents', label: 'Incidents', icon: 'incidents' },
-    { href: '/support', label: 'Support', icon: 'support' }]],
-  ['Business', [{ href: '/finance', label: 'Finance', icon: 'finance' }, { href: '/growth', label: 'Growth & sales', icon: 'growth' }, { href: '/compliance', label: 'Compliance', icon: 'compliance' }]],
-  ['Records', [{ href: '/knowledge', label: 'Knowledge', icon: 'knowledge' }, { href: '/audit', label: 'Audit', icon: 'audit' }, { href: '/settings', label: 'Settings', icon: 'settings' }]],
+interface NavTab { href: string; label: string; also?: RegExp }
+interface NavSection { id: string; label: string; icon: string; tabs: NavTab[] }
+/**
+ * Six destinations; related pages are tabs of one destination. Every URL that existed before the regrouping still resolves.
+ * `also` claims detail routes that live under another prefix.
+ */
+export const SECTIONS: NavSection[] = [
+  { id: 'hq', label: 'Headquarters', icon: 'home', tabs: [{ href: '/overview', label: 'Headquarters' }] },
+  { id: 'work', label: 'Work', icon: 'work', tabs: [
+    { href: '/work', label: 'Cases' }, { href: '/engineering', label: 'Engineering' }, { href: '/support', label: 'Support' },
+    { href: '/incidents', label: 'Incidents' }, { href: '/releases', label: 'Releases' }, { href: '/decisions', label: 'Decisions' }] },
+  { id: 'team', label: 'Team', icon: 'team', tabs: [{ href: '/departments', label: 'Departments' }, { href: '/agents', label: 'Agents' }] },
+  { id: 'talk', label: 'Conversations', icon: 'messages', tabs: [{ href: '/conversations', label: 'Conversations' }] },
+  { id: 'insights', label: 'Insights', icon: 'chart', tabs: [
+    { href: '/finance', label: 'Finance' }, { href: '/growth', label: 'Growth & sales' }, { href: '/compliance', label: 'Compliance' }, { href: '/knowledge', label: 'Knowledge' }] },
+  { id: 'settings', label: 'Settings', icon: 'settings', tabs: [{ href: '/settings', label: 'Settings', also: /^\/policies\// }, { href: '/audit', label: 'Audit' }] },
 ];
-const navFor = (s: Session) => NAV.map(([g, items]) => [g, items.filter((i) => canOpen(s.role, i.href))] as const).filter(([, items]) => items.length);
+const onTab = (t: NavTab, path: string) => path === t.href || path.startsWith(t.href + '/') || !!t.also?.test(path);
+/** The sections and tabs this role may open. A section links to its first permitted tab. */
+export const sectionsFor = (s: Session) => SECTIONS.map((sec) => ({ ...sec, tabs: sec.tabs.filter((t) => canOpen(s.role, t.href)) })).filter((sec) => sec.tabs.length);
+export const sectionOf = (s: Session, path: string) => sectionsFor(s).find((sec) => sec.tabs.some((t) => onTab(t, path)));
 
 /** Command menu entries this role may open. Actions only navigate to the scoped control; nothing executes from the menu. */
 function commands(s: Session) {
   const out: { label: string; href: string; group: string; hint?: string }[] = [];
-  for (const [, items] of navFor(s)) for (const i of items) out.push({ label: i.label, href: i.href, group: 'Go to' });
+  for (const sec of sectionsFor(s)) for (const t of sec.tabs) out.push({ label: t.label, href: t.href, group: 'Go to', ...(sec.tabs.length > 1 ? { hint: sec.label } : {}) });
   if (canOpen(s.role, '/departments/x')) for (const d of DEPARTMENTS) {
     out.push({ label: d.name, href: `/departments/${d.id}`, group: 'Departments' });
-    out.push({ label: `Talk to the ${d.name} advisor`, href: `/departments/${d.id}?tab=chat#composer`, group: 'Talk to' });
+    out.push({ label: `Talk to the ${d.name} advisor`, href: `/conversations?d=${d.id}#composer`, group: 'Talk to' });
   }
-  if (canOpen(s.role, '/agents/x')) for (const r of ROLES) out.push({ label: r.title, href: `/agents/${r.id}`, group: 'Team', hint: deptName(r.dept) });
-  if (s.role === 'founder') out.push({ label: 'Pause or resume everything', href: '/settings#emergency', group: 'Controls' }, { label: 'Review decisions', href: '/decisions', group: 'Controls' }, { label: 'Run the engineering planner', href: '/engineering#planner', group: 'Controls' });
+  if (canOpen(s.role, '/agents/x')) for (const r of ROLES) out.push({ label: r.title, href: `/agents/${r.id}`, group: 'Agents', hint: deptName(r.dept) });
+  if (canOpen(s.role, '/settings')) for (const [id, label] of SETTINGS_TABS) out.push({ label: `Settings: ${label}`, href: `/settings?tab=${id}`, group: 'Settings' });
+  if (s.role === 'founder') out.push({ label: 'Pause or resume everything', href: '/settings?tab=controls#emergency', group: 'Controls' }, { label: 'Review decisions', href: '/decisions', group: 'Controls' }, { label: 'Run the engineering planner', href: '/engineering#planner', group: 'Controls' });
   return out;
 }
+export const SETTINGS_TABS: [string, string][] = [['controls', 'Controls and budgets'], ['integrations', 'Integrations'], ['routing', 'Model routing'], ['policies', 'Policies'], ['schedules', 'Schedules'], ['people', 'People']];
 
-export interface LayoutOpts { title?: string; live?: boolean; badges?: Record<string, number>; crumbs?: [string, string?][]; actions?: unknown; subtitle?: unknown; flash?: string | null; wide?: boolean }
+// ---------------------------------------------------------------- shell
 
-/** Page header (title, subtitle, actions). Also what an inspector drawer shows. */
+export interface LayoutOpts { title?: string; live?: boolean; attention?: number; badges?: Record<string, number>; crumbs?: [string, string?][]; actions?: unknown; subtitle?: unknown; flash?: string | null; wide?: boolean }
+
+/** Page header: where you are (for records), the title, one line on the current situation, and the primary action. Also what an inspector shows. */
 export const pageHead = (title: string, o: LayoutOpts = {}) =>
-  html`<header class="page-head"><div class="page-titles"><h1>${title}</h1>${o.subtitle ? html`<p class="page-sub">${o.subtitle}</p>` : ''}</div>${o.actions ? html`<div class="page-actions">${o.actions}</div>` : ''}</header>`;
+  html`<header class="page-head"><div class="page-titles">${o.crumbs?.length ? html`<nav class="crumbs" aria-label="Breadcrumb"><ol>${o.crumbs.map(([l, h]) => html`<li>${h ? html`<a href="${h}">${l}</a>` : html`<span>${l}</span>`}</li>`)}</ol></nav>` : ''}<h1>${title}</h1>${o.subtitle ? html`<p class="page-sub">${o.subtitle}</p>` : ''}</div>${o.actions ? html`<div class="page-actions">${o.actions}</div>` : ''}</header>`;
 
 export function layout(title: string, s: Session | null, path: string, body: unknown, o: LayoutOpts = {}): string {
   const head = html`<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark">
@@ -170,26 +199,33 @@ export function layout(title: string, s: Session | null, path: string, body: unk
 <link rel="stylesheet" href="/assets/app.css?v=${ASSET_VERSION}"><script src="/assets/theme.js?v=${ASSET_VERSION}"></script>
 <link rel="icon" href="/assets/favicon.svg?v=${ASSET_VERSION}" type="image/svg+xml">`;
   if (!s) return '<!doctype html>' + html`<html lang="en"><head>${head}</head><body class="bare"><main id="main" class="bare-main">${body}</main></body></html>`.s;
-  const group = NAV.find(([, items]) => items.some((i) => path === i.href || path.startsWith(i.href + '/')));
-  const current = group?.[1].find((i) => path === i.href || path.startsWith(i.href + '/'));
-  const crumbs = o.crumbs ?? (current && current.label !== title ? [[current.label, current.href], [title]] : [[title]]);
+  const sections = sectionsFor(s);
+  const section = sectionOf(s, path);
+  const badge = (href: string) => o.badges?.[href] ? html`<span class="count" aria-label="${o.badges[href]} waiting">${o.badges[href]}</span>` : '';
+  // Urgent queues surface in the rail only while something is waiting, so the rail stays quiet otherwise.
+  const need = ([['/decisions', 'Decisions', 'decisions'], ['/incidents', 'Incidents', 'incidents']] as const).filter(([href]) => o.badges?.[href] && canOpen(s.role, href));
   return '<!doctype html>' + html`<html lang="en"><head>${head}</head>
 <body${o.live ? raw(' data-live="1"') : ''}>
 <a class="skip" href="#main">Skip to content</a>
 <div class="shell">
 <nav class="rail" id="rail" aria-label="Main">
-  <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>Studio Ops</span></div>
-  ${navFor(s).map(([g, items]) => html`<div class="nav-group"><h2 class="nav-label">${g}</h2><ul>${items.map((i) => html`<li><a href="${i.href}" ${current?.href === i.href ? raw('aria-current="page"') : ''}>${icon(i.icon)}<span>${i.label}</span>${o.badges?.[i.href] ? html`<span class="count" aria-label="${o.badges[i.href]} waiting">${o.badges[i.href]}</span>` : ''}</a></li>`)}</ul></div>`)}
-  <div class="who">${avatar('founder:' + s.userId, 24)}<div><div class="who-name">${s.userId}</div><div class="who-role">${humanize(s.role)}</div></div>
-    <form method="post" action="/logout"><input type="hidden" name="csrf" value="${s.csrf}"><button class="icon-btn" aria-label="Sign out" title="Sign out">${icon('logout')}</button></form></div>
+  <div class="rail-top"><a class="brand" href="/overview"><span class="brand-mark" aria-hidden="true"></span><span class="rail-text">Studio Ops</span></a>
+    <button type="button" class="icon-btn rail-toggle" data-rail-toggle aria-pressed="false" aria-label="Collapse navigation" title="Collapse navigation">${icon('panelLeft')}</button></div>
+  <button type="button" class="cmdk-btn" data-cmdk aria-haspopup="dialog" aria-label="Search or jump to">${icon('search')}<span class="rail-text">Search</span><kbd class="rail-text">⌘K</kbd></button>
+  <ul class="nav">${sections.map((sec) => html`<li><a href="${sec.tabs[0]!.href}" ${section?.id === sec.id ? raw('aria-current="page"') : ''} title="${sec.label}">${icon(sec.icon)}<span class="rail-text">${sec.label}</span></a></li>`)}</ul>
+  ${need.length ? html`<div class="rail-need"><h2 class="nav-label rail-text">Needs you</h2><ul class="nav">${need.map(([href, label, ic]) => html`<li><a href="${href}" title="${label}">${icon(ic)}<span class="rail-text">${label}</span>${badge(href)}</a></li>`)}</ul></div>` : ''}
+  <div class="who">${avatar('founder:' + s.userId, 28)}<div class="rail-text"><div class="who-name">${s.userId}</div><div class="who-role">${humanize(s.role)}</div></div>
+    <form method="post" action="/logout" class="rail-text"><input type="hidden" name="csrf" value="${s.csrf}"><button class="icon-btn" aria-label="Sign out" title="Sign out">${icon('logout')}</button></form></div>
 </nav>
 <div class="main-col">
 <header class="topbar">
   <button type="button" class="icon-btn menu-btn" data-menu aria-controls="rail" aria-expanded="false" aria-label="Open navigation">${icon('menu')}</button>
-  <nav class="crumbs" aria-label="Breadcrumb"><ol>${crumbs.map(([l, h], i) => html`<li>${h && i < crumbs.length - 1 ? html`<a href="${h}">${l}</a>` : html`<span ${i === crumbs.length - 1 ? raw('aria-current="page"') : ''}>${l}</span>`}</li>`)}</ol></nav>
+  ${section && section.tabs.length > 1 ? html`<span class="section-name">${section.label}</span>` : ''}
+  ${section && section.tabs.length > 1 ? html`<nav class="section-tabs" aria-label="${section.label} views">${section.tabs.map((t) => html`<a href="${t.href}" ${onTab(t, path) ? raw('aria-current="page"') : ''}>${t.label}${badge(t.href)}</a>`)}</nav>` : ''}
   <div class="topbar-actions">
     <span id="live" class="live" data-state="connecting" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span class="live-text">Connecting</span></span>
-    <button type="button" class="cmdk-btn" data-cmdk aria-haspopup="dialog">${icon('search')}<span>Search or jump to</span><kbd>⌘K</kbd></button>
+    <a class="icon-btn attention-btn${o.attention ? ' has' : ''}" href="/overview#attention" aria-label="${o.attention ? `${plural(o.attention, 'item')} need you` : 'Nothing needs you'}" title="${o.attention ? `${plural(o.attention, 'item')} need you` : 'Nothing needs you'}">${icon('bell')}${o.attention ? html`<span class="count" aria-hidden="true">${o.attention}</span>` : ''}</a>
+    <button type="button" class="icon-btn search-btn" data-cmdk aria-haspopup="dialog" aria-label="Search or jump to">${icon('search')}</button>
     <button type="button" class="icon-btn" data-theme-toggle aria-label="Theme: system">${icon('monitor', 'th-system')}${icon('sun', 'th-light')}${icon('moon', 'th-dark')}</button>
   </div>
 </header>
@@ -197,7 +233,7 @@ export function layout(title: string, s: Session | null, path: string, body: unk
 </div></div>
 <aside id="inspector" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden><div class="drawer-head"><span id="drawer-title" class="drawer-title">Details</span><a class="btn btn-ghost btn-sm" data-drawer-full href="#">${icon('external')}Open full page</a><button type="button" class="icon-btn" data-drawer-close aria-label="Close details">${icon('x')}</button></div><div class="drawer-body" tabindex="-1"></div></aside>
 <dialog id="confirm" class="dialog" aria-labelledby="confirm-title"><form method="dialog"><h2 id="confirm-title">Confirm</h2><p id="confirm-text"></p><div class="dialog-actions"><button value="cancel" class="btn">Cancel</button><button value="ok" class="btn btn-primary" id="confirm-ok">Confirm</button></div></form></dialog>
-<dialog id="cmdk" class="dialog cmdk" aria-label="Command menu"><div class="cmdk-input">${icon('search')}<input type="text" role="combobox" aria-expanded="true" aria-controls="cmdk-list" aria-autocomplete="list" placeholder="Search pages, people, cases, decisions…" autocomplete="off" spellcheck="false"><kbd>esc</kbd></div><ul id="cmdk-list" role="listbox"></ul><p class="cmdk-foot"><kbd>↑</kbd><kbd>↓</kbd> to move · <kbd>↵</kbd> to open · menu actions only navigate</p></dialog>
+<dialog id="cmdk" class="dialog cmdk" aria-label="Command menu"><div class="cmdk-input">${icon('search')}<input type="text" role="combobox" aria-expanded="true" aria-controls="cmdk-list" aria-autocomplete="list" placeholder="Search pages, agents, cases, decisions" autocomplete="off" spellcheck="false"><kbd>esc</kbd></div><ul id="cmdk-list" role="listbox"></ul><p class="cmdk-foot"><kbd>↑</kbd><kbd>↓</kbd> to move · <kbd>↵</kbd> to open · menu actions only navigate</p></dialog>
 <div id="toasts" class="toasts" role="status" aria-live="polite">${o.flash ? html`<div class="toast">${icon('check')}<span>${o.flash}</span></div>` : ''}</div>
 <script type="application/json" id="cmdk-data">${raw(JSON.stringify(commands(s)).replace(/</g, '\\u003c'))}</script>
 <script type="application/json" id="session-data">${raw(JSON.stringify({ role: s.role, search: canOpen(s.role, '/work') }))}</script>

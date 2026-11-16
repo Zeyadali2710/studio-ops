@@ -35,6 +35,31 @@
   menuBtn?.addEventListener('click', () => { const open = !rail.classList.contains('open'); rail.classList.toggle('open', open); menuBtn.setAttribute('aria-expanded', String(open)); scrim.classList.toggle('on', open); if (open) $('a', rail)?.focus(); });
   scrim.addEventListener('click', () => { closeMenu(); if (drawerOpen()) closeDrawer(); });
 
+  // ---------------------------------------------------------------- collapsible rail (the preference is applied before paint by theme.js)
+  const railBtn = $('[data-rail-toggle]');
+  const railLabel = () => { const mini = root.dataset.rail === 'mini'; railBtn?.setAttribute('aria-pressed', String(mini)); railBtn?.setAttribute('aria-label', mini ? 'Expand navigation' : 'Collapse navigation'); railBtn?.setAttribute('title', mini ? 'Expand navigation' : 'Collapse navigation'); };
+  railBtn?.addEventListener('click', () => { const mini = root.dataset.rail !== 'mini'; if (mini) root.dataset.rail = 'mini'; else delete root.dataset.rail; store.set('ops-rail', mini ? 'mini' : null); railLabel(); });
+  railLabel();
+  // On narrow screens the section tabs scroll sideways; keep the current one in view.
+  $('.section-tabs [aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+
+  // ---------------------------------------------------------------- filters: apply on change, remember the last view per page
+  $$('form[data-autosubmit]').forEach((form) => {
+    form.addEventListener('change', (e) => { if (e.target.matches('select')) form.requestSubmit(); });
+    const key = form.dataset.persist && `ops-filters:${form.dataset.persist}`;
+    if (!key) return;
+    // A bare visit restores the saved filters once; any explicit query (including Clear) replaces them.
+    if (location.search && location.search !== '?') store.set(key, location.search.replace(/([?&])inspect=[^&]*&?/, '$1').replace(/[?&]$/, '') || null);
+    else { const saved = store.get(key); if (saved && !sess.get(key + ':skip')) { location.replace(location.pathname + saved); return; } }
+    sess.set(key + ':skip', null);
+  });
+  document.addEventListener('click', (e) => { const c = e.target.closest('[data-clear-filters]'); if (c) { const key = `ops-filters:${c.dataset.clearFilters}`; store.set(key, null); sess.set(key + ':skip', '1'); } });
+
+  // ---------------------------------------------------------------- settings: old anchors (/settings#integrations) open the matching category
+  if (location.pathname === '/settings' && !location.search && location.hash) {
+    const row = document.getElementById(location.hash.slice(1)); const link = row && $('.setting-link', row); if (link) location.replace(link.href);
+  }
+
   // ---------------------------------------------------------------- confirmations and double-submit guard
   const dlg = $('#confirm');
   document.addEventListener('submit', (e) => {
@@ -139,7 +164,7 @@
     else if (e.key === 'Enter') { e.preventDefault(); go(sel); }
   });
   cmdk?.addEventListener('click', (e) => { if (e.target === cmdk) cmdk.close(); });
-  $('[data-cmdk]')?.addEventListener('click', openCmdk);
+  $$('[data-cmdk]').forEach((b) => b.addEventListener('click', openCmdk)); // rail search and the top-bar icon on narrow screens
   if (!/Mac|iPhone|iPad/.test(navigator.platform)) $$('.cmdk-btn kbd').forEach((k) => { k.textContent = 'Ctrl K'; });
 
   const typing = (el) => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
@@ -149,39 +174,32 @@
     if (e.key === 'Escape') {
       if (cmdk.open || dlg.open) return; // dialogs close themselves
       if (drawerOpen()) { e.preventDefault(); closeDrawer(); return; }
-      if (rail?.classList.contains('open')) { closeMenu(); menuBtn.focus(); return; }
-      const office = $('.office[data-focus]'); if (office) { unfocusRoom(); }
+      if (rail?.classList.contains('open')) { closeMenu(); menuBtn.focus(); }
     }
   });
 
-  // ---------------------------------------------------------------- office: view, filter, focus, keyboard
-  let filter = sess.get('ops-filter') || 'all'; let focusRoom = sess.get('ops-room');
+  // ---------------------------------------------------------------- office: view, filter, keyboard
+  let filter = sess.get('ops-filter') || 'all';
   function applyOffice() {
     const office = $('.office'); if (!office) return;
     office.dataset.filter = filter;
     $$('[data-filter-set]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.filterSet === filter)));
     $$('[data-view-set]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.viewSet === (root.dataset.view || 'office'))));
-    const room = focusRoom && $(`.room[data-room="${CSS.escape(focusRoom)}"]`, office);
-    if (room) { office.dataset.focus = focusRoom; $$('.room', office).forEach((r) => { r.classList.toggle('is-focus', r === room); $('.room-focus', r)?.setAttribute('aria-pressed', String(r === room)); }); }
-    else { delete office.dataset.focus; $$('.room', office).forEach((r) => { r.classList.remove('is-focus'); $('.room-focus', r)?.setAttribute('aria-pressed', 'false'); }); }
-    const un = $('[data-unfocus]'); if (un) un.hidden = !room;
     observeOffice(office);
   }
-  function unfocusRoom() { focusRoom = null; sess.set('ops-room', null); applyOffice(); }
   document.addEventListener('click', (e) => {
     const v = e.target.closest('[data-view-set]'); if (v) { const view = v.dataset.viewSet; if (view === 'directory') root.dataset.view = view; else delete root.dataset.view; store.set('ops-view', view === 'directory' ? view : null); applyOffice(); return; }
-    const f = e.target.closest('[data-filter-set]'); if (f) { filter = f.dataset.filterSet; sess.set('ops-filter', filter); applyOffice(); return; }
-    const r = e.target.closest('[data-focus-room]'); if (r) { focusRoom = focusRoom === r.dataset.focusRoom ? null : r.dataset.focusRoom; sess.set('ops-room', focusRoom); applyOffice(); if (focusRoom) $(`.room[data-room="${CSS.escape(focusRoom)}"] .desk`)?.focus(); return; }
-    if (e.target.closest('[data-unfocus]')) unfocusRoom();
+    const f = e.target.closest('[data-filter-set]'); if (f) { filter = f.dataset.filterSet; sess.set('ops-filter', filter); applyOffice(); }
   });
+  // Arrow keys move seat to seat; up and down move between rooms.
   document.addEventListener('keydown', (e) => {
-    const desk = e.target.closest?.('.office .desk'); if (!desk || !['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    const seat = e.target.closest?.('.office .seat'); if (!seat || !['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
     const visible = (el) => el.offsetParent !== null;
-    const desks = $$('.office .desk').filter(visible);
-    const i = desks.indexOf(desk); let next;
-    if (e.key === 'ArrowRight') next = desks[i + 1]; else if (e.key === 'ArrowLeft') next = desks[i - 1];
-    else if (e.key === 'Home') next = desks[0]; else if (e.key === 'End') next = desks.at(-1);
-    else { const rooms = $$('.office .room').filter(visible); const ri = rooms.indexOf(desk.closest('.room')); const target = rooms[ri + (e.key === 'ArrowDown' ? 1 : -1)]; next = target && $$('.desk', target).find(visible); }
+    const seats = $$('.office .seat').filter(visible);
+    const i = seats.indexOf(seat); let next;
+    if (e.key === 'ArrowRight') next = seats[i + 1]; else if (e.key === 'ArrowLeft') next = seats[i - 1];
+    else if (e.key === 'Home') next = seats[0]; else if (e.key === 'End') next = seats.at(-1);
+    else { const rooms = $$('.office .room').filter(visible); const ri = rooms.indexOf(seat.closest('.room')); const target = rooms[ri + (e.key === 'ArrowDown' ? 1 : -1)]; next = target && $$('.seat', target).find(visible); }
     if (next) { e.preventDefault(); next.focus(); }
   });
   // Decorative loops pause when the tab is hidden or the office is off-screen.
