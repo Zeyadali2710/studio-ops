@@ -29,7 +29,7 @@ export interface ModelJob {
 }
 export interface ModelResult { text: string; costUsd: number; tokensIn: number; tokensOut: number; model: string }
 
-export interface ModelProvider { id: string; family: string; available(): Promise<boolean>; run(job: ModelJob): Promise<ModelResult> }
+export interface ModelProvider { id: string; family: string; textOnly?: boolean; available(): Promise<boolean>; run(job: ModelJob): Promise<ModelResult> }
 
 /** Workers get an allow-listed environment: never the ops DB URL, provider keys of other services, or deploy credentials (spec §4). */
 export function workerEnv(extra: Record<string, string> = {}): Record<string, string> {
@@ -134,6 +134,43 @@ export function ollama(url = process.env.OLLAMA_URL ?? 'http://127.0.0.1:11434')
   };
 }
 
+/** Short names the routing table and CLI use, mapped to API ids. USD per million tokens [in, out] (prompts over 100K tokens on Haiku cost more; Ops prompts are far smaller). */
+const API_MODELS: Record<string, { id: string; usd: [number, number] }> = {
+  haiku: { id: 'claude-haiku-5-5', usd: [0.1, 0.5] }, sonnet: { id: 'claude-sonnet-5-5', usd: [2, 10] }, opus: { id: 'claude-opus-5-5', usd: [4, 20] },
+};
+/** Anthropic Messages API on its own key (OPS_ANTHROPIC_API_KEY, separate workspace with a Console spend cap). Text only: no tools, so jobs that need tools skip it. */
+export function anthropicApi(): ModelProvider {
+  return {
+    id: 'anthropic-api', family: 'anthropic', textOnly: true,
+    async available() { return !!process.env.OPS_ANTHROPIC_API_KEY; },
+    async run(job) {
+      const m = API_MODELS[job.model] ?? Object.values(API_MODELS).find((x) => x.id === job.model);
+      if (!m) throw new Error(`anthropic-api: unknown model ${job.model}`);
+      const res = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: { 'x-api-key': process.env.OPS_ANTHROPIC_API_KEY!, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+        // ponytail: non-streaming at 16K max_tokens; Ops calls are short structured answers. Effort kept low to hold the cap.
+        body: JSON.stringify({ model: m.id, max_tokens: 16000, output_config: { effort: job.model === 'haiku' ? 'low' : 'medium' }, ...(job.system ? { system: job.system } : {}), messages: [{ role: 'user', content: job.prompt }] }),
+        signal: AbortSignal.any([AbortSignal.timeout(job.timeoutMs ?? 5 * 60_000), ...(job.signal ? [job.signal] : [])]),
+      });
+      const body = await res.text();
+      if (!res.ok) {
+        // Rate limit, overload, a spent workspace cap or credit balance all read as "limited": fall back, retry later.
+        if (res.status === 429 || res.status === 529 || LIMIT_RE.test(body)) {
+          const retry = Number(res.headers.get('retry-after'));
+          throw new ProviderLimited('anthropic-api', retry > 0 ? new Date(Date.now() + retry * 1000) : null, body.slice(0, 300));
+        }
+        if (res.status === 401 || res.status === 403 || res.status >= 500) throw new ProviderDown('anthropic-api', `HTTP ${res.status} ${body.slice(0, 200)}`);
+        throw new Error(`anthropic-api HTTP ${res.status}: ${body.slice(0, 300)}`);
+      }
+      const j = JSON.parse(body) as { content: { type: string; text?: string }[]; stop_reason: string; usage: { input_tokens: number; output_tokens: number } };
+      if (j.stop_reason === 'refusal') throw new Error(`anthropic-api refused ${job.model}`);
+      const { input_tokens: tin, output_tokens: tout } = j.usage;
+      return { text: j.content.filter((b) => b.type === 'text').map((b) => b.text).join(''), costUsd: (tin * m.usd[0] + tout * m.usd[1]) / 1e6, tokensIn: tin, tokensOut: tout, model: job.model };
+    },
+  };
+}
+
 /** Deterministic provider for tests and acceptance scenarios. `script` decides each response. */
 export function fakeProvider(id: string, family: string, script: (job: ModelJob, call: number) => Promise<ModelResult> | ModelResult): ModelProvider & { calls: ModelJob[] } {
   const calls: ModelJob[] = [];
@@ -145,13 +182,15 @@ export function fakeProvider(id: string, family: string, script: (job: ModelJob,
 const registry = new Map<string, ModelProvider>();
 export function registerProvider(p: ModelProvider) { registry.set(p.id, p); }
 export function clearProviders() { registry.clear(); }
-export function registerDefaultProviders() { for (const p of [claudeCli(), codexCli(), ollama()]) registerProvider(p); }
+export function registerDefaultProviders() { for (const p of [claudeCli(), anthropicApi(), codexCli(), ollama()]) registerProvider(p); }
 
 export interface Candidate { provider: string; model: string }
 export const DEFAULT_ROUTING: Record<string, Candidate[]> = {
-  local: [{ provider: 'ollama', model: 'llama3.2:3b' }, { provider: 'claude-cli', model: 'haiku' }],
-  fast: [{ provider: 'claude-cli', model: 'haiku' }, { provider: 'codex-cli', model: 'default' }],
-  strong: [{ provider: 'claude-cli', model: 'sonnet' }, { provider: 'codex-cli', model: 'default' }],
+  // Small high-volume work goes to the API key first so the subscription allowance is kept for coding and review.
+  local: [{ provider: 'ollama', model: 'llama3.2:3b' }, { provider: 'anthropic-api', model: 'haiku' }, { provider: 'claude-cli', model: 'haiku' }],
+  fast: [{ provider: 'anthropic-api', model: 'haiku' }, { provider: 'claude-cli', model: 'haiku' }, { provider: 'codex-cli', model: 'default' }],
+  // Subscription first; the API key is only a text-only fallback when the subscription is rate limited.
+  strong: [{ provider: 'claude-cli', model: 'sonnet' }, { provider: 'anthropic-api', model: 'sonnet' }, { provider: 'codex-cli', model: 'default' }],
   critical: [{ provider: 'claude-cli', model: 'opus' }, { provider: 'codex-cli', model: 'default' }],
 };
 /** Estimated reservation per call, AUD cents; settled to actual after the call. */
@@ -202,6 +241,7 @@ export async function callModel<T = string>(sql: Sql, l: Lease, s: CallSpec<T>):
   const log: unknown[] = [];
   for (const c of eligible) {
     const p = registry.get(c.provider)!;
+    if (p.textOnly && s.allowedTools?.length) { log.push({ provider: c.provider, model: c.model, outcome: 'skipped_needs_tools' }); continue; }
     let prompt = s.prompt;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
