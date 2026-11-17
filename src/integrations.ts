@@ -26,13 +26,19 @@ export function journal(sql: Sql, channel: string): ActionProvider {
   };
 }
 
+/** Our `template` is an internal slug (support-ack@1); Resend's own `template` field means something else, so it is never forwarded. */
+export function resendBody(from: string, payload: Record<string, unknown>) {
+  const { template: _internal, subject, ...rest } = payload;
+  return { from, subject: typeof subject === 'string' && subject ? subject : 'Your message to Studio Support', ...rest };
+}
+
 /** Resend honours Idempotency-Key for 24h: re-sending the same key returns the original email, which is our lookup. */
 export function resend(apiKey: string, from: string): ActionProvider {
   const post = async (payload: Record<string, unknown>, key: string) => {
     if (typeof payload.to !== 'string' || !payload.to.trim()) throw new PermanentError('resend recipient is missing');
     let res: Response;
     try {
-      res = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify({ from, ...payload }), signal: AbortSignal.timeout(15_000) });
+      res = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify(resendBody(from, payload)), signal: AbortSignal.timeout(15_000) });
     } catch (e) { throw new AmbiguousError(`resend: ${(e as Error).message.replaceAll(apiKey, '[redacted]')}`); }
     if (res.status >= 500) throw new AmbiguousError(`resend HTTP ${res.status}`);
     if (!res.ok) {
