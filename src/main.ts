@@ -13,7 +13,7 @@ import { randomBytes } from 'node:crypto';
 import { connect } from './db.ts';
 import { bootstrap } from './bootstrap.ts';
 import { registerDefaultProviders } from './agents.ts';
-import { registerEngineering } from './engineering.ts';
+import { registerEngineering, sweepWorkspaces } from './engineering.ts';
 import { registerDepartments } from './departments.ts';
 import { registerAdvisor } from './advisor.ts';
 import { runSupervisor, runWorker, workerId } from './supervisor.ts';
@@ -66,6 +66,13 @@ async function main() {
   if (mode === 'all') {
     for (let i = 0; i < Number(process.env.OPS_DEPT_WORKERS ?? 3); i++) tasks.push(runWorker(sql, { id: workerId(`dept-${i}`), kind: 'department', stopSignal: stop.signal }));
     for (let i = 0; i < Number(process.env.OPS_CODING_WORKERS ?? 1); i++) tasks.push(runWorker(sql, { id: workerId(`coding-${i}`), kind: 'coding', stopSignal: stop.signal, leaseSeconds: 300 }));
+  }
+  if (mode === 'worker' && args.includes('--coding')) {
+    // Workspaces are owned by the coding worker's user (mode 700), so only this process can remove them.
+    const sweep = () => void sweepWorkspaces(sql).catch((e) => console.error('[workspace sweep]', (e as Error).message));
+    sweep();
+    const timer = setInterval(sweep, 15 * 60_000);
+    stop.signal.addEventListener('abort', () => clearInterval(timer));
   }
   if (mode === 'worker') tasks.push(runWorker(sql, { id: workerId(args.includes('--coding') ? 'coding-x' : 'dept-x'), kind: args.includes('--coding') ? 'coding' : 'department', stopSignal: stop.signal, leaseSeconds: args.includes('--coding') ? 300 : 120 }));
 }
