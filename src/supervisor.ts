@@ -16,6 +16,7 @@ import { syncStripe } from './stripe.ts';
 import { githubConfigured } from './github.ts';
 import { reconcileEngineeringPullRequests } from './engineering-reconcile.ts';
 import { purgeCustomerContent } from './retention.ts';
+import { sweepWorkspaces } from './engineering.ts';
 
 export interface Ctx {
   sql: Sql; lease: Lease; wo: Lease['wo']; signal: AbortSignal;
@@ -183,6 +184,7 @@ export async function runSupervisor(sql: Sql, stop?: AbortSignal): Promise<void>
       if (tick % 86_400 === 0 && process.env.STRIPE_RESTRICTED_KEY) void syncStripe(sql, { onlyIfOlderThanMs: 86_400_000 }).catch(() => {});
       if (tick % 86_400 === 0) void purgeCustomerContent(sql, { reason: 'retention' }).catch((e) => console.error('[retention]', (e as Error).message));
       if (tick % 900 === 0) await sweepHandoffs(sql);
+      if (tick % 900 === 0) void sweepWorkspaces(sql).catch((e) => console.error('[workspace sweep]', (e as Error).message));
     } catch (e) {
       console.error('[supervisor]', (e as Error).message);
     }

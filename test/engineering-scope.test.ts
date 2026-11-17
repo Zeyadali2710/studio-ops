@@ -29,3 +29,14 @@ test('ignored install output is filtered while real tracked out-of-scope edits r
   assert.deepEqual(changed, ['docs/design/spec.md']);
   assert.deepEqual(outOfScope(changed, ['owned/']), ['docs/design/spec.md']);
 });
+
+import { workspaceDone, WORKSPACE_MIN_AGE_MS } from '../src/engineering.ts';
+test('workspace sweep: only old workspaces of cases that left the pipeline with no active work orders', () => {
+  const old = WORKSPACE_MIN_AGE_MS + 1;
+  assert.equal(workspaceDone(old, 'done', 0), true);
+  assert.equal(workspaceDone(old, 'blocked', 0), true);
+  assert.equal(workspaceDone(old, 'in_review', 0), false); // review/QA/release still read it
+  assert.equal(workspaceDone(old, 'verified', 0), false);
+  assert.equal(workspaceDone(old, 'done', 1), false);       // a retry or later stage is queued
+  assert.equal(workspaceDone(1000, 'done', 0), false);      // too fresh
+});

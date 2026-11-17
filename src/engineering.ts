@@ -170,6 +170,29 @@ export async function prepareWorkspace(repo: RepoConfig, woId: string, branch: s
   return ws;
 }
 
+/** Review, QA and release read a work order's workspace, so it is only disposable once its case has left the pipeline. */
+const IN_FLIGHT = ['scheduled', 'in_review', 'verified'];
+export const WORKSPACE_MIN_AGE_MS = 6 * 3600_000;
+export function workspaceDone(ageMs: number, caseStatus: string, activeWorkOrders: number): boolean {
+  return ageMs > WORKSPACE_MIN_AGE_MS && !IN_FLIGHT.includes(caseStatus) && activeWorkOrders === 0;
+}
+/** Each clone is ~1 GB and ~80K files; unswept they exhausted CT106's inodes on 17 Nov 2026. */
+export async function sweepWorkspaces(sql: Sql): Promise<number> {
+  const root = workspaceRoot();
+  if (!existsSync(root)) return 0;
+  let removed = 0;
+  for (const name of readdirSync(root)) {
+    const id = name.match(/^([0-9a-f-]{36})-t\d+$/)?.[1];
+    if (!id) continue;
+    const dir = join(root, name);
+    const [r] = await sql<{ status: string; active: number }[]>`SELECT c.status, (SELECT count(*)::int FROM work_orders o WHERE o.case_id = w.case_id AND o.status IN ('queued','leased','waiting','blocked')) AS active
+      FROM work_orders w JOIN cases c ON c.id = w.case_id WHERE w.id = ${id}`;
+    // ponytail: a directory with no matching work order is left alone; add an orphan age cutoff if one ever appears.
+    if (r && workspaceDone(Date.now() - statSync(dir).mtimeMs, r.status, r.active)) { rmSync(dir, { recursive: true, force: true }); removed++; }
+  }
+  return removed;
+}
+
 export async function changedFiles(ws: string, base: string): Promise<string[]> {
   // The workspace branches from upstream/<base> (the real remote), whose local namesake can be many commits behind; compare against the same ref or every upstream change looks like the worker's.
   const committed = await git(ws, `diff --no-renames --name-only ${await resolveBase(ws, base)}...HEAD`).catch(() => '');
