@@ -105,6 +105,20 @@ test('founder pause works through the dashboard and is audited', async () => {
   assert.match(page.body, /Paused by the founder/);
 });
 
+test('founder can confirm and clear an external integration with a required note', async () => {
+  const { cookie, csrf } = await signIn('founder');
+  const confirm = await app.inject({ method: 'POST', url: '/integrations/uptime-monitor/confirm', payload: `csrf=${csrf}&note=${encodeURIComponent('Uptime Kuma on studio-lab watches /ready')}`, headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' } });
+  assert.equal(confirm.statusCode, 303);
+  const [set] = await sql<{ status: string; last_success_at: Date; cursor: { founderConfirmation: { note: string } } }[]>`SELECT status, last_success_at, cursor FROM integrations WHERE id = 'uptime-monitor'`;
+  assert.equal(set!.status, 'ok'); assert.ok(set!.last_success_at); assert.equal(set!.cursor.founderConfirmation.note, 'Uptime Kuma on studio-lab watches /ready');
+  const page = await app.inject({ method: 'GET', url: '/settings?tab=integrations', headers: { cookie } });
+  assert.match(page.body, /Confirmed by founder: Uptime Kuma on studio-lab watches \/ready/);
+  const clear = await app.inject({ method: 'POST', url: '/integrations/uptime-monitor/clear', payload: `csrf=${csrf}`, headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' } });
+  assert.equal(clear.statusCode, 303);
+  const [cleared] = await sql<{ status: string; cursor: Record<string, unknown> }[]>`SELECT status, cursor FROM integrations WHERE id = 'uptime-monitor'`;
+  assert.equal(cleared!.status, 'not_configured'); assert.equal(cleared!.cursor.founderConfirmation, undefined);
+});
+
 test('audit CSV neutralises spreadsheet formulas', async () => {
   const { cookie } = await signIn('founder');
   await sql`INSERT INTO audit (actor, action, result) VALUES ('=HYPERLINK("x")', 'test', 'ok')`;

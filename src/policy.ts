@@ -46,10 +46,14 @@ const matches = (pattern: string, tool: string) => pattern === tool || (pattern.
 
 export interface AuthzRequest {
   role: string; department: string; tool: string; env: string;
-  resource?: { repo?: string; template?: string; paths?: string[] };
+  resource?: { repo?: string; template?: string; paths?: string[]; implementerFamily?: string };
   amountCents?: number;
 }
 export type AuthzResult = { ok: true; policy: PolicyRow } | { ok: false; reason: string; proposed?: PolicyRow };
+
+export function approvalMatchesRequest(d: { kind: string; action_digest: string; work_order_id: string | null; proposed_action: { tool?: unknown } }, workOrderId: string, tool: string, actionDigest: string): boolean {
+  return d.kind === 'policy_exception' && d.action_digest === actionDigest && d.work_order_id === workOrderId && d.proposed_action.tool === tool;
+}
 
 export async function authorize(tx: Tx, q: AuthzRequest): Promise<AuthzResult> {
   const [role] = await tx<{ tools: string[]; seniority: string; paused: boolean }[]>`SELECT tools, seniority, paused FROM roles WHERE id = ${q.role}`;
@@ -83,6 +87,8 @@ function scopeFits(p: PolicyRow, q: AuthzRequest, seniority: string): boolean {
   if (!s.repos && q.resource?.repo === 'studio-ops' && p.name !== 'automation-self-change' && q.tool === 'repo.write.owned') return false;
   if (s.templates && !(q.resource?.template && s.templates.includes(q.resource.template))) return false;
   const paths = q.resource?.paths ?? [];
+  const aiPaths = paths.filter((f) => f.startsWith('ai/'));
+  if (aiPaths.length && (q.resource?.implementerFamily !== 'anthropic' || aiPaths.some((f) => !['ai/TASKS.md', 'ai/CHANGELOG.md'].includes(f)))) return false;
   if (s.excludePaths && paths.some((f) => s.excludePaths.some((x: string) => f.startsWith(x)))) return false;
   if (seniority === 'junior' && p.limits?.juniorForbiddenPaths && paths.some((f) => p.limits.juniorForbiddenPaths.some((x: string) => f.startsWith(x)))) return false;
   if (p.limits?.maxFilesPerTask && paths.length > p.limits.maxFilesPerTask) return false;
@@ -117,7 +123,10 @@ export async function useTool<T>(sql: Sql, l: Lease, tool: string, req: Omit<Aut
   const actionDigest = digest({ tool, action: req.action, resource: req.resource ?? null, env: req.env });
   const r = await authorize(sql, q);
   if (!r.ok) {
-    const [approved] = await sql<{ id: string }[]>`SELECT id FROM decisions WHERE action_digest = ${actionDigest} AND status = 'approved' AND expires_at > now()`;
+    const approved = (await sql<{ id: string; kind: string; action_digest: string; work_order_id: string | null; proposed_action: { tool?: unknown } }[]>`
+      SELECT id, kind, action_digest, work_order_id, proposed_action FROM decisions
+      WHERE action_digest = ${actionDigest} AND status = 'approved' AND expires_at > now()`)
+      .find((d) => approvalMatchesRequest(d, l.wo.id, tool, actionDigest));
     if (!approved) {
       await audit(sql, { actor: l.wo.role, action: `tool.${tool}`, result: r.proposed ? 'needs_decision' : 'denied', workOrderId: l.wo.id, caseId: l.wo.case_id, resource: JSON.stringify(req.resource ?? {}), detail: { reason: r.reason } });
       if (r.proposed) {
@@ -143,16 +152,22 @@ export interface DecisionSpec {
   kind: string; title: string; action: Record<string, unknown>; digest?: string; impact: string; evidence: unknown[];
   caseId?: string | null; workOrderId?: string | null; requestedBy: string; expiresInHours?: number;
 }
-/** One pending decision per action digest; re-requesting returns the existing one. */
+/** One pending decision per action digest and requesting work order; re-requesting returns that decision. */
 export async function requestDecision(tx: Tx, d: DecisionSpec): Promise<string> {
   const dg = d.digest ?? digest(d.action);
-  const [existing] = await tx<{ id: string }[]>`SELECT id FROM decisions WHERE action_digest = ${dg} AND status = 'pending'`;
+  const [existing] = await tx<{ id: string }[]>`SELECT id FROM decisions WHERE action_digest = ${dg} AND work_order_id IS NOT DISTINCT FROM ${d.workOrderId ?? null} AND status = 'pending'`;
   if (existing) return existing.id;
-  const [row] = await tx<{ id: string }[]>`INSERT INTO decisions (kind, title, proposed_action, action_digest, impact, evidence, case_id, work_order_id, requested_by, expires_at)
-    VALUES (${d.kind}, ${d.title}, ${tx.json(d.action as never)}, ${dg}, ${d.impact}, ${tx.json(d.evidence as never)}, ${d.caseId ?? null}, ${d.workOrderId ?? null},
-            ${d.requestedBy}, now() + make_interval(hours => ${d.expiresInHours ?? 72}))
-    ON CONFLICT (action_digest) WHERE status = 'pending' DO NOTHING RETURNING id`;
-  const id = row?.id ?? (await tx<{ id: string }[]>`SELECT id FROM decisions WHERE action_digest = ${dg} AND status = 'pending'`)[0]!.id;
+  const insert = d.workOrderId
+    ? tx<{ id: string }[]>`INSERT INTO decisions (kind, title, proposed_action, action_digest, impact, evidence, case_id, work_order_id, requested_by, expires_at)
+        VALUES (${d.kind}, ${d.title}, ${tx.json(d.action as never)}, ${dg}, ${d.impact}, ${tx.json(d.evidence as never)}, ${d.caseId ?? null}, ${d.workOrderId},
+                ${d.requestedBy}, now() + make_interval(hours => ${d.expiresInHours ?? 72}))
+        ON CONFLICT (action_digest, work_order_id) WHERE status = 'pending' DO NOTHING RETURNING id`
+    : tx<{ id: string }[]>`INSERT INTO decisions (kind, title, proposed_action, action_digest, impact, evidence, case_id, work_order_id, requested_by, expires_at)
+        VALUES (${d.kind}, ${d.title}, ${tx.json(d.action as never)}, ${dg}, ${d.impact}, ${tx.json(d.evidence as never)}, ${d.caseId ?? null}, NULL,
+                ${d.requestedBy}, now() + make_interval(hours => ${d.expiresInHours ?? 72}))
+        ON CONFLICT (action_digest) WHERE status = 'pending' AND work_order_id IS NULL DO NOTHING RETURNING id`;
+  const [row] = await insert;
+  const id = row?.id ?? (await tx<{ id: string }[]>`SELECT id FROM decisions WHERE action_digest = ${dg} AND work_order_id IS NOT DISTINCT FROM ${d.workOrderId ?? null} AND status = 'pending'`)[0]!.id;
   await audit(tx, { actor: d.requestedBy, action: 'decision.requested', result: 'pending', caseId: d.caseId, workOrderId: d.workOrderId, detail: { decision: id, kind: d.kind } });
   return id;
 }

@@ -20,20 +20,25 @@ export interface ActionProvider {
 
 export interface ActionSpec { key: string; kind: string; target: string; payload: Record<string, unknown>; workOrderId?: string | null; caseId?: string | null; actor: string }
 export interface ActionResult { ref: string; duplicate: boolean; reconciled: boolean }
+export const resendWindowOpen = (createdAt: Date, now = new Date()) => now.getTime() - createdAt.getTime() < 24 * 60 * 60_000;
 
-export async function performAction(sql: Sql, a: ActionSpec, p: ActionProvider): Promise<ActionResult> {
+export async function performAction(sql: Sql, a: ActionSpec, p: ActionProvider, now = new Date()): Promise<ActionResult> {
   const hash = digest(a.payload);
   await sql`INSERT INTO actions (idempotency_key, work_order_id, case_id, kind, target, payload_hash, payload)
     VALUES (${a.key}, ${a.workOrderId ?? null}, ${a.caseId ?? null}, ${a.kind}, ${a.target}, ${hash}, ${sql.json(a.payload as never)})
     ON CONFLICT (idempotency_key) DO NOTHING`;
   // One worker holds the work order's lease, so one writer per key; no row lock needed.
-  const [cur] = await sql<{ id: string; state: string; provider_ref: string | null; payload_hash: string; attempts: number }[]>`
-    SELECT id, state, provider_ref, payload_hash, attempts FROM actions WHERE idempotency_key = ${a.key}`;
+  const [cur] = await sql<{ id: string; state: string; provider_ref: string | null; payload_hash: string; attempts: number; created_at: Date }[]>`
+    SELECT id, state, provider_ref, payload_hash, attempts, created_at FROM actions WHERE idempotency_key = ${a.key}`;
   if (cur!.payload_hash !== hash) throw new PermanentError(`action ${a.key} reused with a different payload`);
   if (cur!.state === 'confirmed') return { ref: cur!.provider_ref!, duplicate: true, reconciled: false };
 
   // pending with attempts > 0 means a previous worker may have sent and crashed: reconcile first.
   if (cur!.state === 'ambiguous' || (cur!.state === 'pending' && cur!.attempts > 0)) {
+    if (p.name === 'resend' && cur!.state === 'ambiguous' && !resendWindowOpen(cur!.created_at, now)) {
+      await sql`UPDATE actions SET reconciliation = 'idempotency window expired; awaiting provider-list reconciliation; not resent', updated_at = ${now} WHERE id = ${cur!.id}`;
+      throw new AmbiguousError('idempotency window expired; awaiting provider-list reconciliation; not resent');
+    }
     const found = await p.lookup(a.key);
     if (found) {
       await sql`UPDATE actions SET state = 'confirmed', provider_ref = ${found.ref}, reconciliation = 'found at provider; not resent', updated_at = now() WHERE id = ${cur!.id}`;

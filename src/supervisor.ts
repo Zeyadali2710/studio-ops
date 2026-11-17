@@ -11,7 +11,7 @@ import { runDueSchedules } from './scheduler.ts';
 import { callModel, NoProvider, InvalidOutput, TIER_ESTIMATE_CENTS, type CallSpec, type CallResult } from './agents.ts';
 import { useTool, NeedsDecision, ToolDenied, reserve, settle, budgetStatus, type AuthzRequest } from './policy.ts';
 import { DEPARTMENTS, RESERVE_DEPARTMENTS } from './org.ts';
-import { runIntegrationProbes } from './integrations.ts';
+import { reconcileResendAmbiguous, runIntegrationProbes } from './integrations.ts';
 import { syncStripe } from './stripe.ts';
 import { githubConfigured } from './github.ts';
 import { reconcileEngineeringPullRequests } from './engineering-reconcile.ts';
@@ -178,6 +178,7 @@ export async function runSupervisor(sql: Sql, stop?: AbortSignal): Promise<void>
         void runIntegrationProbes(sql);
         if (githubConfigured()) void reconcileEngineeringPullRequests(sql).catch((e) => console.error('[github reconcile]', (e as Error).message));
       }
+      if (tick % 3600 === 0 && process.env.RESEND_API_KEY) void runResendReconciliationHourly(sql).catch((e) => console.error('[resend reconcile]', (e as Error).message));
       if (tick % 86_400 === 0 && process.env.STRIPE_RESTRICTED_KEY) void syncStripe(sql, { onlyIfOlderThanMs: 86_400_000 }).catch(() => {});
       if (tick % 900 === 0) await sweepHandoffs(sql);
     } catch (e) {
@@ -186,6 +187,17 @@ export async function runSupervisor(sql: Sql, stop?: AbortSignal): Promise<void>
     tick++;
     await sleep(1000, stop);
   }
+}
+
+/** Database gate keeps restarts from calling Resend more than once an hour. */
+export async function runResendReconciliationHourly(sql: Sql): Promise<void> {
+  if (!process.env.RESEND_API_KEY) return;
+  const [claimed] = await sql`INSERT INTO heartbeats (component, status, detail) VALUES ('resend-reconcile', 'running', '{}')
+    ON CONFLICT (component) DO UPDATE SET at = now(), status = 'running'
+      WHERE heartbeats.at <= now() - interval '1 hour' RETURNING 1`;
+  if (!claimed) return;
+  await reconcileResendAmbiguous(sql);
+  await heartbeat(sql, 'resend-reconcile', 'ok');
 }
 
 /** Writes one heartbeat per department summarising its queue, so the dashboard can explain each state. */

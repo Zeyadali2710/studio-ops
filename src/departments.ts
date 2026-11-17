@@ -5,7 +5,8 @@
  */
 import { plural } from './ui.ts';
 import { z } from 'zod';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Sql } from './db.ts';
 import { audit, emit, getSetting, heartbeat, sha256 } from './db.ts';
 import { openCase, mutateCase, note, proposeHandoff, acceptHandoff, rejectHandoff, completeHandoff, sweepHandoffs, type CaseRow } from './cases.ts';
@@ -18,6 +19,7 @@ import { reconcile, forecast13w, forecast12m, valuation, type Line, type Assumpt
 import { DEPARTMENTS } from './org.ts';
 import { saveArtifact, sh, repos, varDir } from './engineering.ts';
 import { zonedParts } from './scheduler.ts';
+import { runEvaluation, type EvalCase } from './eval.ts';
 
 const hours = (n: number) => new Date(Date.now() + n * 3_600_000);
 
@@ -106,13 +108,19 @@ const Triage = z.object({
   urgency: z.enum(['P1', 'P2', 'P3']), language: z.string().default('en'),
 });
 
-function triageRules(topic: string, message: string): z.infer<typeof Triage> {
+export function triageRules(topic: string, message: string): z.infer<typeof Triage> {
   const m = message.toLowerCase();
   const category = /refund|compensat|unfair|complain|charged twice|overcharg|dispute/.test(m) ? 'complaint'
     : /crash|error|bug|broken|wrong|doesn.?t work|not working|shows|stuck/.test(m) ? 'bug'
     : /would be nice|feature|suggest|wish/.test(m) ? 'feedback' : 'question';
   const urgency = topic === 'payment' || /charged|can.?t (log|sign) in|lost/.test(m) ? 'P1' : category === 'bug' ? 'P2' : 'P3';
   return { category, summary: message.replace(/\S+@\S+/g, '[email]').replace(/\+?\d[\d\s]{7,}\d/g, '[phone]').slice(0, 400), urgency, language: 'en' };
+}
+
+export async function triageSupportMessage(topic: string, message: string,
+  provider?: (fallback: z.infer<typeof Triage>) => Promise<z.infer<typeof Triage>>): Promise<z.infer<typeof Triage>> {
+  const fallback = triageRules(topic, message);
+  return provider ? provider(fallback) : fallback;
 }
 
 /** Polls Studio's stored support_requests with an overlapping checkpoint so it recovers from outages (spec §10). */
@@ -161,7 +169,7 @@ async function supportTriage(ctx: Ctx): Promise<Record<string, unknown>> {
   if (!c || c.status !== 'open') return { summary: 'already triaged' };
   const message = String(c.data.message ?? '');
   const injection = INJECTION.test(message);
-  let t = triageRules(String(c.data.topic), message);
+  let t = await triageSupportMessage(String(c.data.topic), message);
   let by = 'rules';
   try {
     const r = await ctx.model({ label: 'triage', tier: 'fast', schema: Triage, allowedTools: [], permissionMode: 'plan',
@@ -602,7 +610,7 @@ async function knowledgeFreshness(ctx: Ctx): Promise<Record<string, unknown>> {
   const { sql } = ctx;
   const stale = await sql<{ slug: string; version: number }[]>`SELECT slug, version FROM knowledge WHERE status = 'approved' AND checked_at + make_interval(days => review_days) < now()`;
   for (const k of stale) await sql.begin((tx) => openCase(tx, { kind: 'knowledge', source: 'knowledge.freshness', sourceExternalId: `${k.slug}@${k.version}:${budgetPeriod()}`, department: 'knowledge', owner: 'kq.lead', title: `Stale knowledge: ${k.slug}@${k.version}`, nextAction: 'Re-verify against source', actor: 'kq.lead' }));
-  const integrations = await sql<{ id: string }[]>`SELECT id FROM integrations WHERE status = 'ok' AND last_success_at < now() - interval '1 day'`;
+  const integrations = await sql<{ id: string }[]>`SELECT id FROM integrations WHERE status = 'ok' AND last_success_at < now() - interval '1 day' AND NOT (cursor ? 'founderConfirmation')`;
   return { summary: `${stale.length} stale article(s); ${integrations.length} stale integration(s)`, staleIntegrations: integrations.map((i) => i.id) };
 }
 
@@ -612,8 +620,11 @@ async function knowledgeScorecards(ctx: Ctx): Promise<Record<string, unknown>> {
     SELECT w.role, count(r.*)::int runs, count(*) FILTER (WHERE r.outcome = 'succeeded')::int ok, COALESCE(sum(r.cost_cents),0)::int cost,
            count(*) FILTER (WHERE r.outcome = 'invalid_output')::int invalid
       FROM runs r JOIN work_orders w ON w.id = r.work_order_id WHERE r.started_at > now() - interval '30 days' GROUP BY w.role`;
-  await sql`INSERT INTO settings (key, value, updated_by) VALUES ('scorecards', ${sql.json(rows as never)}, 'kq.eval') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
-  return { summary: `${rows.length} role scorecard(s)` };
+  const cases = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'test', 'eval', 'cases.json'), 'utf8')) as EvalCase[];
+  const evaluation = await runEvaluation(cases);
+  const scorecard = { roles: rows, evaluation: { ...evaluation.scores, asOf: new Date().toISOString() } };
+  await sql`INSERT INTO settings (key, value, updated_by) VALUES ('scorecards', ${sql.json(scorecard as never)}, 'kq.eval') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
+  return { summary: `${rows.length} role scorecard(s); routing ${Math.round(evaluation.scores.routingAccuracy * 100)}%, false escalation ${Math.round(evaluation.scores.falseEscalationRate * 100)}%` };
 }
 
 // ---------------------------------------------------------------- executive

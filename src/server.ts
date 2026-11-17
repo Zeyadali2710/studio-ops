@@ -18,7 +18,7 @@ import { enqueue, requestCancel, resume } from './queue.ts';
 import { mutateCase, note } from './cases.ts';
 import { intakeSupport } from './departments.ts';
 import { DEPARTMENTS, ROLES } from './org.ts';
-import { touchIntegration } from './integrations.ts';
+import { clearIntegrationFounderConfirmation, confirmIntegrationByFounder, touchIntegration } from './integrations.ts';
 import { forecast13w, forecast12m, parseAssumptions, parseBankCsv } from './finance.ts';
 import { zonedParts } from './scheduler.ts';
 import { syncStripe } from './stripe.ts';
@@ -28,7 +28,7 @@ const FLASH: Record<string, string> = {
   approved: 'Decision approved. The waiting work resumes.', rejected: 'Decision rejected. The waiting work was cancelled.', policy: 'Policy approved. Matching routine work now runs without asking.',
   paused_all: 'Everything is paused. Monitoring stays on.', resumed_all: 'Everything resumed. Workers are claiming work again.',
   dept_paused: 'Department paused. Queued work is kept.', dept_resumed: 'Department resumed.', role_paused: 'Role paused. Its queued work is kept.', role_resumed: 'Role resumed.',
-  int_paused: 'Integration paused.', int_resumed: 'Integration resumed.', retried: 'Task requeued with a fresh attempt budget.', cancelled: 'Cancellation requested.',
+  int_paused: 'Integration paused.', int_resumed: 'Integration resumed.', int_confirmed: 'Integration marked as set up.', int_cleared: 'Founder confirmation cleared.', retried: 'Task requeued with a fresh attempt budget.', cancelled: 'Cancellation requested.',
   assigned: 'Case reassigned.', case_rejected: 'Proposal rejected; its work was cancelled.', case_approved: 'Approved. The planner will schedule it.', approved_all: 'All dependency requests approved.',
   case_retry: 'Retry requested. The planner will schedule a fresh attempt.', case_closed: 'Engineering case closed and its file reservations released.',
   linked: 'Cases linked.', planner: 'Planner queued.', budget: 'Monthly budget updated.', concurrency: 'Coding concurrency updated.', intake: 'Support case opened.',
@@ -239,9 +239,11 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   }, ['founder'], (req) => (req.params as any).op === 'pause' ? 'role_paused' : 'role_resumed'));
   app.post('/integrations/:id/:op', act(async (req, s) => {
     const { id, op } = req.params as { id: string; op: string };
+    if (op === 'confirm') { await confirmIntegrationByFounder(sql, id, String((req.body as any).note ?? ''), s.userId); return; }
+    if (op === 'clear') { await clearIntegrationFounderConfirmation(sql, id, s.userId); return; }
     await sql`UPDATE integrations SET paused = ${op === 'pause'} WHERE id = ${id}`;
     await audit(sql, { actor: s.userId, action: `integration.${op}`, result: 'ok', resource: id });
-  }, ['founder'], (req) => (req.params as any).op === 'pause' ? 'int_paused' : 'int_resumed'));
+  }, ['founder'], (req) => (req.params as any).op === 'confirm' ? 'int_confirmed' : (req.params as any).op === 'clear' ? 'int_cleared' : (req.params as any).op === 'pause' ? 'int_paused' : 'int_resumed'));
   app.post('/work-orders/:id/retry', act(async (req, s) => {
     const [w] = await sql`UPDATE work_orders SET attempts = 0 WHERE id = ${(req.params as any).id} AND status IN ('failed','blocked','waiting') RETURNING 1`;
     if (w) await resume(sql, (req.params as any).id, s.userId);

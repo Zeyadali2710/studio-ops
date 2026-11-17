@@ -14,7 +14,7 @@
     "departments": ["engineering"], "tools": ["repo.write.owned"], "environments": ["synthetic", "staging"],
     "resource_scope": {"branchPrefix": "ops/", "isolatedWorkspace": true},
     "limits": {"maxFilesPerTask": 25, "juniorForbiddenPaths": ["apps/api/src/payments/", "apps/api/src/auth/", "packages/db/src/migrations/"],
-               "codexForbiddenPaths": ["ai/"]},
+               "codexForbiddenPaths": ["ai/"], "claudeOnlyPaths": ["ai/TASKS.md", "ai/CHANGELOG.md"]},
     "required_evidence": ["checks", "diff-within-owned-files", "independent-review"],
     "rationale": "Spec §8 steps 3-8 and Studio AGENT_PROTOCOL: task branch in an isolated checkout, owned files only, independent review. Never commits to main."
   },

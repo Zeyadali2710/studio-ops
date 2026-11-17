@@ -17,7 +17,7 @@
  */
 import { plural } from './ui.ts';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { z } from 'zod';
@@ -123,6 +123,29 @@ async function importReviewed(repo: RepoConfig, i: { repo: string; bundle: strin
   return dir;
 }
 
+async function addStudioLedgerCommit(relRepo: string, branch: string, family: string, input: StudioLedgerInput): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), 'studio-ledger-'));
+  try {
+    await git(dir, 'init -q');
+    await git(dir, `fetch -q ${JSON.stringify(relRepo)} refs/ops/${branch}`);
+    await git(dir, 'checkout -q -b ledger FETCH_HEAD');
+    await git(dir, 'config user.email ops@studio.local');
+    await git(dir, 'config user.name "Studio Ops (Claude worker)"');
+    const taskPath = join(dir, 'ai', 'TASKS.md');
+    const changePath = join(dir, 'ai', 'CHANGELOG.md');
+    const next = studioLedgerUpdates(family, input, readFileSync(taskPath, 'utf8'), readFileSync(changePath, 'utf8'));
+    writeFileSync(taskPath, next.tasks); writeFileSync(changePath, next.changelog);
+    if ((await sh('git diff --quiet', dir)).code !== 0) {
+      await git(dir, 'add ai/TASKS.md ai/CHANGELOG.md');
+      const stamp = `${input.date}T00:00:00Z`;
+      const committed = await sh(`GIT_AUTHOR_DATE=${JSON.stringify(stamp)} GIT_COMMITTER_DATE=${JSON.stringify(stamp)} git commit -q -m ${JSON.stringify(`Record Studio Ops case ${input.id.slice(0, 8)}`)}`, dir);
+      if (committed.code !== 0) throw new Error(`git commit Studio ledger: ${committed.out.slice(0, 400)}`);
+      await git(dir, `push -q ${JSON.stringify(relRepo)} HEAD:refs/ops/${branch}`);
+    }
+    return git(dir, 'rev-parse HEAD');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
 export async function prepareWorkspace(repo: RepoConfig, woId: string, branch: string, base: string): Promise<string> {
   const ws = join(workspaceRoot(), woId);
   if (existsSync(join(ws, '.git'))) {
@@ -169,6 +192,38 @@ export async function executableChanges(ws: string, base: string, files: string[
 }
 
 export const outOfScope = (files: string[], owned: string[]) => files.filter((f) => !owned.some((o) => f === o || f.startsWith(o.endsWith('/') ? o : `${o}/`) || (o.endsWith('/') && f.startsWith(o))));
+
+export function engineeringOutOfScope(files: string[], owned: string[], family: string): string[] {
+  const ledger = family === 'anthropic' ? ['ai/TASKS.md', 'ai/CHANGELOG.md'] : [];
+  return outOfScope(files, [...owned, ...ledger]);
+}
+
+export interface StudioLedgerInput { id: string; title: string; outcome: string; reviewVerdict: string; checks: string[]; date: string }
+/** Pure, deterministic Studio ledger generation. The caller must never invoke it for a Codex-family implementation. */
+export function studioLedgerUpdates(family: string, input: StudioLedgerInput, tasks: string, changelog: string): { tasks: string; changelog: string } {
+  if (family !== 'anthropic') throw new ToolDenied('repo.write.owned', 'Codex-family work must not edit ai/');
+  const short = input.id.slice(0, 8);
+  const marker = `studio-ops:${short}`;
+  if (tasks.includes(marker) && changelog.includes(marker)) return { tasks, changelog };
+  const safe = (s: string) => s.replace(/[\r\n|]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const taskLine = `- OPS-${short.toUpperCase()} — ${safe(input.title)}: ${safe(input.outcome)} Review: ${safe(input.reviewVerdict)}. Checks: ${input.checks.map(safe).join('; ') || 'none recorded'}. <!-- ${marker} -->`;
+  const taskAnchor = '# Done (compact)';
+  const taskHeading = `## ${input.date} — Studio Ops`;
+  let nextTasks = tasks;
+  if (!tasks.includes(marker)) {
+    if (tasks.includes(taskHeading)) nextTasks = tasks.replace(taskHeading, `${taskHeading}\n\n${taskLine}`);
+    else if (tasks.includes(taskAnchor)) {
+      const paragraphEnd = tasks.indexOf('\n\n', tasks.indexOf(taskAnchor) + taskAnchor.length + 2);
+      const at = paragraphEnd < 0 ? tasks.length : paragraphEnd;
+      nextTasks = `${tasks.slice(0, at)}\n\n${taskHeading}\n\n${taskLine}${tasks.slice(at)}`;
+    } else nextTasks = `${tasks.trimEnd()}\n\n${taskHeading}\n\n${taskLine}\n`;
+  }
+  const changeRow = `| ${input.date} | **${safe(input.title)}** <!-- ${marker} --> | Studio Ops case ${short}; review ${safe(input.reviewVerdict)} | ${safe(input.outcome)} Checks: ${input.checks.map(safe).join('; ') || 'none recorded'}. |`;
+  const separator = '|---|---|---|---|';
+  const nextChangelog = changelog.includes(marker) ? changelog : changelog.includes(separator)
+    ? changelog.replace(separator, `${separator}\n${changeRow}`) : `${changelog.trimEnd()}\n${changeRow}\n`;
+  return { tasks: nextTasks, changelog: nextChangelog };
+}
 
 const q = (v: string) => `'${v.replace(/'/g, `'\\''`)}'`;
 /**
@@ -527,12 +582,14 @@ async function implement(ctx: Ctx): Promise<Record<string, unknown>> {
     });
     family = r.family; model = `${r.provider}/${r.model}`;
     const files = await changedFiles(ws, base);
-    const outside = outOfScope(files, owned);
+    const outside = engineeringOutOfScope(files, owned, family);
     if (outside.length) {
       await audit(sql, { actor: wo.role, action: 'scope.violation', result: 'denied', workOrderId: wo.id, caseId: wo.case_id, detail: { outside, owned } });
       await sh('git checkout -- . && git clean -fdq', ws);
       throw new ToolDenied('repo.write.owned', `out-of-scope write rejected: ${outside.join(', ')} (owned: ${owned.join(', ')})`);
     }
+    await ctx.tool('repo.write.owned', { env, resource: { repo: wo.scope.repo, paths: files, implementerFamily: family },
+      action: { case: wo.case_id, branch: wo.scope.branch, files, implementerFamily: family } }, async () => null);
     const tampered = await executableChanges(ws, base, files);
     if (tampered.length) {
       await audit(sql, { actor: wo.role, action: 'scope.violation', result: 'denied', workOrderId: wo.id, caseId: wo.case_id, detail: { tampered } });
@@ -632,7 +689,7 @@ Reply as JSON: {"verdict":"approve"|"changes_requested","findings":[{"severity":
     await note(tx, wo.case_id!, wo.role, 'review', reviewNote);
     if (approved) {
       await tx`UPDATE cases SET status = 'verified', next_action = 'Release: merge and staging deploy under policy', version = version + 1, data = data || ${tx.json({ review: reviewNote } as never)} WHERE id = ${wo.case_id}`;
-      await emit(tx, 'eng.task.verified', { caseId: wo.case_id, commit: wo.scope.commit, repo: wo.scope.repo, bundle, files: wo.scope.files, branch: wo.scope.branch, base: wo.scope.base }, wo.case_id);
+      await emit(tx, 'eng.task.verified', { caseId: wo.case_id, commit: wo.scope.commit, repo: wo.scope.repo, bundle, files: wo.scope.files, branch: wo.scope.branch, base: wo.scope.base, implementerFamily: wo.scope.implementerFamily }, wo.case_id);
     } else if (wo.scope.reviewRound < 3) {
       const findings = [...(qa.ok ? [] : [`QA re-run failed:\n${qa.results.at(-1)?.tail.slice(-1500)}`]), ...r.value.findings.map((f) => `[${f.severity}] ${f.file}${f.line ? `:${f.line}` : ''} ${f.issue}`)].join('\n');
       const [impl] = await tx<{ role: string; tier: string; budget_cents: number; mission: string; acceptance: unknown[] }[]>`SELECT role, tier, budget_cents, mission, acceptance FROM work_orders WHERE id = ${wo.parent_id}`;
@@ -665,7 +722,7 @@ export function mobileCompat(files: string[]): { target: string; ok: boolean; re
 
 async function releaseTask(ctx: Ctx): Promise<Record<string, unknown>> {
   const { sql, wo } = ctx;
-  const i = wo.input as { caseId: string; commit: string; repo: string; bundle?: string; files: string[]; branch: string; base: string };
+  const i = wo.input as { caseId: string; commit: string; repo: string; bundle?: string; files: string[]; branch: string; base: string; implementerFamily?: string };
   const all = await repos(sql);
   const repo = all[i.repo]!;
   if (!i.bundle) throw new ToolDenied('release', 'verified before OPS-INFRA-02: no reviewed bundle; re-run review for this case');
@@ -694,7 +751,17 @@ async function releaseTask(ctx: Ctx): Promise<Record<string, unknown>> {
     const [c] = await sql<CaseRow[]>`SELECT * FROM cases WHERE id = ${i.caseId}`;
     const review = c!.data.review ?? {};
     const evidence = await sql<{ kind: string; sha256: string }[]>`SELECT kind, sha256 FROM artifacts WHERE case_id = ${i.caseId} ORDER BY created_at`;
-    const pr = await ctx.tool('pr.open', { env: repo.env, resource: { repo: i.repo, paths: i.files }, action: { branch: i.branch, commit: i.commit }, impact: `Open a pull request for ${i.branch}` }, async () => {
+    const [implementation] = await sql<{ checks: string[]; outcome: string | null; finished_at: Date | null }[]>`SELECT scope->'checks' AS checks, result->>'summary' AS outcome, finished_at FROM work_orders WHERE case_id = ${i.caseId} AND kind = 'eng.implement' ORDER BY created_at DESC LIMIT 1`;
+    let releaseCommit = i.commit;
+    let releaseFiles = [...i.files];
+    if (i.implementerFamily === 'anthropic') {
+      releaseCommit = await addStudioLedgerCommit(relRepo, i.branch, 'anthropic', {
+        id: i.caseId, title: c!.title, outcome: implementation?.outcome ?? 'verified and approved for merge', reviewVerdict: String(review.verdict ?? 'approved'),
+        checks: implementation?.checks ?? [], date: (implementation?.finished_at ?? c!.created_at).toISOString().slice(0, 10),
+      });
+      releaseFiles = [...new Set([...releaseFiles, 'ai/TASKS.md', 'ai/CHANGELOG.md'])];
+    }
+    const pr = await ctx.tool('pr.open', { env: repo.env, resource: { repo: i.repo, paths: releaseFiles, implementerFamily: i.implementerFamily }, action: { branch: i.branch, commit: releaseCommit }, impact: `Open a pull request for ${i.branch}` }, async () => {
       const token = await installationToken(gr);
       await pushBranch(relRepo, gr, `refs/ops/${i.branch}`, i.branch, token);
       return openPullRequest(gr, token, {
@@ -709,7 +776,7 @@ async function releaseTask(ctx: Ctx): Promise<Record<string, unknown>> {
     });
     await sql`UPDATE releases SET status = 'pr_open', compat = compat || ${sql.json({ pr: pr.html_url })} WHERE id = ${rel!.id}`;
     await mutateCase(sql, i.caseId, async (cc) => cc.data.pr === pr.html_url ? null : ({ status: 'pr_open', next_action: `PR ${pr.html_url}: merge on founder decision once CI is green`, data: { pr: pr.html_url, prNumber: pr.number } }), wo.role, `PR opened: ${pr.html_url}`);
-    const merged = await ctx.tool('merge.execute', { env: repo.env, resource: { repo: i.repo, paths: i.files }, action: { commit: i.commit, pr: pr.number }, impact: `Squash-merge ${pr.html_url} (${i.commit.slice(0, 8)}) into ${repo.base ?? 'main'} once CI is green` }, async () => {
+    const merged = await ctx.tool('merge.execute', { env: repo.env, resource: { repo: i.repo, paths: releaseFiles, implementerFamily: i.implementerFamily }, action: { commit: releaseCommit, pr: pr.number }, impact: `Squash-merge ${pr.html_url} (${releaseCommit.slice(0, 8)}) into ${repo.base ?? 'main'} once CI is green` }, async () => {
       const token = await installationToken(gr);
       const ci = await ciState(gr, token, pr.head.sha);
       if (ci === 'pending') throw new Error(`CI still running on ${pr.html_url}; retrying`);

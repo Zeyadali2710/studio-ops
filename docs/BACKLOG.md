@@ -3,29 +3,30 @@
 States: `READY` (next to build) · `BLOCKED-EXT` (needs you or a third party; exact next action given) · `DONE` (evidence in `EVIDENCE.md`).
 Pick order for the next session: the top READY item, unless a BLOCKED-EXT item was unblocked.
 
-## Blocked on you (exact next action)
+## Status of the founder items (17 Nov 2026, checked against the live system)
 
-| ID | What it unblocks | Your next action |
+| ID | State | Evidence / what is left |
 |---|---|---|
-| OPS-STUDIO-001 | Automatic Studio support ingestion (spec §10) | Approve decision "Studio migration 0049" in `/decisions`; then create the `ops_reader` role (runbook in `docs/studio-interface/OPS-STUDIO-001.md`) and put `STUDIO_SUPPORT_DATABASE_URL` in `studio-ops/.env` |
-| OPS-ENG-DEP | Dependency fixes for 13 Studio modules (high/critical advisories) | In `/engineering`, Approve the dependency requests you want (they run `pnpm update/install`, so each needs your yes) |
-| OPS-POL-01 | Unattended customer replies, Studio merges and staging deploys, posting and outreach | Review `docs/STANDING_POLICIES.md`, then approve the policies you accept in `/decisions` |
-| OPS-INT-CODEX | Independent review by a second model family (today: same family, different model, recorded as such) | `npm i -g @openai/codex && codex login`. The router picks it up automatically for critical reviews. |
-| OPS-INT-GH | Ops opens Studio PRs (merge stays a decision) | Register a GitHub App on `Zeyadali2710/Studio` only (pull_requests: write, checks: read, contents: write on `ops/*`); set `GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY` |
-| OPS-INT-MAIL | Replies actually delivered (now journaled as "recorded, not delivered") | Restricted Resend key for support@join-studios.com in `RESEND_API_KEY`; route inbound support@ mail to `/hooks/inbound-email` with `INBOUND_WEBHOOK_SECRET` once Ops has a public URL (the relay must sign `<timestamp>.<body>` with HMAC-SHA256 into `x-ops-signature` and send `x-ops-timestamp`) |
-| OPS-INT-UPTIME | §17.21: external alert when Ops itself is down | Create Better Stack or UptimeRobot monitors for `https://api-staging.join-studios.com/ready` and the Ops `/ready`, alerting your phone |
-| OPS-INT-SENTRY | Error signals into Reliability | Sentry projects (api, customer, business, ops); internal integration webhook to `/hooks/sentry` with `SENTRY_WEBHOOK_SECRET` |
-| OPS-INT-STRIPE | Real reconciliation (demo data today) | Restricted Stripe key with balance-transaction and payout read in `STRIPE_RESTRICTED_KEY`; and an accountant-approved `finance.materiality_cents` |
-| OPS-INFRA-01 | Always-on API reachable from your phone | Choose: keep it on this Mac behind Tailscale (`OPS_HOST=<tailscale ip>`), or move API + DB to managed hosting (spec §1). `studio-lab` has only 4 GB and no Node. |
-| OPS-INFRA-02 | Hosted worker fallback (M3) | Choose a host for `node src/main.ts worker --coding` (small VM, or GitHub Actions on a schedule). It needs Tailscale access to Ops Postgres and a Claude login. |
-| OPS-IDP | Spec §5.11 IdP with MFA | Optional: today it is password + TOTP (DEC-OPS-005). Choose Cloudflare Access or similar when Ops goes public. |
-| OPS-LEGAL | Compliance determinations | The obligations seeded from Studio blockers (B6, B7, B8, B16, B17, B23, B24, B27) stay with your lawyer and accountant |
+| OPS-STUDIO-001 | DONE | Migration 0049 approved and applied; `ops_reader` role in use; `studio-support-source` ok |
+| OPS-ENG-DEP | IN PROGRESS | Dependency requests run on their own once policies allow; four were stuck behind file locks and are being rescheduled |
+| OPS-POL-01 | DONE | All 14 standing policies active (16 and 17 Nov); `studio-pull-requests` raised to 25 per day |
+| OPS-INT-CODEX | DONE | `codex-cli` probe ok |
+| OPS-INT-GH | DONE | `github-app` probe ok; Ops opened Studio PR #107 |
+| OPS-INT-MAIL | DONE | Resend key live; inbound mail through the Cloudflare relay; reply to a test email confirmed |
+| OPS-INT-UPTIME | DONE (external) | Uptime Kuma on studio-lab watches Ops `/ready`; Ops cannot see it, so it is confirmed by the founder on Settings |
+| OPS-INT-SENTRY | DONE | Projects `studio-api`, `studio-customer`, `studio-business`, `studio-ops`; webhook through the relay verified end to end |
+| OPS-INT-STRIPE | PARTIAL | Test-mode key probed and importing; test data is kept out of reconciliation. Needs a live key and a real bank CSV at launch |
+| OPS-INFRA-01 | DONE | Ops on CT 106; API on staging; both reachable over Tailscale |
+| OPS-INFRA-02 | NOT NEEDED NOW | CT 106 runs the real worker; a hosted fallback is only worthwhile if the homelab is a single point of failure you cannot accept |
+| OPS-IDP | OPTIONAL | Password plus TOTP in place |
+| OPS-LEGAL | YOURS | Open obligations are for your lawyer and accountant (GST and SERR confirmed) |
+| OPS-BACKUP | DONE | Nightly `scripts/backup.sh` on CT 106; restore drill passed 17 Nov |
 
 ## Ready to build next (agent-executable)
 
 | ID | Item | Acceptance |
 |---|---|---|
-| OPS-ENG-06 | Studio PR creation in `eng.release` behind a proposed `studio-pull-requests` policy (needs OPS-INT-GH) | A verified Studio task opens a PR with diff, review and QA evidence in the body |
+| OPS-ENG-06 (DONE 17 Nov: PR #107) | Studio PR creation in `eng.release` behind a proposed `studio-pull-requests` policy (needs OPS-INT-GH) | A verified Studio task opens a PR with diff, review and QA evidence in the body |
 | OPS-ENG-07 | Run Studio's DB suites (`TZ=UTC pnpm --filter @studio/db test`, then api) sequentially against the synthetic test DB inside task clones | Ops checks match Studio CI for touched packages |
 | OPS-ENG-08 | DONE for checks (Docker sandbox, Studio default). Remaining: run the Claude CLI session itself in a container (needs a container-side login) | `docker run` with a read-only mount of the clone, no network except the npm registry, memory limit |
 | OPS-ENG-09 | Approve/reject of in-flight Studio tasks from `/engineering` pushes results back into Studio `ai/TASKS.md` (after INSTRUCTION_CONFLICTS C2 is accepted) | Merged Ops work appears in Studio state |
