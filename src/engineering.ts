@@ -771,11 +771,21 @@ async function releaseTask(ctx: Ctx): Promise<Record<string, unknown>> {
           '## Review', `Independent review: **${review.verdict ?? 'n/a'}** by ${review.reviewer ?? 'n/a'} (${review.independence ?? 'n/a'}). QA re-ran the checks in a fresh clone: ${review.qa ?? 'n/a'}.`,
           ...(review.summary ? ['', `> ${String(review.summary).slice(0, 1500).replace(/\n/g, '\n> ')}`] : []), '',
           '## Evidence', ...evidence.map((e) => `- ${e.kind}: sha256 ${e.sha256.slice(0, 16)}`), '',
-          'Merge waits for the founder\'s decision in Studio Ops and green CI.'].join('\n'),
+          'Merges automatically under the founder-approved studio-merge policy once CI is green; you can also merge it by hand and Studio Ops will notice.'].join('\n'),
       });
     });
     await sql`UPDATE releases SET status = 'pr_open', compat = compat || ${sql.json({ pr: pr.html_url })} WHERE id = ${rel!.id}`;
-    await mutateCase(sql, i.caseId, async (cc) => cc.data.pr === pr.html_url ? null : ({ status: 'pr_open', next_action: `PR ${pr.html_url}: merge on founder decision once CI is green`, data: { pr: pr.html_url, prNumber: pr.number } }), wo.role, `PR opened: ${pr.html_url}`);
+    await mutateCase(sql, i.caseId, async (cc) => cc.data.pr === pr.html_url ? null : ({ status: 'pr_open', next_action: `PR ${pr.html_url}: merges under the studio-merge policy once CI is green (or merge it by hand)`, data: { pr: pr.html_url, prNumber: pr.number } }), wo.role, `PR opened: ${pr.html_url}`);
+    // Wait for CI before asking the gateway: an authorisation is recorded (and counted against the policy's daily cap) even when the effect then throws, so retrying while CI runs would burn the cap without merging.
+    {
+      const token0 = await installationToken(gr);
+      const ci0 = await ciState(gr, token0, pr.head.sha);
+      if (ci0 === 'pending') throw new Error(`CI still running on ${pr.html_url}; retrying`);
+      if (ci0 === 'failure') {
+        await mutateCase(sql, i.caseId, async () => ({ status: 'blocked', next_action: `CI failed on ${pr.html_url}: engineering to fix or close` }), wo.role);
+        throw new ToolDenied('merge.execute', `CI failed on ${pr.html_url}`);
+      }
+    }
     const merged = await ctx.tool('merge.execute', { env: repo.env, resource: { repo: i.repo, paths: releaseFiles, implementerFamily: i.implementerFamily }, action: { commit: releaseCommit, pr: pr.number }, impact: `Squash-merge ${pr.html_url} (${releaseCommit.slice(0, 8)}) into ${repo.base ?? 'main'} once CI is green` }, async () => {
       const token = await installationToken(gr);
       const ci = await ciState(gr, token, pr.head.sha);
