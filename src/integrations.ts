@@ -51,6 +51,7 @@ export async function touchIntegration(sql: Sql, id: string, ok: boolean, error:
     status = CASE WHEN ${ok} THEN 'ok' WHEN status = 'ok' AND COALESCE((cursor->>'probeFailures')::int, 0) < 1 THEN status ELSE 'failing' END,
     last_success_at = CASE WHEN ${ok} THEN now() ELSE last_success_at END,
     last_error = CASE WHEN ${ok} THEN NULL ELSE ${error} END,
+    next_action = CASE WHEN ${ok} THEN NULL ELSE next_action END,
     cursor = CASE WHEN ${ok} THEN cursor - 'probeFailures' ELSE jsonb_set(cursor, '{probeFailures}', to_jsonb(COALESCE((cursor->>'probeFailures')::int, 0) + 1)) END
     WHERE id = ${id}`;
 }
