@@ -584,8 +584,9 @@ async function implement(ctx: Ctx): Promise<Record<string, unknown>> {
 
   // One workspace per attempt (fencing token): a worker that lost its lease can never touch the clone its successor uses.
   const ws = await prepareWorkspace(repo, `${wo.id}-t${lease.token}`, wo.scope.branch, wo.scope.base);
-  const base = p.baseSha ?? await git(ws, `rev-parse ${await resolveBase(ws, wo.scope.base)}`);
   const fresh = p.workspace !== ws;
+  // A saved baseSha belongs to its own workspace; reusing it for a new clone diffs against a stale main and flags upstream changes as the worker's.
+  const base = (!fresh && p.baseSha) || await git(ws, `rev-parse ${await resolveBase(ws, wo.scope.base)}`);
   if (fresh) await saveProgress(sql, lease, { baseSha: base, workspace: ws, setupDone: false });
   if ((fresh || !p.setupDone) && repo.setup?.length) {
     const s = await runChecks(ws, repo.setup, { sandbox: repo.sandbox, network: true });
