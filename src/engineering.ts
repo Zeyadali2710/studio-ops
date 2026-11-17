@@ -142,7 +142,7 @@ async function addStudioLedgerCommit(relRepo: string, branch: string, family: st
       if (committed.code !== 0) throw new Error(`git commit Studio ledger: ${committed.out.slice(0, 400)}`);
       await git(dir, `push -q ${JSON.stringify(relRepo)} HEAD:refs/ops/${branch}`);
     }
-    return git(dir, 'rev-parse HEAD');
+    return await git(dir, 'rev-parse HEAD'); // await: the finally below deletes dir before an un-awaited git runs
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
