@@ -22,6 +22,7 @@ import { clearIntegrationFounderConfirmation, confirmIntegrationByFounder, touch
 import { forecast13w, forecast12m, parseAssumptions, parseBankCsv } from './finance.ts';
 import { zonedParts } from './scheduler.ts';
 import { syncStripe } from './stripe.ts';
+import { purgeCustomerContent } from './retention.ts';
 
 /** Confirmations shown once after a founder action (see act()). Keys only; the text never comes from the request. */
 const FLASH: Record<string, string> = {
@@ -32,6 +33,7 @@ const FLASH: Record<string, string> = {
   assigned: 'Case reassigned.', case_rejected: 'Proposal rejected; its work was cancelled.', case_approved: 'Approved. The planner will schedule it.', approved_all: 'All dependency requests approved.',
   case_retry: 'Retry requested. The planner will schedule a fresh attempt.', case_closed: 'Engineering case closed and its file reservations released.',
   linked: 'Cases linked.', planner: 'Planner queued.', budget: 'Monthly budget updated.', concurrency: 'Coding concurrency updated.', intake: 'Support case opened.',
+  erased: 'Customer content erased. Identifiers and the audit trail were retained.',
   materiality: 'Materiality threshold saved.', assumptions: 'Forecast assumptions saved and forecasts recomputed.', imported: 'Bank file imported.', stripe_synced: 'Stripe transactions synced.', command: 'Command confirmed and run.',
 };
 
@@ -40,6 +42,16 @@ declare module 'fastify' { interface FastifyRequest { session: Session | null; t
 /** Same-origin path only; anything else (//host, /\host, absolute URLs, junk) goes to the overview. */
 export function safePath(p: string | undefined, fallback = '/overview'): string {
   try { const u = new URL(String(p ?? ''), 'http://ops.local'); return u.origin === 'http://ops.local' ? u.pathname + u.search : fallback; } catch { return fallback; }
+}
+
+export function verifyWebhookSignature(rawBody: string, headers: Record<string, string | string[] | undefined>, secret: string | undefined, now = Date.now()): boolean {
+  const sig = String(headers['x-ops-signature'] ?? '');
+  if (!secret || !sig) return false;
+  const ts = Number(headers['x-ops-timestamp']);
+  if (!Number.isFinite(ts) || Math.abs(now / 1000 - ts) > 300) return false;
+  const want = Buffer.from(createHmac('sha256', secret).update(`${ts}.${rawBody}`).digest('hex'));
+  const got = Buffer.from(sig.replace(/^sha256=/, ''));
+  return want.length === got.length && timingSafeEqual(want, got);
 }
 const cookies = (h?: string) => Object.fromEntries((h ?? '').split(';').map((c) => c.trim().split('=')).filter((p) => p.length === 2).map(([k, v]) => [k, decodeURIComponent(v!)]));
 
@@ -264,7 +276,7 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     const id = (req.params as any).id;
     let shouldPlan = false;
     await mutateCase(sql, id, async (c, tx) => {
-      if (c.kind !== 'engineering' || c.department !== 'engineering' || c.status !== 'blocked') return null;
+      if (!['engineering', 'eng_proposal'].includes(c.kind) || c.department !== 'engineering' || c.status !== 'blocked') return null;
       await tx`UPDATE work_orders SET lease_owner = NULL, lease_expires_at = NULL, cancel_requested = false
         WHERE case_id = ${id} AND status = 'failed'`;
       await audit(tx, { actor: s.userId, action: 'case.retry_requested', result: 'ok', caseId: id });
@@ -278,7 +290,7 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     const reason = String((req.body as any).reason ?? '').trim().slice(0, 500);
     if (!reason) return;
     await mutateCase(sql, id, async (c, tx) => {
-      if (c.kind !== 'engineering' || c.department !== 'engineering' || c.status !== 'blocked') return null;
+      if (!['engineering', 'eng_proposal'].includes(c.kind) || c.department !== 'engineering' || c.status !== 'blocked') return null;
       await tx`DELETE FROM file_reservations WHERE work_order_id IN (SELECT id FROM work_orders WHERE case_id = ${id})`;
       await audit(tx, { actor: s.userId, action: 'case.closed_by_founder', result: 'ok', caseId: id, detail: { reason } });
       await note(tx, id, s.userId, 'closed', { reason });
@@ -296,6 +308,11 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     const [o] = await sql<{ id: string }[]>`SELECT id FROM cases WHERE id::text LIKE ${other + '%'} LIMIT 1`;
     if (o) { await note(sql, (req.params as any).id, s.userId, 'linked', { case: o.id }); await note(sql, o.id, s.userId, 'linked', { case: (req.params as any).id }); }
   }, ['founder'], 'linked'));
+  app.post('/cases/:id/erase', act(async (req, s) => {
+    const reason = String((req.body as any).reason ?? '').trim().slice(0, 500);
+    if (!reason) return;
+    await purgeCustomerContent(sql, { reason: 'erasure', caseIds: [(req.params as any).id], actor: s.userId, requestReason: reason });
+  }, ['founder'], 'erased'));
   app.post('/engineering/plan', act(async (_req, s) => { await enqueue(sql, { idemKey: `manual-plan:${Date.now()}`, department: 'engineering', kind: 'eng.plan', role: 'eng.cto', priority: 5, input: { discover: true, by: s.userId } }); }, ['founder'], 'planner'));
   app.post('/settings/budget', act(async (req, s) => { await setSetting(sql, 'budget.monthly_total_cents', Math.max(0, ((req.body as any).dollars != null ? Math.round(Number((req.body as any).dollars) * 100) : Number((req.body as any).cents)) | 0), s.userId); await audit(sql, { actor: s.userId, action: 'budget.changed', result: 'ok', detail: { cents: (req.body as any).cents } }); }, ['founder'], 'budget'));
   app.post('/settings/concurrency', act(async (req, s) => { await setSetting(sql, 'coding_concurrency', Math.min(4, Math.max(1, Number((req.body as any).n) | 0)), s.userId); }, ['founder'], 'concurrency'));
@@ -359,14 +376,8 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   // ---- signed inbound webhooks (spec §5.6, §9)
   const verified = (req: FastifyRequest, secretEnv: string, header: string) => {
     const secret = process.env[secretEnv];
-    const sig = String(req.headers[header] ?? '');
-    if (!secret || !sig) return false;
-    // Signature covers "<unix seconds>.<raw body>"; requests older than 5 minutes are replays.
-    const ts = Number(req.headers['x-ops-timestamp']);
-    if (!Number.isFinite(ts) || Math.abs(Date.now() / 1000 - ts) > 300) return false;
-    const want = Buffer.from(createHmac('sha256', secret).update(`${ts}.${(req as any).rawBody ?? ''}`).digest('hex'));
-    const got = Buffer.from(sig.replace(/^sha256=/, ''));
-    return want.length === got.length && timingSafeEqual(want, got);
+    const headers = { ...req.headers, 'x-ops-signature': req.headers[header] };
+    return verifyWebhookSignature((req as any).rawBody ?? '', headers, secret);
   };
   app.post('/hooks/inbound-email', async (req, reply) => {
     if (!verified(req, 'INBOUND_WEBHOOK_SECRET', 'x-ops-signature')) return reply.code(401).send();
@@ -384,6 +395,20 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     }
     await intakeSupport(sql, { externalId: b.messageId, source: 'email', topic: 'other', message: `${b.subject ?? ''}\n${b.text}`.slice(0, 4000), from });
     return { ok: true };
+  });
+  app.post('/hooks/erasure', async (req, reply) => {
+    if (!verified(req, 'ERASURE_WEBHOOK_SECRET', 'x-ops-signature')) return reply.code(401).send();
+    const raw = (req.body as { references?: unknown }).references;
+    if (!Array.isArray(raw)) return reply.code(400).send({ error: 'references must be an array' });
+    const references = [...new Set(raw.filter((r): r is string => typeof r === 'string').map((r) => r.trim()).filter(Boolean).slice(0, 100))];
+    const ids = new Set<string>();
+    for (const ref of references) {
+      const prefix = /^[0-9a-f-]{8,36}$/i.test(ref) ? `${ref.toLowerCase()}%` : '';
+      const matches = await sql<{ id: string }[]>`SELECT id FROM cases WHERE (source = 'studio.support_requests' AND source_external_id = ${ref}) OR (${!!prefix} AND id::text LIKE ${prefix}) LIMIT 2`;
+      if (matches.length === 1) ids.add(matches[0]!.id); // an ambiguous short prefix is ignored rather than broadening erasure
+    }
+    const counts = await purgeCustomerContent(sql, { reason: 'erasure', caseIds: [...ids], actor: 'hook.erasure', requestReason: 'signed Studio erasure request' });
+    return { references: references.length, matched: ids.size, counts };
   });
   app.post('/hooks/sentry', async (req, reply) => {
     if (!verified(req, 'SENTRY_WEBHOOK_SECRET', 'sentry-hook-signature')) return reply.code(401).send();

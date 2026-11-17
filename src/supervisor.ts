@@ -15,6 +15,7 @@ import { reconcileResendAmbiguous, runIntegrationProbes } from './integrations.t
 import { syncStripe } from './stripe.ts';
 import { githubConfigured } from './github.ts';
 import { reconcileEngineeringPullRequests } from './engineering-reconcile.ts';
+import { purgeCustomerContent } from './retention.ts';
 
 export interface Ctx {
   sql: Sql; lease: Lease; wo: Lease['wo']; signal: AbortSignal;
@@ -180,6 +181,7 @@ export async function runSupervisor(sql: Sql, stop?: AbortSignal): Promise<void>
       }
       if (tick % 3600 === 0 && process.env.RESEND_API_KEY) void runResendReconciliationHourly(sql).catch((e) => console.error('[resend reconcile]', (e as Error).message));
       if (tick % 86_400 === 0 && process.env.STRIPE_RESTRICTED_KEY) void syncStripe(sql, { onlyIfOlderThanMs: 86_400_000 }).catch(() => {});
+      if (tick % 86_400 === 0) void purgeCustomerContent(sql, { reason: 'retention' }).catch((e) => console.error('[retention]', (e as Error).message));
       if (tick % 900 === 0) await sweepHandoffs(sql);
     } catch (e) {
       console.error('[supervisor]', (e as Error).message);

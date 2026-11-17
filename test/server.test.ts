@@ -1,5 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import type { Sql } from '../src/db.ts';
 import { freshDb } from './helpers.ts';
 import { buildServer } from '../src/server.ts';
@@ -146,6 +147,43 @@ test('signed webhooks: valid once inside the window, stale or unsigned refused, 
   await send({ messageId: 'm4', from: 'one@example.test,two@example.test', text: 'bad sender syntax' });
   const [bad] = await sql<{ data: any }[]>`SELECT data FROM cases WHERE source = 'email' AND source_external_id = 'm4'`;
   assert.equal(bad!.data.contact, null);
+});
+
+test('only the founder can erase eligible case content; the signed erasure hook ignores unknown references', async () => {
+  const founder = await signIn('founder'); const accountant = await signIn('acct');
+  const { case: c } = await sql.begin((tx) => openCase(tx, { kind: 'support', source: 'studio.support_requests', sourceExternalId: 'STUDIO-PRIV-1', department: 'support', owner: 'cx.lead',
+    title: 'Private booking message', summary: 'Customer booking details', sensitivity: 'restricted', data: { message: 'secret booking text', contact: { email: 'erase@example.test' } }, actor: 'cx.triager' }));
+  await sql`INSERT INTO case_events (case_id, actor, kind, body) VALUES (${c.id}, 'customer', 'customer.reply', ${sql.json({ messageId: 'private-m1', text: 'more secret text' })})`;
+  await sql`INSERT INTO actions (idempotency_key, case_id, kind, target, payload_hash, payload) VALUES ('privacy-action-1', ${c.id}, 'reply.send', ${`case:${c.id}`}, 'before', ${sql.json({ text: 'reply body', to: 'erase@example.test', template: 'ack@1' })})`;
+  await sql`INSERT INTO outbound_journal (idempotency_key, channel, ref, payload) VALUES ('privacy-action-1', 'email', 'journal:privacy-action-1', ${sql.json({ text: 'reply body', to: 'erase@example.test' })})`;
+  await sql`INSERT INTO audit (actor, action, result, case_id, detail) VALUES ('test', 'privacy.before', 'ok', ${c.id}, ${sql.json({ count: 1 })})`;
+
+  const detail = await app.inject({ method: 'GET', url: `/work/${c.id}`, headers: { cookie: founder.cookie } });
+  assert.match(detail.body, new RegExp(`/cases/${c.id}/erase`)); assert.match(detail.body, /Erase customer content now/);
+  const denied = await app.inject({ method: 'POST', url: `/cases/${c.id}/erase`, payload: `csrf=${accountant.csrf}&reason=request`, headers: { cookie: accountant.cookie, 'content-type': 'application/x-www-form-urlencoded' } });
+  assert.equal(denied.statusCode, 404);
+  const erased = await app.inject({ method: 'POST', url: `/cases/${c.id}/erase`, payload: `csrf=${founder.csrf}&reason=${encodeURIComponent('Customer verified erasure request')}`, headers: { cookie: founder.cookie, 'content-type': 'application/x-www-form-urlencoded', referer: `http://x/work/${c.id}` } });
+  assert.equal(erased.statusCode, 303);
+  const [row] = await sql<{ title: string; summary: string; data: any }[]>`SELECT title, summary, data FROM cases WHERE id = ${c.id}`;
+  assert.equal(row!.title, '[erased: retention]'); assert.equal(row!.summary, '[erased: retention]'); assert.equal(row!.data.contact, '[erased: retention]'); assert.equal(row!.data.erasedReason, 'erasure');
+  const [event] = await sql<{ body: any }[]>`SELECT body FROM case_events WHERE case_id = ${c.id} AND actor = 'customer'`;
+  const [action] = await sql<{ payload: any }[]>`SELECT payload FROM actions WHERE case_id = ${c.id}`;
+  const [journal] = await sql<{ payload: any }[]>`SELECT payload FROM outbound_journal WHERE idempotency_key = 'privacy-action-1'`;
+  assert.deepEqual(event!.body, { messageId: 'private-m1', text: '[erased: retention]' }); assert.deepEqual(action!.payload, { text: '[erased: retention]', to: '[erased: retention]', template: 'ack@1' }); assert.deepEqual(journal!.payload, { erased: '[erased: retention]' });
+  const auditRows = await sql<{ action: string; detail: any }[]>`SELECT action, detail FROM audit WHERE case_id = ${c.id} AND action IN ('privacy.before','retention.erased') ORDER BY id`;
+  assert.deepEqual(auditRows.map((a) => a.action), ['privacy.before', 'retention.erased'], 'existing audit row remains');
+  assert.deepEqual(auditRows[1]!.detail, { reason: 'Customer verified erasure request', counts: { cases: 1, events: 2, actions: 1, journals: 1, artifacts: 0 } });
+  const erasedPage = await app.inject({ method: 'GET', url: `/work/${c.id}`, headers: { cookie: founder.cookie } });
+  assert.match(erasedPage.body, /Customer content erased \(erasure\) on/); assert.doesNotMatch(erasedPage.body, /secret booking text/);
+
+  delete process.env.ERASURE_WEBHOOK_SECRET;
+  assert.equal((await app.inject({ method: 'POST', url: '/hooks/erasure', payload: { references: ['STUDIO-PRIV-1'] } })).statusCode, 401, 'unset secret refuses webhook');
+  const { case: hookCase } = await sql.begin((tx) => openCase(tx, { kind: 'support', source: 'studio.support_requests', sourceExternalId: 'STUDIO-PRIV-2', department: 'support', owner: 'cx.lead', title: 'Contact-bearing case', sensitivity: 'internal', data: { message: 'hook secret', contact: { email: 'hook@example.test' } }, actor: 'cx.triager' }));
+  process.env.ERASURE_WEBHOOK_SECRET = 'erasure-test';
+  const raw = JSON.stringify({ references: ['unknown-reference', 'STUDIO-PRIV-2'] }); const ts = Math.floor(Date.now() / 1000);
+  const hook = await app.inject({ method: 'POST', url: '/hooks/erasure', payload: raw, headers: { 'content-type': 'application/json', 'x-ops-timestamp': String(ts), 'x-ops-signature': createHmac('sha256', 'erasure-test').update(`${ts}.${raw}`).digest('hex') } });
+  assert.equal(hook.statusCode, 200); assert.deepEqual(hook.json(), { references: 2, matched: 1, counts: { cases: 1, events: 1, artifacts: 0, actions: 0, journals: 0 } });
+  assert.ok((await sql<{ data: any }[]>`SELECT data FROM cases WHERE id = ${hookCase.id}`)[0]!.data.erasedAt);
 });
 
 test('a signed Sentry resolved action closes the incident opened by created', async () => {
