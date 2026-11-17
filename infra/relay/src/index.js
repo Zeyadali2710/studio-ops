@@ -31,7 +31,7 @@ export default {
   // Cloudflare Email Routing: support@ mail.
   async email(message, env) {
     const mail = await PostalMime.parse(message.raw);
-    const payload = JSON.stringify({ messageId: mail.messageId ?? `${Date.now()}-${message.from}`, inReplyTo: mail.inReplyTo ?? undefined, subject: mail.subject ?? '', text: mail.text ?? '' });
+    const payload = JSON.stringify({ messageId: mail.messageId ?? `${Date.now()}-${message.from}`, inReplyTo: mail.inReplyTo ?? undefined, from: message.from, subject: mail.subject ?? '', text: mail.text ?? '' });
     try { await forward(env, '/hooks/inbound-email', payload, env.INBOUND_WEBHOOK_SECRET, 'x-ops-signature'); }
     catch (e) { if (env.FALLBACK_TO) await message.forward(env.FALLBACK_TO); else throw e; }
   },

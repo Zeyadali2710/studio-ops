@@ -12,7 +12,7 @@ import { openCase, mutateCase, note, proposeHandoff, acceptHandoff, rejectHandof
 import { enqueue, resume } from './queue.ts';
 import { registerHandler, type Ctx } from './supervisor.ts';
 import { performAction } from './actions.ts';
-import { emailProvider, emergencyProvider, socialProvider, touchIntegration } from './integrations.ts';
+import { emailProvider, emergencyProvider, journal, socialProvider, touchIntegration } from './integrations.ts';
 import { requestDecision, budgetStatus, budgetPeriod } from './policy.ts';
 import { reconcile, forecast13w, forecast12m, valuation, type Line, type Assumptions } from './finance.ts';
 import { DEPARTMENTS } from './org.ts';
@@ -143,12 +143,12 @@ async function supportIngest(ctx: Ctx): Promise<Record<string, unknown>> {
   } finally { await studio.end(); }
 }
 
-export async function intakeSupport(sql: Sql, r: { externalId: string; source: string; app?: string; topic?: string; message: string; demo?: boolean; repo?: string; scope?: string[]; check?: string }): Promise<boolean> {
+export async function intakeSupport(sql: Sql, r: { externalId: string; source: string; app?: string; topic?: string; message: string; from?: string; demo?: boolean; repo?: string; scope?: string[]; check?: string }): Promise<boolean> {
   return sql.begin(async (tx) => {
     const { created } = await openCase(tx, {
       kind: 'support', source: r.source, sourceExternalId: r.externalId, department: 'support', owner: 'cx.triager', title: `${r.topic ?? 'message'}: ${r.message.slice(0, 80)}`,
       // Raw customer text is restricted evidence; engineering only ever sees the redacted summary.
-      sensitivity: 'restricted', data: { app: r.app ?? null, topic: r.topic ?? 'other', message: r.message, repo: r.repo ?? null, scope: r.scope ?? null, check: r.check ?? null },
+      sensitivity: 'restricted', data: { app: r.app ?? null, topic: r.topic ?? 'other', message: r.message, contact: r.from ? { email: r.from } : null, repo: r.repo ?? null, scope: r.scope ?? null, check: r.check ?? null },
       deadline: new Date(Date.now() + 5 * 60_000), nextAction: 'Triage and acknowledge (target 5 minutes)', event: 'support.request.received', actor: 'cx.triager', demo: r.demo ?? false,
     });
     return created;
@@ -194,12 +194,14 @@ async function supportTriage(ctx: Ctx): Promise<Record<string, unknown>> {
 /** One customer reply = one work order = one idempotent action under the customer-replies policy. */
 async function supportReply(ctx: Ctx): Promise<Record<string, unknown>> {
   const { sql, wo } = ctx;
+  const [c] = await sql<{ data: { contact?: { email?: string } } }[]>`SELECT data FROM cases WHERE id = ${wo.case_id}`;
+  const to = c?.data.contact?.email;
   const [tpl] = await sql<{ slug: string; version: number; body: string }[]>`SELECT slug, version, body FROM knowledge WHERE slug = ${wo.input.template} AND status = 'approved' ORDER BY version DESC LIMIT 1`;
   if (!tpl) throw new Error(`no approved template ${wo.input.template}`);
   const text = tpl.body.replace(/\{\{(\w+)\}\}/g, (_, k) => String(wo.input.vars?.[k] ?? ''));
   const template = String(wo.input.template).replace(/^support-/, '');
   const r = await ctx.tool('reply.send', { env: 'production', integration: 'resend', resource: { template }, action: { case: wo.case_id, template: tpl.slug, version: tpl.version }, impact: `Send "${tpl.slug}" reply to the customer on case ${wo.case_id?.slice(0, 8)}` },
-    () => performAction(sql, { key: `reply:${wo.case_id}:${tpl.slug}`, kind: 'reply.send', target: `case:${wo.case_id}`, payload: { template: `${tpl.slug}@${tpl.version}`, text }, workOrderId: wo.id, caseId: wo.case_id, actor: wo.role }, emailProvider(sql)));
+    () => performAction(sql, { key: `reply:${wo.case_id}:${tpl.slug}`, kind: 'reply.send', target: `case:${wo.case_id}`, payload: { template: `${tpl.slug}@${tpl.version}`, text, ...(to ? { to } : {}) }, workOrderId: wo.id, caseId: wo.case_id, actor: wo.role }, to ? emailProvider(sql) : journal(sql, 'email')));
   await note(sql, wo.case_id!, wo.role, 'reply', { template: `${tpl.slug}@${tpl.version}`, ref: r.ref, delivered: !r.ref.startsWith('journal:'), duplicate: r.duplicate });
   return { summary: `${tpl.slug} ${r.ref.startsWith('journal:') ? 'recorded (email not configured, not delivered)' : 'sent'}`, ref: r.ref, duplicate: r.duplicate };
 }

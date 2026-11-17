@@ -119,13 +119,18 @@ test('signed webhooks: valid once inside the window, stale or unsigned refused, 
     const raw = JSON.stringify(body);
     return app.inject({ method: 'POST', url: '/hooks/inbound-email', payload: raw, headers: { 'content-type': 'application/json', 'x-ops-timestamp': String(ts), 'x-ops-signature': createHmac('sha256', secret).update(`${ts}.${raw}`).digest('hex') } });
   };
-  assert.equal((await send({ messageId: 'm1', text: 'my booking is wrong' })).statusCode, 200);
+  assert.equal((await send({ messageId: 'm1', from: 'customer@example.test', text: 'my booking is wrong' })).statusCode, 200);
   assert.equal((await sql<{ status: string }[]>`SELECT status FROM integrations WHERE id = 'support-inbox'`)[0]!.status, 'ok');
   assert.equal((await send({ messageId: 'm2', text: 'x' }, Math.floor(Date.now() / 1000) - 600)).statusCode, 401, 'stale');
   assert.equal((await send({ messageId: 'm3', text: 'x' }, undefined, 'wrong')).statusCode, 401, 'bad signature');
   await send({ messageId: 'm1', text: 'my booking is wrong' });
   const [{ n }] = await sql<{ n: number }[]>`SELECT count(*)::int n FROM cases WHERE source = 'email' AND source_external_id = 'm1'`;
   assert.equal(n, 1);
+  const [emailCase] = await sql<{ data: any }[]>`SELECT data FROM cases WHERE source = 'email' AND source_external_id = 'm1'`;
+  assert.equal(emailCase!.data.contact.email, 'customer@example.test');
+  await send({ messageId: 'm4', from: 'one@example.test,two@example.test', text: 'bad sender syntax' });
+  const [bad] = await sql<{ data: any }[]>`SELECT data FROM cases WHERE source = 'email' AND source_external_id = 'm4'`;
+  assert.equal(bad!.data.contact, null);
 });
 
 test('dependency requests show Approve, and approving records the founder', async () => {

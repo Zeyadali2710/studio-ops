@@ -29,12 +29,20 @@ export function journal(sql: Sql, channel: string): ActionProvider {
 /** Resend honours Idempotency-Key for 24h: re-sending the same key returns the original email, which is our lookup. */
 export function resend(apiKey: string, from: string): ActionProvider {
   const post = async (payload: Record<string, unknown>, key: string) => {
+    if (typeof payload.to !== 'string' || !payload.to.trim()) throw new PermanentError('resend recipient is missing');
     let res: Response;
     try {
       res = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', 'Idempotency-Key': key }, body: JSON.stringify({ from, ...payload }), signal: AbortSignal.timeout(15_000) });
-    } catch (e) { throw new AmbiguousError(`resend: ${(e as Error).message}`); }
+    } catch (e) { throw new AmbiguousError(`resend: ${(e as Error).message.replaceAll(apiKey, '[redacted]')}`); }
     if (res.status >= 500) throw new AmbiguousError(`resend HTTP ${res.status}`);
-    if (!res.ok) throw new PermanentError(`resend HTTP ${res.status}`);
+    if (!res.ok) {
+      let detail = '';
+      try {
+        const body = await res.json() as { name?: unknown; message?: unknown };
+        detail = [body.name, body.message].filter((v): v is string => typeof v === 'string' && !!v).join(': ').replaceAll(apiKey, '[redacted]').slice(0, 200);
+      } catch { /* A provider error without JSON still has the status. */ }
+      throw new PermanentError(`resend HTTP ${res.status}${detail ? `: ${detail}` : ''}`);
+    }
     return { ref: ((await res.json()) as { id: string }).id };
   };
   return { name: 'resend', send: post, lookup: async () => null };

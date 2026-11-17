@@ -125,6 +125,9 @@ async function importReviewed(repo: RepoConfig, i: { repo: string; bundle: strin
 export async function prepareWorkspace(repo: RepoConfig, woId: string, branch: string, base: string): Promise<string> {
   const ws = join(workspaceRoot(), woId);
   if (existsSync(join(ws, '.git'))) {
+    // Refresh this for resumed workspaces too: older clones may predate an
+    // exclusion, and setup can otherwise make its own untracked output fail scope.
+    writeFileSync(join(ws, '.git', 'info', 'exclude'), '.pnpm-store/\nnode_modules/\n.turbo/\n', { flag: 'a' });
     await git(ws, `checkout -q ${branch}`).catch(async () => git(ws, `checkout -q -b ${branch} ${await resolveBase(ws, base)}`));
     return ws;
   }

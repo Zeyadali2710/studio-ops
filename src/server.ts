@@ -21,6 +21,7 @@ import { DEPARTMENTS, ROLES } from './org.ts';
 import { touchIntegration } from './integrations.ts';
 import { forecast13w, forecast12m, parseAssumptions, parseBankCsv } from './finance.ts';
 import { zonedParts } from './scheduler.ts';
+import { syncStripe } from './stripe.ts';
 
 /** Confirmations shown once after a founder action (see act()). Keys only; the text never comes from the request. */
 const FLASH: Record<string, string> = {
@@ -30,7 +31,7 @@ const FLASH: Record<string, string> = {
   int_paused: 'Integration paused.', int_resumed: 'Integration resumed.', retried: 'Task requeued with a fresh attempt budget.', cancelled: 'Cancellation requested.',
   assigned: 'Case reassigned.', case_rejected: 'Proposal rejected; its work was cancelled.', case_approved: 'Approved. The planner will schedule it.', approved_all: 'All dependency requests approved.',
   linked: 'Cases linked.', planner: 'Planner queued.', budget: 'Monthly budget updated.', concurrency: 'Coding concurrency updated.', intake: 'Support case opened.',
-  materiality: 'Materiality threshold saved.', assumptions: 'Forecast assumptions saved and forecasts recomputed.', imported: 'Bank file imported.', command: 'Command confirmed and run.',
+  materiality: 'Materiality threshold saved.', assumptions: 'Forecast assumptions saved and forecasts recomputed.', imported: 'Bank file imported.', stripe_synced: 'Stripe transactions synced.', command: 'Command confirmed and run.',
 };
 
 declare module 'fastify' { interface FastifyRequest { session: Session | null; token?: string } }
@@ -322,6 +323,10 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     });
     return '/finance?tab=reconciliation';
   }, ['founder', 'accountant'], (_req, back) => back === '/finance?tab=reconciliation' ? 'imported' : undefined));
+  app.post('/finance/stripe/sync', act(async (_req, s) => {
+    await syncStripe(sql, { actor: s.userId });
+    return '/finance?tab=reconciliation';
+  }, ['founder', 'accountant'], 'stripe_synced'));
 
   // ---- signed inbound webhooks (spec §5.6, §9)
   const verified = (req: FastifyRequest, secretEnv: string, header: string) => {
@@ -338,7 +343,10 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   app.post('/hooks/inbound-email', async (req, reply) => {
     if (!verified(req, 'INBOUND_WEBHOOK_SECRET', 'x-ops-signature')) return reply.code(401).send();
     await touchIntegration(sql, 'support-inbox', true);
-    const b = req.body as { messageId: string; inReplyTo?: string; text: string; subject?: string };
+    const b = req.body as { messageId: string; inReplyTo?: string; from?: string; text: string; subject?: string };
+    // Cloudflare supplies the SMTP envelope sender. Accept one plain mailbox only;
+    // display-name and multi-recipient syntax are deliberately ignored.
+    const from = typeof b.from === 'string' && /^[^\s<>,@]+@[^\s<>,@]+\.[^\s<>,@]+$/.test(b.from) ? b.from : undefined;
     // Replies to an existing thread attach to the same case via the provider thread reference.
     const [thread] = b.inReplyTo ? await sql<{ case_id: string }[]>`SELECT case_id FROM actions WHERE provider_ref = ${b.inReplyTo}` : [];
     if (thread) {
@@ -346,7 +354,7 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
       if (!seen) await note(sql, thread.case_id, 'customer', 'customer.reply', { messageId: b.messageId, text: String(b.text).slice(0, 4000) });
       return { attached: thread.case_id, duplicate: !!seen };
     }
-    await intakeSupport(sql, { externalId: b.messageId, source: 'email', topic: 'other', message: `${b.subject ?? ''}\n${b.text}`.slice(0, 4000) });
+    await intakeSupport(sql, { externalId: b.messageId, source: 'email', topic: 'other', message: `${b.subject ?? ''}\n${b.text}`.slice(0, 4000), from });
     return { ok: true };
   });
   app.post('/hooks/sentry', async (req, reply) => {
