@@ -6,6 +6,10 @@
  */
 import type { Sql } from './db.ts';
 import { AmbiguousError, PermanentError, type ActionProvider } from './actions.ts';
+import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { sign } from 'node:crypto';
+import { getSetting } from './db.ts';
 
 export function journal(sql: Sql, channel: string): ActionProvider {
   return {
@@ -43,6 +47,78 @@ export function socialProvider(sql: Sql): ActionProvider { return journal(sql, '
 export function emergencyProvider(sql: Sql): ActionProvider { return journal(sql, 'emergency'); }
 
 export async function touchIntegration(sql: Sql, id: string, ok: boolean, error: string | null = null) {
-  await sql`UPDATE integrations SET status = ${ok ? 'ok' : 'failing'}, last_success_at = CASE WHEN ${ok} THEN now() ELSE last_success_at END,
-    last_error = CASE WHEN ${ok} THEN last_error ELSE ${error} END WHERE id = ${id}`;
+  await sql`UPDATE integrations SET
+    status = CASE WHEN ${ok} THEN 'ok' WHEN status = 'ok' AND COALESCE((cursor->>'probeFailures')::int, 0) < 1 THEN status ELSE 'failing' END,
+    last_success_at = CASE WHEN ${ok} THEN now() ELSE last_success_at END,
+    last_error = CASE WHEN ${ok} THEN NULL ELSE ${error} END,
+    cursor = CASE WHEN ${ok} THEN cursor - 'probeFailures' ELSE jsonb_set(cursor, '{probeFailures}', to_jsonb(COALESCE((cursor->>'probeFailures')::int, 0) + 1)) END
+    WHERE id = ${id}`;
+}
+
+export interface ProbeResult { id: string; ok: boolean; error?: string; skip?: boolean }
+type Fetcher = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+const httpError = async (res: Response) => {
+  try {
+    const body = await res.json() as { error?: { message?: string }; message?: string };
+    return body.error?.message ?? body.message ?? '';
+  } catch { return ''; }
+};
+
+/** HTTP probe decisions are separate from persistence so tests never need the network. */
+export async function probeHttpIntegration(id: 'github-app' | 'resend' | 'stripe-reports', fetcher: Fetcher = fetch, env: NodeJS.ProcessEnv = process.env): Promise<ProbeResult> {
+  try {
+    if (id === 'resend') {
+      if (!env.RESEND_API_KEY) return { id, ok: false, skip: true };
+      const res = await fetcher('https://api.resend.com/domains', { headers: { Authorization: `Bearer ${env.RESEND_API_KEY}` }, signal: AbortSignal.timeout(8_000) });
+      if (res.status === 200) return { id, ok: true };
+      const body = await res.text();
+      if (res.status === 401 && body.includes('restricted_api_key')) return { id, ok: true };
+      return { id, ok: false, error: `Resend HTTP ${res.status}` };
+    }
+    if (id === 'stripe-reports') {
+      if (!env.STRIPE_RESTRICTED_KEY) return { id, ok: false, skip: true };
+      const res = await fetcher('https://api.stripe.com/v1/balance_transactions?limit=1', { headers: { Authorization: `Bearer ${env.STRIPE_RESTRICTED_KEY}` }, signal: AbortSignal.timeout(8_000) });
+      if (res.status === 200) return { id, ok: true };
+      const detail = await httpError(res);
+      return { id, ok: false, error: `Stripe HTTP ${res.status}${detail ? `: ${detail}` : ''}` };
+    }
+    if (!env.GITHUB_APP_ID || !env.GITHUB_APP_PRIVATE_KEY_PATH) return { id, ok: false, skip: true };
+    const key = await readFile(env.GITHUB_APP_PRIVATE_KEY_PATH, { encoding: 'utf8', signal: AbortSignal.timeout(8_000) });
+    const now = Math.floor(Date.now() / 1000);
+    const enc = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
+    const unsigned = `${enc({ alg: 'RS256', typ: 'JWT' })}.${enc({ iat: now - 30, exp: now + 300, iss: env.GITHUB_APP_ID })}`;
+    const jwt = `${unsigned}.${sign('RSA-SHA256', Buffer.from(unsigned), key).toString('base64url')}`;
+    const res = await fetcher('https://api.github.com/app', { headers: { Authorization: `Bearer ${jwt}`, Accept: 'application/vnd.github+json', 'User-Agent': 'studio-ops' }, signal: AbortSignal.timeout(8_000) });
+    return res.status === 200 ? { id, ok: true } : { id, ok: false, error: `GitHub HTTP ${res.status}` };
+  } catch (e) { return { id, ok: false, error: String((e as Error).message ?? e).slice(0, 200) }; }
+}
+
+const commandProbe = (id: string, bin: string, args: string[], missing: string): Promise<ProbeResult> => new Promise((resolve) => {
+  try {
+    execFile(bin, args, { timeout: 8_000 }, (error) => {
+      if (!error) resolve({ id, ok: true });
+      else resolve({ id, ok: false, error: (error as NodeJS.ErrnoException).code === 'ENOENT' ? missing : String(error.message).slice(0, 200) });
+    });
+  } catch (e) { resolve({ id, ok: false, error: String((e as Error).message ?? e).slice(0, 200) }); }
+});
+
+let probesRunning = false;
+/** Runs configured probes in parallel. It absorbs every error and refuses overlapping runs. */
+export async function runIntegrationProbes(sql: Sql): Promise<void> {
+  if (probesRunning) return;
+  probesRunning = true;
+  try {
+    const configured = await getSetting<Record<string, { path?: string } | null>>(sql, 'repos', {});
+    const studioPath = configured.studio === null ? null : configured.studio?.path ?? process.env.STUDIO_REPO ?? '/Users/zeyad/Desktop/Projects/Studio';
+    const jobs: Promise<ProbeResult>[] = [
+      process.env.CLAUDE_CODE_OAUTH_TOKEN ? commandProbe('claude-cli', process.env.CLAUDE_BIN ?? 'claude', ['--version'], 'Claude Code is not installed on this host') : Promise.resolve({ id: 'claude-cli', ok: false, skip: true }),
+      commandProbe('codex-cli', process.env.CODEX_BIN ?? 'codex', ['--version'], 'Codex is not installed on this host'),
+      ...(['github-app', 'resend', 'stripe-reports'] as const).map((id) => probeHttpIntegration(id)),
+      studioPath ? commandProbe('studio-repo', 'git', ['-C', studioPath, 'rev-parse', 'HEAD'], 'Git is not installed on this host') : Promise.resolve({ id: 'studio-repo', ok: false, skip: true }),
+    ];
+    const results = await Promise.all(jobs);
+    await Promise.all(results.filter((r) => !r.skip).map((r) => touchIntegration(sql, r.id, r.ok, r.error ?? null).catch(() => {})));
+  } catch { /* Housekeeping must survive settings and probe failures. */ }
+  finally { probesRunning = false; }
 }

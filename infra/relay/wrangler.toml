@@ -1,0 +1,9 @@
+name = "studio-ops-relay"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+# Public hostname Ops is reachable on through Tailscale Funnel (hooks only, port 8443).
+[vars]
+OPS_BASE = "https://studio-ops.tailf137cc.ts.net:8443"
+# Optional: a verified Cloudflare Email Routing destination to forward mail to if Ops is unreachable.
+FALLBACK_TO = ""
+# Secrets (wrangler secret put): INBOUND_WEBHOOK_SECRET, SENTRY_WEBHOOK_SECRET

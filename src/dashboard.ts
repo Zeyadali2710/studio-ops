@@ -17,6 +17,7 @@ import { DEPARTMENTS, SCHEDULES, SUBSCRIPTIONS, KIND_DEPARTMENT } from './org.ts
 import { budgetStatus } from './policy.ts';
 import { candidates } from './agents.ts';
 import { floor, departmentStates, spendByDay } from './office.ts';
+import { ASSUMPTION_FIELDS } from './finance.ts';
 
 export { departmentStates } from './office.ts';
 export type PageOut = Raw | (LayoutOpts & { body: Raw });
@@ -375,7 +376,11 @@ export async function engineering(sql: Sql, s: Session, q: Q = {}): Promise<Page
   const stage = (c: typeof incoming[number]) => needsYou(c) ? 'approval' : c.status === 'waiting_files' ? 'files' : ['in_review', 'verified'].includes(c.status) ? 'review' : ['pr_open', 'ready_to_merge'].includes(c.status) ? 'merge' : 'queued';
   const PIPE: [string, string, string][] = [['approval', 'Your approval', 'Package-manager changes wait for your yes'], ['queued', 'Queued', 'Open or scheduled, in planner order'], ['files', 'Waiting on files', 'Another task holds the files'], ['review', 'In review', 'Independent review and QA'], ['merge', 'Pull request', 'Open or ready to merge']];
   const inStage = (id: string) => open.filter((c) => stage(c) === id);
-  const reqRow = (c: typeof incoming[number]) => html`<li class="case-row"><div class="case-main"><a href="/work/${c.id}" data-inspect class="case-title">${c.title}</a> ${demo(c.demo)}<p class="case-meta">${c.parent_id ? html`From ${caseLink(c.parent_id, 'another case')} · ` : ''}${time(c.created_at)}${c.next_action && !needsYou(c) ? html` · ${c.next_action}` : ''}</p>${needsYou(c) ? html`<p class="case-next">${icon('alert')}<span>Approving runs ${(c.data.tools as string[]).map((t, i) => html`${i ? ', ' : ''}<code>${t}</code>`)}${c.data.repo ? html` in ${c.data.repo}` : ''}${Array.isArray(c.data.scope) && c.data.scope.length ? html`, limited to ${c.data.scope.join(', ')}` : ''}. The change still goes through independent review.</span></p>` : ''}</div><span class="case-status">${badge(c.status)}</span>
+  const dependencySummary = (c: typeof incoming[number]) => {
+    const m = c.title.match(/(\d+)\s+(?:known\s+)?(?:critical|high(?:-severity)?).*?\s(?:in|for)\s+(.+)$/i);
+    return m ? `Update ${m[2]}: ${m[1]} known high-severity security ${Number(m[1]) === 1 ? 'issue' : 'issues'}` : null;
+  };
+  const reqRow = (c: typeof incoming[number]) => html`<li class="case-row"><div class="case-main"><a href="/work/${c.id}" data-inspect class="case-title">${c.title}</a> ${demo(c.demo)}${needsYou(c) && dependencySummary(c) ? html`<p class="case-next">${dependencySummary(c)}</p>` : ''}<p class="case-meta">${c.parent_id ? html`From ${caseLink(c.parent_id, 'another case')} · ` : ''}${time(c.created_at)}${c.next_action && !needsYou(c) ? html` · ${c.next_action}` : ''}</p>${needsYou(c) ? html`<p class="case-next">${icon('alert')}<span>Approving runs ${(c.data.tools as string[]).map((t, i) => html`${i ? ', ' : ''}<code>${t}</code>`)}${c.data.repo ? html` in ${c.data.repo}` : ''}${Array.isArray(c.data.scope) && c.data.scope.length ? html`, limited to ${c.data.scope.join(', ')}` : ''}. The change still goes through independent review.</span></p>` : ''}</div><span class="case-status">${badge(c.status)}</span>
     ${founder && needsYou(c) ? html`<div class="row-actions">${form(s, `/cases/${c.id}/approve`, '', 'Approve', 'primary btn-sm', { icon: 'check' })}${form(s, `/cases/${c.id}/reject`, html`<input name="reason" placeholder="Reason" aria-label="Reason for rejecting ${c.title}" size="14" required>`, 'Reject', 'btn-sm', { danger: true })}</div>` : ''}</li>`;
   const running = active.length;
   const pipelineStages = [...PIPE.map(([id, name]) => ({ id, name, count: inStage(id).length, href: `/engineering#stage-${id}` })), { id: 'done', name: 'Done, last 7 days', count: doneWeek.length, href: '/engineering?tab=evidence' }];
@@ -415,7 +420,13 @@ export async function engineering(sql: Sql, s: Session, q: Q = {}): Promise<Page
   return {
     subtitle: html`<span>${lead}</span> <span class="dim">${hb ? html`Planner ran ${time(hb.at)}: ${hb.detail.reason}.` : 'The planner has not run yet.'}</span>`,
     actions: founder ? html`<span id="planner">${form(s, '/engineering/plan', '', 'Run planner', asks.length ? '' : 'primary', { icon: 'zap' })}</span>` : undefined,
-    body: html`<div data-region="eng-stats" class="stack-4">${head}</div>${content}` };
+    body: html`<details class="source"><summary>${icon('chevronRight')}How this page works</summary><ul class="plain bullets">
+      <li>A Request is one change Studio's AI engineers propose or are asked to make.</li>
+      <li>Your approval means a request that runs package-manager commands, such as updating a library, needs your yes.</li>
+      <li>Dependency requests fix known security problems in libraries Studio uses, with one request per library.</li>
+      <li><span class="block">Queued — awaiting work.</span><span class="block">Waiting on files — paused until files are free.</span><span class="block">In review — being independently checked.</span><span class="block">Pull request — open or ready for merge review.</span><span class="block">Done — finished.</span></li>
+      <li>Approve runs the request in a sandbox, and it still goes through independent review before any merge.</li>
+    </ul></details><div data-region="eng-stats" class="stack-4">${head}</div>${content}` };
 }
 
 type Release = { id: string; repo: string; commit_sha: string; environment: string; target: string; status: string; created_at: Date; compat: any };
@@ -526,11 +537,17 @@ export async function finance(sql: Sql, s: Session, q: Q = {}): Promise<PageOut>
   let content: Raw;
   if (tab === 'forecast') {
     const [f12] = await sql<{ body: any; assumption_version: number; source_period: string }[]>`SELECT body, assumption_version, source_period FROM financial_snapshots WHERE kind = 'forecast12m' ORDER BY as_of DESC LIMIT 1`;
-    content = html`${callout(html`<p>Forecasts, not actuals. Inputs are placeholder assumptions until the pilot produces real figures.</p>`, 'info', 'info')}
+    const current = assumptions[0];
+    const editAssumptions = current && canEdit ? html`<details class="source"><summary>${icon('chevronRight')}Edit assumptions</summary>
+      <form method="post" action="/finance/assumptions" class="stack form-narrow"><input type="hidden" name="csrf" value="${s.csrf}">
+        <div class="cols">${ASSUMPTION_FIELDS.map((f) => { const stored = Number(current.body[f.key]); const shown = f.unit === 'dollars' ? stored / 100 : f.unit === 'percent' ? (/Bp$/.test(f.key) ? stored / 100 : stored * 100) : stored; return html`<label class="field"><span>${f.label}${f.unit === 'dollars' ? ' (AUD)' : f.unit === 'percent' ? ' (%)' : ''}</span><input name="${f.key}" type="number" min="0" max="${f.max}" step="${f.integer ? '1' : 'any'}" value="${shown}" required></label>`; })}</div>
+        <label class="field"><span>Change note</span><input name="note" maxlength="300" placeholder="What changed and why" required></label><button class="btn primary">Save as new version</button>
+      </form></details>` : '';
+    content = html`${q.assumptions === 'rejected' ? callout(html`<p>Those assumptions were not saved. Every field must be a number within the displayed sensible range.</p>`, 'bad', 'alert') : ''}${callout(html`<p>Forecasts, not actuals. Inputs are placeholder assumptions until the pilot produces real figures.</p>`, 'info', 'info')}
       ${section('13 weeks', f13 ? table(f13.body.periods, periodCols('Week of'), '', 'num dense') : emptyState('No forecast yet.', 'It runs Mondays at 08:00 Sydney.'), f13 ? `Assumptions v${f13.assumption_version} · AUD · computed ${ago(f13.as_of)}` : '')}
       ${section('12 months', f12 ? table(f12.body.periods, periodCols('Month'), '', 'num dense') : emptyState('No forecast yet.'), f12 ? `Assumptions v${f12.assumption_version} · AUD` : '')}
       ${section('Assumptions', html`${used ? html`<p class="dim">In use: v${used.version}. ${used.note}</p>${assumptionList(used)}` : emptyState('No assumptions recorded.')}
-        ${assumptions.length > 1 ? html`<details class="source"><summary>${icon('chevronRight')}All versions (${assumptions.length})</summary>${table(assumptions, [['Version', (a) => `v${a.version}`], ['Note', (a) => a.note], ['By', (a) => a.created_by], ['When', (a) => time(a.created_at)], ['Commission', (a) => `${a.body.effectiveCommissionBp / 100}%`], ['Salons per week', (a) => a.body.salonsOnboardedPerWeek]])}</details>` : ''}`, assumptions[0] ? html`Latest v${assumptions[0].version} by ${assumptions[0].created_by}, ${time(assumptions[0].created_at)}` : '')}`;
+        ${editAssumptions}${assumptions.length > 1 ? html`<details class="source"><summary>${icon('chevronRight')}All versions (${assumptions.length})</summary>${table(assumptions, [['Version', (a) => `v${a.version}`], ['Note', (a) => a.note], ['By', (a) => a.created_by], ['When', (a) => time(a.created_at)], ['Commission', (a) => `${a.body.effectiveCommissionBp / 100}%`], ['Salons per week', (a) => a.body.salonsOnboardedPerWeek]])}</details>` : ''}`, assumptions[0] ? html`Latest v${assumptions[0].version} by ${assumptions[0].created_by}, ${time(assumptions[0].created_at)}` : '')}`;
   } else if (tab === 'reconciliation') {
     const imports = await sql<{ source: string; period: string; rows: number; imported_at: Date; demo: boolean }[]>`SELECT source, period, rows, imported_at, demo FROM fin_imports ORDER BY imported_at DESC LIMIT 10`;
     const close = await sql<{ source_period: string; body: any }[]>`SELECT source_period, body FROM financial_snapshots WHERE kind = 'close' ORDER BY source_period DESC LIMIT 3`;

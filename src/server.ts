@@ -17,8 +17,10 @@ import { decide, activatePolicy, simulatePolicy } from './policy.ts';
 import { enqueue, requestCancel, resume } from './queue.ts';
 import { mutateCase, note } from './cases.ts';
 import { intakeSupport } from './departments.ts';
-import { parseBankCsv } from './finance.ts';
 import { DEPARTMENTS, ROLES } from './org.ts';
+import { touchIntegration } from './integrations.ts';
+import { forecast13w, forecast12m, parseAssumptions, parseBankCsv } from './finance.ts';
+import { zonedParts } from './scheduler.ts';
 
 /** Confirmations shown once after a founder action (see act()). Keys only; the text never comes from the request. */
 const FLASH: Record<string, string> = {
@@ -28,7 +30,7 @@ const FLASH: Record<string, string> = {
   int_paused: 'Integration paused.', int_resumed: 'Integration resumed.', retried: 'Task requeued with a fresh attempt budget.', cancelled: 'Cancellation requested.',
   assigned: 'Case reassigned.', case_rejected: 'Proposal rejected; its work was cancelled.', case_approved: 'Approved. The planner will schedule it.', approved_all: 'All dependency requests approved.',
   linked: 'Cases linked.', planner: 'Planner queued.', budget: 'Monthly budget updated.', concurrency: 'Coding concurrency updated.', intake: 'Support case opened.',
-  materiality: 'Materiality threshold saved.', imported: 'Bank file imported.', command: 'Command confirmed and run.',
+  materiality: 'Materiality threshold saved.', assumptions: 'Forecast assumptions saved and forecasts recomputed.', imported: 'Bank file imported.', command: 'Command confirmed and run.',
 };
 
 declare module 'fastify' { interface FastifyRequest { session: Session | null; token?: string } }
@@ -287,6 +289,27 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
       await audit(tx, { actor: s.userId, action: 'finance.materiality_changed', result: 'ok', detail: { before, after: cents, role: s.role } });
     });
   }, ['founder', 'accountant'], (_req, back) => back ? undefined : 'materiality'));
+  app.post('/finance/assumptions', act(async (req, s) => {
+    const parsed = parseAssumptions(req.body as Record<string, string>);
+    if (!parsed.ok) {
+      await audit(sql, { actor: s.userId, action: 'finance.assumptions_changed', result: 'rejected', detail: { error: parsed.error } });
+      return '/finance?tab=forecast&assumptions=rejected';
+    }
+    await sql.begin(async (tx) => {
+      await tx`SELECT pg_advisory_xact_lock(hashtext('forecast_assumptions'))`;
+      const [latest] = await tx<{ version: number }[]>`SELECT version FROM forecast_assumptions ORDER BY version DESC LIMIT 1`;
+      const version = (latest?.version ?? 0) + 1;
+      const note = String((req.body as any).note ?? '').trim().slice(0, 300);
+      await tx`INSERT INTO forecast_assumptions (version, body, note, created_by) VALUES (${version}, ${tx.json(parsed.value as never)}, ${note}, ${s.userId})`;
+      const p = zonedParts(new Date(), 'Australia/Sydney');
+      const monday = new Date(Date.UTC(p.y, p.m - 1, p.d + ((8 - p.isoDay) % 7 || 7))).toISOString().slice(0, 10);
+      const month = `${p.m === 12 ? p.y + 1 : p.y}-${String(p.m === 12 ? 1 : p.m + 1).padStart(2, '0')}`;
+      await tx`INSERT INTO financial_snapshots (kind, source_period, assumption_version, body) VALUES ('forecast13w', ${monday}, ${version}, ${tx.json(forecast13w(parsed.value, monday) as never)})`;
+      await tx`INSERT INTO financial_snapshots (kind, source_period, assumption_version, body) VALUES ('forecast12m', ${month}, ${version}, ${tx.json(forecast12m(parsed.value, month) as never)})`;
+      await audit(tx, { actor: s.userId, action: 'finance.assumptions_changed', result: 'ok', detail: { beforeVersion: latest?.version ?? null, afterVersion: version, role: s.role } });
+    });
+    return '/finance?tab=forecast';
+  }, ['founder', 'accountant'], (_req, back) => back?.includes('rejected') ? undefined : 'assumptions'));
   app.post('/finance/import', act(async (req, s) => {
     const b = req.body as Record<string, string>;
     const { lines, errors } = parseBankCsv(String(b.csv ?? ''));
@@ -314,6 +337,7 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   };
   app.post('/hooks/inbound-email', async (req, reply) => {
     if (!verified(req, 'INBOUND_WEBHOOK_SECRET', 'x-ops-signature')) return reply.code(401).send();
+    await touchIntegration(sql, 'support-inbox', true);
     const b = req.body as { messageId: string; inReplyTo?: string; text: string; subject?: string };
     // Replies to an existing thread attach to the same case via the provider thread reference.
     const [thread] = b.inReplyTo ? await sql<{ case_id: string }[]>`SELECT case_id FROM actions WHERE provider_ref = ${b.inReplyTo}` : [];
@@ -327,6 +351,7 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   });
   app.post('/hooks/sentry', async (req, reply) => {
     if (!verified(req, 'SENTRY_WEBHOOK_SECRET', 'sentry-hook-signature')) return reply.code(401).send();
+    await touchIntegration(sql, 'sentry', true);
     const b = req.body as { data?: { issue?: { id: string; title: string; project?: { slug: string }; level?: string } } };
     const issue = b.data?.issue;
     if (!issue) return { ignored: true };

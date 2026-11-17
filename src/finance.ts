@@ -49,6 +49,31 @@ export interface Assumptions {
   hostingPerMonthCents: number; aiPerMonthCents: number; fixedPerMonthCents: number;
 }
 
+export const ASSUMPTION_FIELDS: { key: keyof Assumptions; label: string; unit: 'dollars' | 'percent' | 'number'; max: number; integer?: boolean }[] = [
+  { key: 'openingCashCents', label: 'Opening cash', unit: 'dollars', max: 1_000_000_000 }, { key: 'reserveCents', label: 'Cash reserve', unit: 'dollars', max: 1_000_000_000 },
+  { key: 'activeSalons', label: 'Active salons', unit: 'number', max: 1_000_000, integer: true }, { key: 'salonsOnboardedPerWeek', label: 'Salons onboarded per week', unit: 'number', max: 100_000 },
+  { key: 'bookingsPerSalonPerWeek', label: 'Bookings per salon per week', unit: 'number', max: 100_000 }, { key: 'completionRate', label: 'Completion rate', unit: 'percent', max: 100 },
+  { key: 'eligibleFirstVisitShare', label: 'Eligible first-visit share', unit: 'percent', max: 100 }, { key: 'averageBookingCents', label: 'Average booking', unit: 'dollars', max: 1_000_000 },
+  { key: 'effectiveCommissionBp', label: 'Effective commission', unit: 'percent', max: 100 }, { key: 'collectionRate', label: 'Collection rate', unit: 'percent', max: 100 },
+  { key: 'refundRate', label: 'Refund rate', unit: 'percent', max: 100 }, { key: 'processorFeeBp', label: 'Processor fee', unit: 'percent', max: 100 },
+  { key: 'processorFixedCents', label: 'Processor fixed fee', unit: 'dollars', max: 10_000 }, { key: 'acquisitionSpendPerWeekCents', label: 'Acquisition spend per week', unit: 'dollars', max: 100_000_000 },
+  { key: 'supportCostPerWeekCents', label: 'Support cost per week', unit: 'dollars', max: 100_000_000 }, { key: 'hostingPerMonthCents', label: 'Hosting per month', unit: 'dollars', max: 100_000_000 },
+  { key: 'aiPerMonthCents', label: 'AI per month', unit: 'dollars', max: 100_000_000 }, { key: 'fixedPerMonthCents', label: 'Other fixed costs per month', unit: 'dollars', max: 100_000_000 },
+];
+
+export function parseAssumptions(raw: Record<string, string>): { ok: true; value: Assumptions } | { ok: false; error: string } {
+  const value: Partial<Assumptions> = {};
+  for (const f of ASSUMPTION_FIELDS) {
+    const text = String(raw[f.key] ?? '').trim();
+    if (!/^(?:\d+|\d*\.\d+)$/.test(text)) return { ok: false, error: `${f.label} must be a number` };
+    const shown = Number(text);
+    if (!Number.isFinite(shown) || shown < 0 || shown > f.max || (f.integer && !Number.isInteger(shown))) return { ok: false, error: `${f.label} is outside its allowed range` };
+    const stored = f.unit === 'dollars' ? Math.round(shown * 100) : f.unit === 'percent' ? (/Bp$/.test(f.key) ? Math.round(shown * 100) : shown / 100) : shown;
+    (value as Record<string, number>)[f.key] = stored;
+  }
+  return { ok: true, value: value as Assumptions };
+}
+
 export interface Period { index: number; label: string; salons: number; bookings: number; gmvCents: number; revenueCents: number; receiptsCents: number; paymentsCents: number; contributionCents: number; openingCents: number; closingCents: number }
 
 const WEEKS_PER_MONTH = 52 / 12;

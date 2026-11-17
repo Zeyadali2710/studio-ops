@@ -6,6 +6,7 @@ import { buildServer } from '../src/server.ts';
 import { createUser, totp } from '../src/auth.ts';
 import { openCase } from '../src/cases.ts';
 import { registerEngineering } from '../src/engineering.ts';
+import { ASSUMPTIONS_V1 } from '../src/seed.ts';
 
 let sql: Sql;
 let app: ReturnType<typeof buildServer>;
@@ -119,6 +120,7 @@ test('signed webhooks: valid once inside the window, stale or unsigned refused, 
     return app.inject({ method: 'POST', url: '/hooks/inbound-email', payload: raw, headers: { 'content-type': 'application/json', 'x-ops-timestamp': String(ts), 'x-ops-signature': createHmac('sha256', secret).update(`${ts}.${raw}`).digest('hex') } });
   };
   assert.equal((await send({ messageId: 'm1', text: 'my booking is wrong' })).statusCode, 200);
+  assert.equal((await sql<{ status: string }[]>`SELECT status FROM integrations WHERE id = 'support-inbox'`)[0]!.status, 'ok');
   assert.equal((await send({ messageId: 'm2', text: 'x' }, Math.floor(Date.now() / 1000) - 600)).statusCode, 401, 'stale');
   assert.equal((await send({ messageId: 'm3', text: 'x' }, undefined, 'wrong')).statusCode, 401, 'bad signature');
   await send({ messageId: 'm1', text: 'my booking is wrong' });
@@ -153,6 +155,40 @@ test('accountant sets and clears materiality on /finance; viewer cannot; change 
   assert.equal(await get(), null, 'blank clears');
   const [a] = await sql<{ detail: { before: number; after: null } }[]>`SELECT detail FROM audit WHERE action = 'finance.materiality_changed' ORDER BY id DESC LIMIT 1`;
   assert.deepEqual([a!.detail.before, a!.detail.after], [12550, null]);
+});
+
+test('founder and accountant create immutable forecast assumption versions; viewer cannot', async () => {
+  const founder = await signIn('founder'); const acct = await signIn('acct');
+  const [before] = await sql<{ version: number; body: any }[]>`SELECT version, body FROM forecast_assumptions ORDER BY version DESC LIMIT 1`;
+  const values = (commission: number, note: string): Record<string, string | number> => ({
+    ...ASSUMPTIONS_V1,
+    openingCashCents: ASSUMPTIONS_V1.openingCashCents / 100, reserveCents: ASSUMPTIONS_V1.reserveCents / 100,
+    completionRate: ASSUMPTIONS_V1.completionRate * 100, eligibleFirstVisitShare: ASSUMPTIONS_V1.eligibleFirstVisitShare * 100,
+    averageBookingCents: ASSUMPTIONS_V1.averageBookingCents / 100, effectiveCommissionBp: commission,
+    collectionRate: ASSUMPTIONS_V1.collectionRate * 100, refundRate: ASSUMPTIONS_V1.refundRate * 100,
+    processorFeeBp: ASSUMPTIONS_V1.processorFeeBp / 100, processorFixedCents: ASSUMPTIONS_V1.processorFixedCents / 100,
+    acquisitionSpendPerWeekCents: ASSUMPTIONS_V1.acquisitionSpendPerWeekCents / 100, supportCostPerWeekCents: ASSUMPTIONS_V1.supportCostPerWeekCents / 100,
+    hostingPerMonthCents: ASSUMPTIONS_V1.hostingPerMonthCents / 100, aiPerMonthCents: ASSUMPTIONS_V1.aiPerMonthCents / 100, fixedPerMonthCents: ASSUMPTIONS_V1.fixedPerMonthCents / 100,
+    note,
+  });
+  const payload = (csrf: string, commission: number, note: string) => { const body = values(commission, note); delete body.currency; return new URLSearchParams({ csrf, ...Object.fromEntries(Object.entries(body).map(([k, v]) => [k, String(v)])) }).toString(); };
+  const post = (who: { cookie: string; csrf?: string }, commission: number, note: string) => app.inject({ method: 'POST', url: '/finance/assumptions', payload: payload(who.csrf!, commission, note), headers: { cookie: who.cookie, 'content-type': 'application/x-www-form-urlencoded' } });
+  const founderSaved = await post(founder, 11, 'Founder update');
+  assert.equal(founderSaved.statusCode, 303); assert.equal(founderSaved.headers.location, '/finance?tab=forecast');
+  const saved = await post(acct, 12, 'Accountant update');
+  assert.equal(saved.statusCode, 303); assert.equal(saved.headers.location, '/finance?tab=forecast');
+  const rows = await sql<{ version: number; body: any; created_by: string }[]>`SELECT version, body, created_by FROM forecast_assumptions WHERE version IN (${before!.version}, ${before!.version + 1}) ORDER BY version`;
+  assert.equal(rows.length, 2); assert.deepEqual(rows[0]!.body, before!.body, 'old version is unchanged');
+  assert.equal(rows[1]!.body.effectiveCommissionBp, 1100); assert.equal(rows[1]!.created_by, 'founder');
+  const [accountantVersion] = await sql<{ body: any; created_by: string }[]>`SELECT body, created_by FROM forecast_assumptions WHERE version = ${before!.version + 2}`;
+  assert.equal(accountantVersion!.body.effectiveCommissionBp, 1200); assert.equal(accountantVersion!.created_by, 'acct');
+  const snapshots = await sql<{ kind: string }[]>`SELECT kind FROM financial_snapshots WHERE assumption_version = ${before!.version + 2} ORDER BY kind`;
+  assert.deepEqual(snapshots.map((r) => r.kind), ['forecast12m', 'forecast13w']);
+  const viewer = await signIn('view');
+  assert.equal((await post(viewer, 13, 'Viewer update')).statusCode, 404);
+  const [auditRow] = await sql<{ detail: any }[]>`SELECT detail FROM audit WHERE action = 'finance.assumptions_changed' AND result = 'ok' ORDER BY id DESC LIMIT 1`;
+  assert.deepEqual(auditRow!.detail, { role: 'accountant', afterVersion: before!.version + 2, beforeVersion: before!.version + 1 });
+  assert.match((await app.inject({ method: 'GET', url: '/finance?tab=forecast', headers: { cookie: acct.cookie } })).body, /action="\/finance\/assumptions"/);
 });
 
 // ---- OPS-UI-01 redesign: the new surfaces keep the same server-side gates.

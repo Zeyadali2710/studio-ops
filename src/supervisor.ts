@@ -11,6 +11,7 @@ import { runDueSchedules } from './scheduler.ts';
 import { callModel, NoProvider, InvalidOutput, TIER_ESTIMATE_CENTS, type CallSpec, type CallResult } from './agents.ts';
 import { useTool, NeedsDecision, ToolDenied, reserve, settle, budgetStatus, type AuthzRequest } from './policy.ts';
 import { DEPARTMENTS, RESERVE_DEPARTMENTS } from './org.ts';
+import { runIntegrationProbes } from './integrations.ts';
 
 export interface Ctx {
   sql: Sql; lease: Lease; wo: Lease['wo']; signal: AbortSignal;
@@ -170,6 +171,7 @@ export async function runSupervisor(sql: Sql, stop?: AbortSignal): Promise<void>
         await departmentHeartbeats(sql);
         await heartbeat(sql, 'supervisor', 'ok', { pid: process.pid, host: hostname() });
       }
+      if (tick % 300 === 0) void runIntegrationProbes(sql);
       if (tick % 900 === 0) await sweepHandoffs(sql);
     } catch (e) {
       console.error('[supervisor]', (e as Error).message);
