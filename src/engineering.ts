@@ -29,6 +29,7 @@ import { registerHandler, type Ctx } from './supervisor.ts';
 import { workerEnv, candidates } from './agents.ts';
 import { githubConfigured, ownerRepo, installationToken, pushBranch, openPullRequest, ciState, squashMerge } from './github.ts';
 import { ToolDenied } from './policy.ts';
+import { markEngineeringMerged } from './engineering-reconcile.ts';
 
 /** Read per call so tests and deployments can point it elsewhere. */
 export const varDir = () => process.env.OPS_VAR_DIR ?? join(import.meta.dirname, '..', 'var');
@@ -720,12 +721,7 @@ async function releaseTask(ctx: Ctx): Promise<Record<string, unknown>> {
     });
     const outcome = `merged as ${merged.slice(0, 10)} via ${pr.html_url}; staging redeploy is manual today (Studio docs/RUNBOOKS.md, BACKLOG OPS-ENG-10)`;
     await sql.begin(async (tx) => {
-      await tx`UPDATE releases SET status = 'merged', artifact_digest = ${merged} WHERE id = ${rel!.id}`;
-      await tx`UPDATE cases SET status = 'done', closed_at = now(), next_action = NULL, version = version + 1, data = data || ${tx.json({ outcome, mergedSha: merged } as never)} WHERE id = ${i.caseId}`;
-      await tx`DELETE FROM file_reservations WHERE work_order_id IN (SELECT id FROM work_orders WHERE case_id = ${i.caseId})`;
-      await note(tx, i.caseId, wo.role, 'merged', { pr: pr.html_url, sha: merged });
-      const [h] = await tx<{ id: string }[]>`SELECT id FROM handoffs WHERE child_case = ${i.caseId} AND status = 'accepted'`;
-      if (h) await completeHandoff(tx, h.id, { outcome, pr: pr.html_url, mergedSha: merged, review: review.verdict, evidence }, wo.role);
+      await markEngineeringMerged(tx, c!, pr.html_url, merged, wo.role, false, rel!.id);
     });
     return { summary: outcome, release: rel!.id, pr: pr.html_url };
   }

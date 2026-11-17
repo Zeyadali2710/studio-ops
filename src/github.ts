@@ -53,7 +53,21 @@ export function pushBranch(cwd: string, repo: string, ref: string, branch: strin
   });
 }
 
-export interface PullRequest { number: number; html_url: string; head: { sha: string }; state: string; merged: boolean; mergeable_state?: string }
+export interface PullRequest { number: number; html_url: string; head: { sha: string }; state: string; merged: boolean; merge_commit_sha?: string | null; mergeable_state?: string }
+
+export type GithubFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+/** Reads a PR through the same GitHub App installation token used to open it. */
+export async function getPullRequest(repo: string, token: string, pr: number, fetcher: GithubFetch = fetch): Promise<PullRequest> {
+  const res = await fetcher(`${API}/repos/${repo}/pulls/${pr}`, {
+    headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', Authorization: `token ${token}`, 'User-Agent': 'studio-ops' },
+    signal: AbortSignal.timeout(30_000),
+  });
+  const text = await res.text();
+  const body = (text ? JSON.parse(text) : {}) as PullRequest & { message?: string };
+  if (res.status !== 200) throw new Error(`PR lookup failed (HTTP ${res.status}): ${body.message ?? ''}`);
+  return body;
+}
 
 /** Opens a PR, or returns the open one for the same head branch. */
 export async function openPullRequest(repo: string, token: string, p: { head: string; base: string; title: string; body: string }): Promise<PullRequest> {

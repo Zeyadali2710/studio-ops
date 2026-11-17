@@ -30,6 +30,7 @@ const FLASH: Record<string, string> = {
   dept_paused: 'Department paused. Queued work is kept.', dept_resumed: 'Department resumed.', role_paused: 'Role paused. Its queued work is kept.', role_resumed: 'Role resumed.',
   int_paused: 'Integration paused.', int_resumed: 'Integration resumed.', retried: 'Task requeued with a fresh attempt budget.', cancelled: 'Cancellation requested.',
   assigned: 'Case reassigned.', case_rejected: 'Proposal rejected; its work was cancelled.', case_approved: 'Approved. The planner will schedule it.', approved_all: 'All dependency requests approved.',
+  case_retry: 'Retry requested. The planner will schedule a fresh attempt.', case_closed: 'Engineering case closed and its file reservations released.',
   linked: 'Cases linked.', planner: 'Planner queued.', budget: 'Monthly budget updated.', concurrency: 'Coding concurrency updated.', intake: 'Support case opened.',
   materiality: 'Materiality threshold saved.', assumptions: 'Forecast assumptions saved and forecasts recomputed.', imported: 'Bank file imported.', stripe_synced: 'Stripe transactions synced.', command: 'Command confirmed and run.',
 };
@@ -257,6 +258,31 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     await mutateCase(sql, (req.params as any).id, async (c) => ['eng_proposal', 'engineering'].includes(c.kind) && c.department === 'engineering' ? { data: { approvedBy: s.userId } } : null, s.userId, 'approved by founder');
     await enqueue(sql, { idemKey: `approve-plan:${(req.params as any).id}`, department: 'engineering', kind: 'eng.plan', role: 'eng.cto', priority: 5, input: { trigger: 'founder approval' } });
   }, ['founder'], 'case_approved'));
+  app.post('/cases/:id/retry', act(async (req, s) => {
+    const id = (req.params as any).id;
+    let shouldPlan = false;
+    await mutateCase(sql, id, async (c, tx) => {
+      if (c.kind !== 'engineering' || c.department !== 'engineering' || c.status !== 'blocked') return null;
+      await tx`UPDATE work_orders SET lease_owner = NULL, lease_expires_at = NULL, cancel_requested = false
+        WHERE case_id = ${id} AND status = 'failed'`;
+      await audit(tx, { actor: s.userId, action: 'case.retry_requested', result: 'ok', caseId: id });
+      shouldPlan = true;
+      return { status: 'open', next_action: 'Retry requested by founder' };
+    }, s.userId, 'retry requested by founder');
+    if (shouldPlan) await enqueue(sql, { idemKey: `retry-plan:${id}:${Date.now()}`, department: 'engineering', kind: 'eng.plan', role: 'eng.cto', priority: 5, input: { trigger: 'founder retry', caseId: id } });
+  }, ['founder'], 'case_retry'));
+  app.post('/cases/:id/close', act(async (req, s) => {
+    const id = (req.params as any).id;
+    const reason = String((req.body as any).reason ?? '').trim().slice(0, 500);
+    if (!reason) return;
+    await mutateCase(sql, id, async (c, tx) => {
+      if (c.kind !== 'engineering' || c.department !== 'engineering' || c.status !== 'blocked') return null;
+      await tx`DELETE FROM file_reservations WHERE work_order_id IN (SELECT id FROM work_orders WHERE case_id = ${id})`;
+      await audit(tx, { actor: s.userId, action: 'case.closed_by_founder', result: 'ok', caseId: id, detail: { reason } });
+      await note(tx, id, s.userId, 'closed', { reason });
+      return { status: 'done', next_action: null, data: { outcome: `closed by founder: ${reason}` } };
+    }, s.userId, `closed by founder: ${reason}`);
+  }, ['founder'], 'case_closed'));
   app.post('/engineering/approve-all-dependency', act(async (_req, s) => {
     const rows = await sql<{ id: string }[]>`SELECT id FROM cases WHERE kind = 'engineering' AND status IN ('open','waiting_files') AND jsonb_array_length(COALESCE(data->'tools','[]')) > 0 AND NOT data ? 'approvedBy'`;
     for (const r of rows) await mutateCase(sql, r.id, async () => ({ data: { approvedBy: s.userId } }), s.userId, 'approved by founder (approve all)');
@@ -360,11 +386,14 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   app.post('/hooks/sentry', async (req, reply) => {
     if (!verified(req, 'SENTRY_WEBHOOK_SECRET', 'sentry-hook-signature')) return reply.code(401).send();
     await touchIntegration(sql, 'sentry', true);
-    const b = req.body as { data?: { issue?: { id: string; title: string; project?: { slug: string }; level?: string } } };
+    const b = req.body as { action?: string; data?: { issue?: { id: string; title: string; status?: string; project?: { slug: string }; level?: string } } };
     const issue = b.data?.issue;
     if (!issue) return { ignored: true };
+    if (b.action === 'assigned' || b.action === 'archived') return { ignored: true };
     const { recordSignal } = await import('./departments.ts');
-    await recordSignal(sql, `sentry:${issue.project?.slug ?? 'unknown'}`, `issue:${issue.id}`, false, { title: issue.title, level: issue.level }, issue.level === 'fatal' ? 'P1' : 'P2');
+    const resolved = b.action === 'resolved';
+    await recordSignal(sql, `sentry:${issue.project?.slug ?? 'unknown'}`, `issue:${issue.id}`, resolved,
+      resolved ? { resolvedBy: issue.status, title: issue.title } : { title: issue.title, level: issue.level }, issue.level === 'fatal' ? 'P1' : 'P2');
     return { ok: true };
   });
 

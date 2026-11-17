@@ -7,6 +7,7 @@ import { createUser, totp } from '../src/auth.ts';
 import { openCase } from '../src/cases.ts';
 import { registerEngineering } from '../src/engineering.ts';
 import { ASSUMPTIONS_V1 } from '../src/seed.ts';
+import { enqueue } from '../src/queue.ts';
 
 let sql: Sql;
 let app: ReturnType<typeof buildServer>;
@@ -133,6 +134,27 @@ test('signed webhooks: valid once inside the window, stale or unsigned refused, 
   assert.equal(bad!.data.contact, null);
 });
 
+test('a signed Sentry resolved action closes the incident opened by created', async () => {
+  const { createHmac } = await import('node:crypto');
+  process.env.SENTRY_WEBHOOK_SECRET = 'sentry-test';
+  const send = (body: object) => {
+    const raw = JSON.stringify(body);
+    const ts = Math.floor(Date.now() / 1000);
+    return app.inject({ method: 'POST', url: '/hooks/sentry', payload: raw, headers: {
+      'content-type': 'application/json', 'x-ops-timestamp': String(ts),
+      'sentry-hook-signature': createHmac('sha256', 'sentry-test').update(`${ts}.${raw}`).digest('hex'),
+    } });
+  };
+  const issue = { id: 'issue-resolve-1', title: 'Checkout exception', project: { slug: 'studio-api' }, level: 'error', status: 'unresolved' };
+  assert.equal((await send({ action: 'created', data: { issue } })).statusCode, 200);
+  const [opened] = await sql<{ id: string; closed_at: Date | null }[]>`SELECT id, closed_at FROM cases WHERE fingerprint = 'incident:sentry:studio-api:issue:issue-resolve-1'`;
+  assert.ok(opened); assert.equal(opened.closed_at, null);
+  assert.equal((await send({ action: 'resolved', data: { issue: { ...issue, status: 'resolved' } } })).statusCode, 200);
+  const [closed] = await sql<{ status: string; closed_at: Date | null; data: any }[]>`SELECT status, closed_at, data FROM cases WHERE id = ${opened.id}`;
+  assert.equal(closed!.status, 'resolved'); assert.ok(closed!.closed_at);
+  assert.deepEqual(closed!.data.recovery, { title: issue.title, resolvedBy: 'resolved' });
+});
+
 test('dependency requests show Approve, and approving records the founder', async () => {
   const { cookie, csrf } = await signIn('founder');
   const { case: c } = await sql.begin((tx) => openCase(tx, { kind: 'engineering', source: 'handoff', sourceExternalId: 'dep-1', department: 'engineering', owner: 'eng.cto', title: '1 critical advisory in shell-quote',
@@ -144,6 +166,41 @@ test('dependency requests show Approve, and approving records the founder', asyn
   assert.equal(r.statusCode, 303);
   const [row] = await sql<{ data: any }[]>`SELECT data FROM cases WHERE id = ${c.id}`;
   assert.equal(row!.data.approvedBy, 'founder');
+});
+
+test('founder can retry or close blocked engineering cases; other roles cannot and close releases reservations', async () => {
+  const founder = await signIn('founder');
+  const accountant = await signIn('acct');
+  const makeBlocked = async (externalId: string) => {
+    const { case: c } = await sql.begin((tx) => openCase(tx, { kind: 'engineering', source: 'test', sourceExternalId: externalId, department: 'engineering', owner: 'eng.cto', title: `Blocked ${externalId}`, data: { repo: 'studio' }, actor: 'test' }));
+    const wo = await enqueue(sql, { idemKey: `failed:${externalId}`, department: 'engineering', kind: 'eng.implement', role: 'eng.senior_backend', caseId: c.id, input: {} });
+    await sql`UPDATE work_orders SET status = 'failed', lease_owner = 'stale-worker', lease_expires_at = now() WHERE id = ${wo.id}`;
+    await sql`UPDATE cases SET status = 'blocked', next_action = 'Review rounds exhausted: CTO to rescope or close' WHERE id = ${c.id}`;
+    await sql`INSERT INTO file_reservations (path_prefix, repo, work_order_id) VALUES (${`src/${externalId}.ts`}, 'studio', ${wo.id})`;
+    return { c, wo };
+  };
+
+  const retry = await makeBlocked('retry-ui');
+  const page = await app.inject({ method: 'GET', url: '/engineering', headers: { cookie: founder.cookie } });
+  assert.match(page.body, new RegExp(`/cases/${retry.c.id}/retry`));
+  assert.match(page.body, new RegExp(`/cases/${retry.c.id}/close`));
+  const denied = await app.inject({ method: 'POST', url: `/cases/${retry.c.id}/retry`, payload: `csrf=${accountant.csrf}`, headers: { cookie: accountant.cookie, 'content-type': 'application/x-www-form-urlencoded' } });
+  assert.equal(denied.statusCode, 404);
+  const retried = await app.inject({ method: 'POST', url: `/cases/${retry.c.id}/retry`, payload: `csrf=${founder.csrf}`, headers: { cookie: founder.cookie, 'content-type': 'application/x-www-form-urlencoded', referer: 'http://x/engineering' } });
+  assert.equal(retried.statusCode, 303);
+  const [retryCase] = await sql<{ status: string; next_action: string }[]>`SELECT status, next_action FROM cases WHERE id = ${retry.c.id}`;
+  const [retryWo] = await sql<{ lease_owner: string | null; lease_expires_at: Date | null }[]>`SELECT lease_owner, lease_expires_at FROM work_orders WHERE id = ${retry.wo.id}`;
+  assert.deepEqual([retryCase!.status, retryCase!.next_action], ['open', 'Retry requested by founder']);
+  assert.deepEqual([retryWo!.lease_owner, retryWo!.lease_expires_at], [null, null]);
+
+  const close = await makeBlocked('close-ui');
+  const closed = await app.inject({ method: 'POST', url: `/cases/${close.c.id}/close`, payload: `csrf=${founder.csrf}&reason=${encodeURIComponent('No longer needed')}`, headers: { cookie: founder.cookie, 'content-type': 'application/x-www-form-urlencoded', referer: 'http://x/engineering' } });
+  assert.equal(closed.statusCode, 303);
+  const [closeCase] = await sql<{ status: string; closed_at: Date | null }[]>`SELECT status, closed_at FROM cases WHERE id = ${close.c.id}`;
+  const [{ reservations }] = await sql<{ reservations: number }[]>`SELECT count(*)::int reservations FROM file_reservations WHERE work_order_id = ${close.wo.id}`;
+  assert.equal(closeCase!.status, 'done'); assert.ok(closeCase!.closed_at); assert.equal(reservations, 0);
+  const actions = await sql<{ action: string }[]>`SELECT action FROM audit WHERE case_id IN (${retry.c.id}, ${close.c.id}) AND action IN ('case.retry_requested','case.closed_by_founder') ORDER BY id`;
+  assert.deepEqual(actions.map((a) => a.action), ['case.retry_requested', 'case.closed_by_founder']);
 });
 
 test('accountant sets and clears materiality on /finance; viewer cannot; change is audited', async () => {

@@ -83,10 +83,12 @@ test('docker sandbox: checks run in the workspace with no network and no view of
 
 test('package-manager output inside a task clone is not counted as a change', async () => {
   const { prepareWorkspace, changedFiles } = await import('../src/engineering.ts');
-  const src = repo({ 'a.txt': 'a' });
+  const src = repo({ 'a.txt': 'a', '.gitignore': 'generated/\n' });
   process.env.OPS_WORKSPACE_DIR = mkdtempSync(join(tmpdir(), 'ws-'));
   const ws = await prepareWorkspace({ path: src, env: 'synthetic', checks: [], deploy: 'local' }, 'pm', 'ops/pm', 'main');
   mkdirSync(join(ws, '.pnpm-store/v11'), { recursive: true }); writeFileSync(join(ws, '.pnpm-store/v11/x'), 'x');
+  mkdirSync(join(ws, 'node_modules/pkg'), { recursive: true }); writeFileSync(join(ws, 'node_modules/pkg/index.js'), 'x');
+  mkdirSync(join(ws, 'generated'), { recursive: true }); writeFileSync(join(ws, 'generated/cache'), 'x');
   assert.deepEqual(await changedFiles(ws, 'main'), []);
 });
 

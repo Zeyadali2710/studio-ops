@@ -13,6 +13,8 @@ import { useTool, NeedsDecision, ToolDenied, reserve, settle, budgetStatus, type
 import { DEPARTMENTS, RESERVE_DEPARTMENTS } from './org.ts';
 import { runIntegrationProbes } from './integrations.ts';
 import { syncStripe } from './stripe.ts';
+import { githubConfigured } from './github.ts';
+import { reconcileEngineeringPullRequests } from './engineering-reconcile.ts';
 
 export interface Ctx {
   sql: Sql; lease: Lease; wo: Lease['wo']; signal: AbortSignal;
@@ -172,7 +174,10 @@ export async function runSupervisor(sql: Sql, stop?: AbortSignal): Promise<void>
         await departmentHeartbeats(sql);
         await heartbeat(sql, 'supervisor', 'ok', { pid: process.pid, host: hostname() });
       }
-      if (tick % 300 === 0) void runIntegrationProbes(sql);
+      if (tick % 300 === 0) {
+        void runIntegrationProbes(sql);
+        if (githubConfigured()) void reconcileEngineeringPullRequests(sql).catch((e) => console.error('[github reconcile]', (e as Error).message));
+      }
       if (tick % 86_400 === 0 && process.env.STRIPE_RESTRICTED_KEY) void syncStripe(sql, { onlyIfOlderThanMs: 86_400_000 }).catch(() => {});
       if (tick % 900 === 0) await sweepHandoffs(sql);
     } catch (e) {
