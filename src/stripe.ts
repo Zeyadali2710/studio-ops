@@ -90,7 +90,7 @@ export async function syncStripe(sql: Sql, o: { key?: string; fetcher?: StripeFe
       let importId: string | undefined;
       if (mapped.length) {
         const checksum = sha256(result.transactions.map((t) => t.id).sort().join('\n'));
-        const [imp] = await tx<{ id: string }[]>`INSERT INTO fin_imports (source, period, checksum, rows) VALUES ('stripe', ${mapped[0]!.occurredOn.slice(0, 7)}, ${checksum}, ${mapped.length}) ON CONFLICT (source, checksum) DO UPDATE SET rows = EXCLUDED.rows RETURNING id`;
+        const [imp] = await tx<{ id: string }[]>`INSERT INTO fin_imports (source, period, checksum, rows, demo) VALUES (${/^(rk|sk)_test_/.test(key) ? 'stripe-test' : 'stripe'}, ${mapped[0]!.occurredOn.slice(0, 7)}, ${checksum}, ${mapped.length}, ${/^(rk|sk)_test_/.test(key)}) ON CONFLICT (source, checksum) DO UPDATE SET rows = EXCLUDED.rows RETURNING id`;
         importId = imp!.id;
       }
       for (const line of mapped) {

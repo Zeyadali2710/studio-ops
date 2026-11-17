@@ -324,9 +324,9 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     return '/finance?tab=reconciliation';
   }, ['founder', 'accountant'], (_req, back) => back === '/finance?tab=reconciliation' ? 'imported' : undefined));
   app.post('/finance/stripe/sync', act(async (_req, s) => {
-    await syncStripe(sql, { actor: s.userId });
-    return '/finance?tab=reconciliation';
-  }, ['founder', 'accountant'], 'stripe_synced'));
+    const result = await syncStripe(sql, { actor: s.userId });
+    return result ? '/finance?tab=reconciliation' : '/finance?tab=reconciliation&stripe=not-configured';
+  }, ['founder', 'accountant'], (_req, back) => back?.includes('not-configured') ? undefined : 'stripe_synced'));
 
   // ---- signed inbound webhooks (spec §5.6, §9)
   const verified = (req: FastifyRequest, secretEnv: string, header: string) => {

@@ -248,7 +248,7 @@ async function financeReconcile(ctx: Ctx): Promise<Record<string, unknown>> {
   const { sql, wo } = ctx;
   const period = String(wo.input.period ?? new Date().toISOString().slice(0, 10)).replace(/^E\d+:/, '');
   const raw = await sql<{ source: Line['source']; ref: string; kind: string; amount_cents: string; occurred_on: Date; demo: boolean }[]>`
-    SELECT l.source, l.ref, l.kind, l.amount_cents, l.occurred_on, i.demo FROM fin_lines l JOIN fin_imports i ON i.id = l.import_id`;
+    SELECT l.source, l.ref, l.kind, l.amount_cents, l.occurred_on, i.demo FROM fin_lines l JOIN fin_imports i ON i.id = l.import_id WHERE i.source <> 'stripe-test'`; // test-mode Stripe data is shown on Finance but never reconciled against the real ledger
   if (!raw.length) return { summary: 'No financial imports yet: connect Stripe reports and import a bank CSV (see /settings)', exceptions: 0 };
   const demo = raw.every((r) => r.demo);
   const lines = raw.map((r) => ({ source: r.source, ref: r.ref, kind: r.kind, amountCents: Number(r.amount_cents), occurredOn: r.occurred_on.toISOString().slice(0, 10) }));
@@ -335,7 +335,7 @@ async function financeClose(ctx: Ctx): Promise<Record<string, unknown>> {
   const [t] = await sql<{ charges: string; refunds: string; payouts: string; deposits: string }[]>`
     SELECT COALESCE(sum(amount_cents) FILTER (WHERE source='stripe' AND kind='charge'),0) charges, COALESCE(sum(amount_cents) FILTER (WHERE source='stripe' AND kind='refund'),0) refunds,
            COALESCE(sum(amount_cents) FILTER (WHERE source='stripe' AND kind='payout'),0) payouts, COALESCE(sum(amount_cents) FILTER (WHERE source='bank'),0) deposits
-      FROM fin_lines WHERE to_char(occurred_on, 'YYYY-MM') = ${prev}`;
+      FROM fin_lines WHERE to_char(occurred_on, 'YYYY-MM') = ${prev} AND import_id NOT IN (SELECT id FROM fin_imports WHERE source = 'stripe-test')`;
   const [{ expenses }] = await sql<{ expenses: string }[]>`SELECT COALESCE(sum(amount_cents),0) expenses FROM expenses WHERE to_char(incurred_on,'YYYY-MM') = ${prev}`;
   const [{ open }] = await sql<{ open: number }[]>`SELECT count(*)::int open FROM cases WHERE kind = 'finance_exception' AND closed_at IS NULL`;
   const body = { period: prev, ...Object.fromEntries(Object.entries(t!).map(([k, v]) => [k, Number(v)])), expenses: Number(expenses), openExceptions: open, note: 'Prepared for the accountant; tax and accounting presentation are the accountant\'s.' };

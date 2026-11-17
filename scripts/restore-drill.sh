@@ -29,7 +29,8 @@ target_url=$server_url/$target$query
 cleanup() {
   psql "$OPS_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"$target\" WITH (FORCE)" >/dev/null
 }
-trap cleanup EXIT HUP INT TERM
+trap cleanup 0
+trap 'exit 1' 1 2 15
 
 psql "$OPS_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"$target\"" >/dev/null
 pg_restore --exit-on-error --no-owner --no-privileges --dbname="$target_url" "$newest"
@@ -41,4 +42,4 @@ for table in audit decisions cases policies; do
 done
 
 cleanup
-trap - EXIT HUP INT TERM
+trap - 0 1 2 15

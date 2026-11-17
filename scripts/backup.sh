@@ -10,12 +10,13 @@ mkdir -p "$backup_dir"
 day=$(date +%Y-%m-%d)
 final=$backup_dir/studio-ops-$day.dump
 tmp=$final.tmp.$$
-trap 'rm -f "$tmp"' EXIT HUP INT TERM
+trap 'rm -f "$tmp"' 0
+trap 'exit 1' 1 2 15
 
 pg_dump -Fc --dbname="$OPS_DATABASE_URL" --file="$tmp"
 chmod 600 "$tmp"
 mv "$tmp" "$final"
-trap - EXIT HUP INT TERM
+trap - 0 1 2 15
 
 # The ISO-date names sort oldest first. Remove only files beyond the newest seven.
 set -- "$backup_dir"/studio-ops-????-??-??.dump

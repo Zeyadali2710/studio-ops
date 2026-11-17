@@ -101,7 +101,7 @@ Secrets: generate each with `openssl rand -hex 32`, then `.env`:
 
 ### Inbound support email
 1. Cloudflare Email Routing (or Resend Inbound) for `support@join-studios.com` to the relay.
-2. Relay posts JSON `{"messageId","inReplyTo","subject","text"}` to `https://<funnel-host>/hooks/inbound-email` with the two headers above.
+2. Relay posts JSON `{"messageId","inReplyTo","from","subject","text"}` to `https://<funnel-host>/hooks/inbound-email` with the two headers above. `from` is the single SMTP envelope sender.
 3. Replies on a known thread attach to that case; new mail opens a support case.
 
 ### Sentry

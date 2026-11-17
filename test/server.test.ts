@@ -316,6 +316,7 @@ test('finance tabs: a bank import returns to the reconciliation tab with its out
   assert.equal(ok.headers.location, '/finance?tab=reconciliation'); assert.match(String(ok.headers['set-cookie']), /ops_flash=imported/);
   for (const tab of ['forecast', 'reconciliation', 'expenses', 'valuation']) assert.equal((await app.inject({ method: 'GET', url: `/finance?tab=${tab}`, headers: { cookie } })).statusCode, 200, tab);
   assert.match((await app.inject({ method: 'GET', url: '/finance?tab=reconciliation', headers: { cookie } })).body, /action="\/finance\/import"/);
+  assert.match((await app.inject({ method: 'GET', url: '/finance?tab=reconciliation', headers: { cookie } })).body, /action="\/finance\/stripe\/sync"/);
 });
 
 test('the attention count and the Decisions and Incidents badges come from records', async () => {

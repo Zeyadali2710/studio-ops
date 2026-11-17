@@ -555,6 +555,7 @@ export async function finance(sql: Sql, s: Session, q: Q = {}): Promise<PageOut>
     const stripeLabel = /^(rk|sk)_test/.test(process.env.STRIPE_RESTRICTED_KEY ?? '') ? 'Stripe (test mode)' : 'Stripe';
     const close = await sql<{ source_period: string; body: any }[]>`SELECT source_period, body FROM financial_snapshots WHERE kind = 'close' ORDER BY source_period DESC LIMIT 3`;
     content = html`${q.import === 'rejected' ? callout(html`<p>The bank file was rejected: it did not match date,description,amount,reference. Nothing was imported; the reasons are in the <a href="/audit?action=finance.import">audit log</a>.</p>`, 'bad', 'alert') : ''}
+      ${q.stripe === 'not-configured' ? callout(html`<p>Stripe is not configured. Set <code>STRIPE_RESTRICTED_KEY</code>, then sync again.</p>`, 'warn', 'alert') : ''}
       ${section('Latest reconciliation', recon ? html`<p class="lede">${badge(recon.recon_status)} ${demo(recon.demo)} <span><strong>${recon.body.matched}</strong> matched, <strong>${recon.body.exceptions.length}</strong> ${recon.body.exceptions.length === 1 ? 'exception' : 'exceptions'} for ${recon.source_period}.</span> <span class="dim">Computed ${time(recon.as_of)}.</span></p>${sourceRecord(recon.body.totals, 'Totals by source')}` : emptyState('No reconciliation yet.', 'Import Stripe and bank data first.'), 'Ledger, Stripe and bank, matched by provider id')}
       ${section('Exceptions', exTable(exceptions), openEx.length ? `${openEx.length} open · ${money(exTotal)}` : '')}
       <div class="cols">
