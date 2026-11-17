@@ -171,7 +171,8 @@ export async function prepareWorkspace(repo: RepoConfig, woId: string, branch: s
 }
 
 export async function changedFiles(ws: string, base: string): Promise<string[]> {
-  const committed = await git(ws, `diff --no-renames --name-only ${base}...HEAD`).catch(() => '');
+  // The workspace branches from upstream/<base> (the real remote), whose local namesake can be many commits behind; compare against the same ref or every upstream change looks like the worker's.
+  const committed = await git(ws, `diff --no-renames --name-only ${await resolveBase(ws, base)}...HEAD`).catch(() => '');
   // -z: NUL-separated, unquoted, and no trimming that would eat the status column.
   const working = (await sh('git status --porcelain -z --no-renames --untracked-files=all', ws)).out;
   const files = new Set(committed.split('\n').filter(Boolean));
@@ -181,6 +182,7 @@ export async function changedFiles(ws: string, base: string): Promise<string[]> 
 /** Files whose change makes `pnpm install/typecheck/lint` run new code on the host. Never accepted from a model. */
 const TOOLING = /(^|\/)(\.pnpmfile\.c?js|\.npmrc|\.yarnrc\.yml|pnpm-workspace\.yaml|turbo\.json|[\w.-]*\.config\.(c?js|mjs|ts|cts|mts)|\.husky\/.*|\.github\/.*)$/;
 export async function executableChanges(ws: string, base: string, files: string[]): Promise<string[]> {
+  base = await resolveBase(ws, base);
   const out: string[] = files.filter((f) => TOOLING.test(f)).map((f) => `${f} (tooling config)`);
   for (const f of files.filter((x) => x === 'package.json' || x.endsWith('/package.json'))) {
     const before = await sh(`git show ${base}:${JSON.stringify(f).slice(1, -1)}`, ws);
