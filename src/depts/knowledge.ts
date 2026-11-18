@@ -4,12 +4,13 @@ import type { DeptModule } from './types.ts';
 import type { Sql } from '../db.ts';
 import { html, raw, section, kpi, stats, table, badge, time, humanize, emptyState, callout, plural, form, miniBars, deptName, ASSET_VERSION, type Raw } from '../ui.ts';
 import { DEPARTMENTS } from '../org.ts';
+import { knowledgeTags, evaluationHistory } from '../svc/knowledge.ts';
 import { runEvaluation, type EvalCase, type EvalPrediction, type EvalScores } from '../eval.ts';
 
 /**
  * Knowledge & Quality workspace. Real data: knowledge versions, the deterministic routing evaluation (re-run on read, zero cost), stored
- * scorecards, run outcomes, policy proposals. Not recorded anywhere: department/area tags on knowledge, evaluation run history, review
- * assignments. Those show "Awaiting backend" rather than invented values.
+ * scorecards, run outcomes, policy proposals, explicit department tags (knowledge_department_tags) and the stored evaluation run history.
+ * Review assignments are not recorded: shown as "Awaiting backend" rather than invented values.
  */
 const awaiting = (what?: string) => html`<span class="pill t-muted">Awaiting backend</span>${what ? html` <span class="hint">${what}</span>` : ''}`;
 const css = raw(`<link rel="stylesheet" href="/assets/dept-knowledge.css?v=${ASSET_VERSION}">`);
@@ -28,6 +29,8 @@ async function load(sql: Sql) {
 }
 /** Department attribution rule: the slug prefix before the first dash equals a department id. Everything else is "unattributed". */
 const deptOf = (slug: string) => DEPARTMENTS.find((d) => slug.startsWith(`${d.id}-`))?.id ?? 'unattributed';
+/** An explicit tag wins over the slug-prefix guess. A slug tagged to several departments counts under each. */
+const deptsOf = (slug: string, tags: Map<string, string[]>) => tags.get(slug) ?? [deptOf(slug)];
 
 async function evaluate(): Promise<{ scores: EvalScores; cases: EvalCase[]; preds: Map<string, EvalPrediction['routing']> } | null> {
   try {
@@ -39,10 +42,10 @@ async function evaluate(): Promise<{ scores: EvalScores; cases: EvalCase[]; pred
 const failed = (e: NonNullable<Awaited<ReturnType<typeof evaluate>>>) => e.cases.filter((c) => { const p = e.preds.get(c.id); return !p || p.department !== c.expected.department || p.severityBand !== c.expected.severityBand; });
 const pct = (n: number) => `${Math.round(n * 100)}%`;
 
-function matrix(current: K[]): Raw {
+function matrix(current: K[], tags: Map<string, string[]>): Raw {
   const rows = [...DEPARTMENTS.map((d) => d.id), 'unattributed'];
   const cell = (d: string, kind: string) => {
-    const ks = current.filter((k) => deptOf(k.slug) === d && k.kind === kind);
+    const ks = current.filter((k) => deptsOf(k.slug, tags).includes(d) && k.kind === kind);
     const st = ks.filter(isStale).length; const ok = ks.length - st;
     if (!ks.length) return { cls: 'm-missing', text: 'Missing', glyph: '○', n: 0 };
     return st ? { cls: 'm-stale', text: `${st} stale${ok ? `, ${ok} current` : ''}`, glyph: '◐', n: ks.length } : { cls: 'm-ok', text: `${ok} current`, glyph: '●', n: ks.length };
@@ -50,14 +53,14 @@ function matrix(current: K[]): Raw {
   return html`<div class="tablewrap"><table class="kmatrix"><caption class="sr-only">Knowledge coverage: departments by knowledge kind. Each cell reads approved current, stale, or missing.</caption>
     <thead><tr><th scope="col">Department</th>${KINDS.map((k) => html`<th scope="col">${humanize(k)}</th>`)}</tr></thead>
     <tbody>${rows.map((d) => html`<tr><th scope="row">${d === 'unattributed' ? 'Unattributed' : deptName(d)}</th>${KINDS.map((k) => { const c = cell(d, k); return html`<td class="${c.cls}"><span aria-hidden="true">${c.glyph}</span> ${c.text}</td>`; })}</tr>`)}</tbody></table></div>
-    <p class="hint">Attribution: a slug starting with a department id (for example support-ack) belongs to that department. Missing means no approved item of that kind is recorded; no required-coverage list exists yet.</p>`;
+    <p class="hint">Attribution: an explicit department tag wins; an untagged slug starting with a department id (for example support-ack) belongs to that department. Missing means no approved item of that kind is recorded; no required-coverage list exists yet.</p>`;
 }
 
 const searchForm = (q: string) => html`<form method="get" action="/departments/knowledge" class="ksearch" role="search"><input type="hidden" name="tab" value="knowledge-library"><label class="sr-only" for="kq">Search knowledge</label><input id="kq" type="search" name="q" value="${q}" placeholder="Search title, source or text"><button class="btn" type="submit">Search</button></form>`;
 
 export const dept: DeptModule = {
   overview: async (sql) => {
-    const { current } = await load(sql);
+    const { current } = await load(sql); const tags = await knowledgeTags(sql);
     const ev = await evaluate();
     const stale = current.filter(isStale);
     const bad = ev ? failed(ev) : [];
@@ -66,7 +69,7 @@ export const dept: DeptModule = {
     ${stats(kpi('Current knowledge', current.length - stale.length, `${plural(current.length, 'approved article')} in force`), kpi('Stale', stale.length, 'Past their review date', stale.length ? 'warn' : ''),
       kpi('Routing accuracy', ev ? pct(ev.scores.routingAccuracy) : '—', ev ? `${ev.scores.total} evaluation cases, run just now` : 'Evaluation set unavailable'), kpi('Failed evaluations', ev ? bad.length : '—', 'Cases routed differently from expected', bad.length ? 'bad' : ''))}
     <div class="split know-split">
-      ${section('Quality and freshness coverage', matrix(current), 'Departments by knowledge kind', { id: 'coverage' })}
+      ${section('Quality and freshness coverage', matrix(current, tags), 'Departments by knowledge kind', { id: 'coverage' })}
       <div class="know-rail">
         ${section('Needs attention', html`${bad.length ? html`<h3 class="mini">Failed evaluations</h3><ul class="rail-list">${bad.slice(0, 5).map((c) => html`<li><span class="strong">${c.id}</span> <span class="hint">${c.category}: expected ${c.expected.department} ${c.expected.severityBand}, got ${ev!.preds.get(c.id)?.department ?? 'none'} ${ev!.preds.get(c.id)?.severityBand ?? ''}</span></li>`)}</ul>` : ''}
           ${stale.length ? html`<h3 class="mini">Stale knowledge</h3><ul class="rail-list">${stale.slice(0, 5).map((k) => html`<li><a href="/departments/knowledge?tab=knowledge-library&slug=${k.slug}">${k.title}</a> <span class="hint">due ${time(dueAt(k))}</span></li>`)}</ul>` : ''}
@@ -96,27 +99,29 @@ export const dept: DeptModule = {
     }
     if (slug === 'evaluations') {
       const ev = await evaluate();
-      const [card] = await sql<{ value: any }[]>`SELECT value FROM settings WHERE key = 'scorecards'`;
+      const [card] = await sql<{ value: any }[]>`SELECT value FROM settings WHERE key = 'scorecards'`; const hist = await evaluationHistory(sql);
       if (!ev) return html`${css}${emptyState('The evaluation dataset could not be loaded.')}`;
       const bad = failed(ev);
       const cats = [...new Set(ev.cases.map((c) => c.category))];
       return html`${css}${stats(kpi('Cases', ev.scores.total, 'Dataset: test/eval/cases.json'), kpi('Routing accuracy', pct(ev.scores.routingAccuracy), 'Department and severity band'), kpi('Failed', bad.length, 'Differ from expected', bad.length ? 'bad' : ''), kpi('Missed escalation', pct(ev.scores.missedEscalationRate), 'Founder escalations missed'))}
       ${section('Datasets and outcomes', table(cats, [['Category', (c) => c], ['Cases', (c) => ev.cases.filter((x) => x.category === c).length], ['Failed', (c) => ev.cases.filter((x) => x.category === c && bad.includes(x)).length]]), 'Evaluated just now with the real triage rules')}
       ${section('Case results', table(ev.cases, [['Case', (c) => c.id], ['Input', (c) => c.input.message], ['Expected', (c) => `${c.expected.department} ${c.expected.severityBand}`], ['Got', (c) => { const p = ev.preds.get(c.id); return p ? `${p.department} ${p.severityBand}` : '—'; }], ['Outcome', (c) => bad.includes(c) ? badge('fail') : badge('pass')]]), plural(ev.cases.length, 'case'))}
-      ${section('Last stored scorecard', card?.value?.evaluation ? html`<p>Weekly run ${time(card.value.evaluation.asOf)}: routing ${pct(card.value.evaluation.routingAccuracy)} over ${card.value.evaluation.total} cases.</p>` : html`<p>${awaiting('No scorecard run has been stored yet. Run history needs an evaluation-run table.')}</p>`)}`;
+      ${section('Last stored scorecard', card?.value?.evaluation ? html`<p>Weekly run ${time(card.value.evaluation.asOf)}: routing ${pct(card.value.evaluation.routingAccuracy)} over ${card.value.evaluation.total} cases.</p>` : html`<p class="hint">No weekly scorecard has been stored yet.</p>`)}
+      ${section('Run history', hist.length ? table(hist, [['Run', (r) => time(r.ranAt)], ['Trigger', (r) => humanize(r.trigger)], ['Cases', (r) => r.total], ['Routing accuracy', (r) => pct(r.routingAccuracy)], ['Missed escalation', (r) => pct(r.missedEscalationRate)], ['Failed', (r) => r.failedCaseIds.length]]) : emptyState('No evaluation run has been recorded.', 'Runs are stored when started through the knowledge API; the figures above are computed fresh on each view and are not stored.'), plural(hist.length, 'run'))}`;
     }
     if (slug === 'quality-trends') {
       const weeks = await sql<{ wk: Date; n: number; ok: number; invalid: number }[]>`SELECT date_trunc('week', started_at) wk, count(*)::int n, count(*) FILTER (WHERE outcome = 'succeeded')::int ok, count(*) FILTER (WHERE outcome = 'invalid_output')::int invalid FROM runs WHERE started_at > now() - interval '56 days' GROUP BY 1 ORDER BY 1`;
+      const hist = await evaluationHistory(sql, 12);
       const recurring = await sql<{ title: string; n: number; last: Date }[]>`SELECT regexp_replace(title, '@.*$', '') title, count(*)::int n, max(created_at) last FROM cases WHERE kind = 'knowledge' GROUP BY 1 HAVING count(*) > 1 ORDER BY n DESC LIMIT 10`;
       const label = (w: { wk: Date }) => new Date(w.wk).toISOString().slice(0, 10);
       return html`${css}${section('Agent run success by week', weeks.length ? html`${miniBars(weeks.map((w) => ({ label: label(w), value: w.n ? w.ok / w.n * 100 : 0 })), (v) => `${Math.round(v)}%`, 'Share of runs that succeeded') || html`<p class="hint">Fewer than two weeks have data, so no trend is drawn.</p>`}
         ${table(weeks, [['Week of', (w) => label(w)], ['Runs', (w) => w.n], ['Succeeded', (w) => `${w.ok} (${pct(w.n ? w.ok / w.n : 0)})`], ['Invalid output', (w) => w.invalid]])}` : emptyState('No agent runs recorded in the last 8 weeks.'), 'Measured from run records')}
       ${section('Recurring knowledge issues', table(recurring, [['Issue', (r) => r.title], ['Times raised', (r) => r.n], ['Latest', (r) => time(r.last)]], 'No knowledge issue has been raised more than once.'))}
-      <p>${awaiting('Evaluation accuracy over time: only the latest scorecard is stored, so there is no history to chart.')}</p>`;
+      ${section('Evaluation accuracy over time', hist.length >= 2 ? html`${miniBars([...hist].reverse().map((r) => ({ label: r.ranAt.slice(0, 10), value: r.routingAccuracy * 100 })), (v) => `${Math.round(v)}%`, 'Routing accuracy per recorded evaluation run') || ''}${table(hist, [['Run', (r) => time(r.ranAt)], ['Cases', (r) => r.total], ['Routing accuracy', (r) => pct(r.routingAccuracy)]])}` : emptyState(hist.length ? 'One run is recorded, so no trend is drawn.' : 'No evaluation run is recorded yet.'), 'From stored runs')}`;
     }
     if (slug === 'documentation') {
-      const { current } = await load(sql);
-      return html`${css}${section('Ownership and freshness', table(current, [['Document', (k) => html`<a href="/departments/knowledge?tab=knowledge-library&slug=${k.slug}">${k.title}</a>`], ['Department', (k) => { const d = deptOf(k.slug); return d === 'unattributed' ? 'Unattributed' : deptName(d); }], ['Owner', (k) => k.approved_by ?? 'No owner recorded'], ['Last checked', (k) => time(k.checked_at)], ['Next review', (k) => isStale(k) ? html`${badge('stale')} due ${time(dueAt(k))}` : time(dueAt(k))]], 'No documentation recorded.'), plural(current.length, 'document'))}
+      const { current } = await load(sql); const tags = await knowledgeTags(sql);
+      return html`${css}${section('Ownership and freshness', table(current, [['Document', (k) => html`<a href="/departments/knowledge?tab=knowledge-library&slug=${k.slug}">${k.title}</a>`], ['Department', (k) => deptsOf(k.slug, tags).map((d) => d === 'unattributed' ? 'Unattributed' : deptName(d)).join(', ') + (tags.has(k.slug) ? '' : ' (from slug)')], ['Owner', (k) => k.approved_by ?? 'No owner recorded'], ['Last checked', (k) => time(k.checked_at)], ['Next review', (k) => isStale(k) ? html`${badge('stale')} due ${time(dueAt(k))}` : time(dueAt(k))]], 'No documentation recorded.'), plural(current.length, 'document'))}
       <p class="hint">Owner is the approver of the current version; a separate owner field is not stored.</p>`;
     }
     if (slug === 'change-review') {

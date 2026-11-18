@@ -1,21 +1,27 @@
 import type { DeptModule } from './types.ts';
 import type { Sql } from '../db.ts';
+import type { Session } from '../auth.ts';
 import { html, raw, section, kpi, stats, table, badge, emptyState, inspectLink, humanize, time, deptDot, deptName, meter, plural, type Raw } from '../ui.ts';
+import { objectivePlan, listBriefings } from '../svc/executive.ts';
+import { notice, bform, field, hidden, sel } from '../svc/b-ui.ts';
 
 /**
  * Executive workspace. The dominant visual is the company-objective roadmap: a swimlane matrix of owning department by status,
- * built from the objectives table. Milestones, dates, progress percentages and cross-department dependencies are not recorded by
- * the backend, so those parts say "Awaiting backend" instead of drawing invented plans.
+ * built from the objectives table. Target dates, percent complete, milestones, dependencies and stored briefings come from the Backend B
+ * tables; where none has been entered the panel says "no records yet" instead of drawing an invented plan.
  */
 interface Obj { id: string; title: string; detail: string; status: string; owner_dept: string | null; approved_by: string | null; created_at: Date }
 interface Dec { id: string; title: string; kind: string; impact: string; status: string; owner: string; requested_by: string; expires_at: Date; decided_by: string | null; decided_at: Date | null; note: string | null; created_at: Date }
 const css = raw('<link rel="stylesheet" href="/assets/dept-executive.css"><script src="/assets/dept-executive.js" defer></script>');
-const awaiting = (what: string) => html`<span class="pill t-muted">Awaiting backend</span> <span class="dim">${what}</span>`;
 const STATUSES = ['proposed', 'approved', 'done', 'dropped'];
+const noRecords = (what: string) => html`<p class="dim">No records yet. ${what}</p>`;
 
 const objectives = (sql: Sql) => sql<Obj[]>`SELECT id, title, detail, status, owner_dept, approved_by, created_at FROM objectives ORDER BY created_at DESC LIMIT 200`;
 const decisions = (sql: Sql) => sql<Dec[]>`SELECT id, title, kind, impact, status, owner, requested_by, expires_at, decided_by, decided_at, note, created_at FROM decisions ORDER BY (status = 'pending') DESC, COALESCE(decided_at, created_at) DESC LIMIT 100`;
 const decLink = (d: { id: string; title: string }) => html`<a href="/decisions#${d.id}">${d.title}</a>`;
+const actorOf = (s: Session) => ({ userId: s.userId, role: s.role });
+type Plan = Awaited<ReturnType<typeof objectivePlan>>;
+const founderOnly = (s: Session) => s.role === 'founder';
 
 function roadmap(objs: Obj[]): Raw {
   if (!objs.length) return emptyState('No company objectives recorded.', 'Objectives are proposed by agents and approved by you.');
@@ -26,11 +32,23 @@ function roadmap(objs: Obj[]): Raw {
 }
 const ownerOf = (d: string | null) => d ? html`${deptDot(d)}${deptName(d)}` : html`<span class="dim">Unassigned</span>`;
 
-async function overview(sql: Sql): Promise<Raw> {
-  const [objs, decs] = await Promise.all([objectives(sql), decisions(sql)]);
+const milestoneRows = (plan: Plan) => plan.objectives.flatMap((o) => o.milestones.map((m) => ({ o, m }))).sort((a, b) => a.m.due_on.localeCompare(b.m.due_on));
+function milestones(plan: Plan, s: Session, limit = 8): Raw {
+  const rows = milestoneRows(plan);
+  return rows.length ? html`<ul class="plain">${rows.slice(0, limit).map(({ o, m }) => html`<li>${m.due_on} · <strong>${m.title}</strong> ${m.overdue ? html`<span class="pill t-bad">Overdue</span>` : badge(m.status)} <span class="dim">${o.title}</span>${founderOnly(s) && m.status !== 'done' ? bform(s, 'executive/milestone/status', html`${hidden('id', m.id)}${hidden('status', 'done')}`, 'Mark done', { key: false, cls: 'inline' }) : ''}</li>`)}</ul>${rows.length > limit ? html`<p class="dim">and ${rows.length - limit} more in Company plan.</p>` : ''}` : noRecords('Add a milestone to an objective under Company plan.');
+}
+function dependencies(plan: Plan): Raw {
+  const title = new Map(plan.objectives.map((o) => [o.id, o.title]));
+  const rows = plan.objectives.flatMap((o) => o.dependsOn.map((d) => ({ o, d })));
+  return rows.length ? html`<ul class="plain">${rows.map(({ o, d }) => html`<li><strong>${o.title}</strong> depends on <strong>${title.get(d.id) ?? 'an objective not listed'}</strong>${d.note ? html` <span class="dim">${d.note}</span>` : ''}</li>`)}</ul>` : noRecords('Link objectives under Company plan.');
+}
+
+async function overview(sql: Sql, s: Session): Promise<Raw> {
+  const [objs, decs, plan] = await Promise.all([objectives(sql), decisions(sql), objectivePlan(sql, actorOf(s))]);
   const pending = decs.filter((d) => d.status === 'pending').sort((a, b) => +a.expires_at - +b.expires_at);
   const top = pending[0];
   const done = objs.filter((o) => o.status === 'done').length; const live = objs.filter((o) => o.status !== 'dropped').length;
+  const withPct = plan.objectives.filter((o) => o.progress_pct != null && !['dropped'].includes(o.status));
   const recent = [...decs.filter((d) => d.decided_at).slice(0, 4).map((d) => ({ at: d.decided_at!, text: html`${decLink(d)} ${badge(d.status)}` })), ...objs.filter((o) => o.status === 'done' || o.status === 'dropped').slice(0, 3).map((o) => ({ at: o.created_at, text: html`${o.title} ${badge(o.status)}` }))].sort((a, b) => +b.at - +a.at).slice(0, 5);
   const strip = stats(
     kpi('Objectives in play', objs.filter((o) => o.status === 'approved').length, `${plural(objs.length, 'objective')} recorded in total`),
@@ -39,31 +57,44 @@ async function overview(sql: Sql): Promise<Raw> {
     kpi('Completed', `${done} of ${live}`, 'Objectives marked done, excluding dropped'));
   const rail = html`<aside class="xr-rail" aria-label="Executive context">
     ${section('Highest-impact decision', top ? html`<p class="xr-lead">${decLink(top)}</p><p class="hint">${top.impact}</p><p>${badge(top.kind)} <span class="dim">owner ${top.owner} · requested by ${top.requested_by} · expires ${time(top.expires_at)}</span></p><p><a class="btn btn-sm btn-primary" href="/decisions#${top.id}">Review and decide</a></p><p class="hint">Chosen as the pending decision that expires soonest; impact is not scored by the backend.</p>` : emptyState('No decision is waiting for you.'), '', { id: 'xr-decision' })}
-    ${section('Objective progress', html`<p class="lede">${meter(live ? done / live : 0, 'Objectives completed')} <span>${done} of ${live} done</span></p><p>${awaiting('Per-objective percent complete, owners and target dates are not recorded.')}</p>`, '', { id: 'xr-progress' })}
+    ${section('Objective progress', html`<p class="lede">${meter(live ? done / live : 0, 'Objectives completed')} <span>${done} of ${live} done</span></p>${withPct.length ? html`<ul class="plain">${withPct.slice(0, 6).map((o) => html`<li>${o.title} <strong>${o.progress_pct}%</strong>${o.target_date ? html` <span class="dim">target ${o.target_date}${o.overdue ? ' (overdue)' : ''}</span>` : ''}</li>`)}</ul><p class="hint">Percent complete is what you entered, not measured.</p>` : noRecords('Set a target and percent complete on an objective.')}`, '', { id: 'xr-progress' })}
     ${section('Recent outcomes', recent.length ? html`<ul class="plain">${recent.map((r) => html`<li>${r.text} <span class="dim">${time(r.at)}</span></li>`)}</ul>` : emptyState('No outcomes recorded yet.'), '', { id: 'xr-outcomes' })}
   </aside>`;
   return html`${css}<div class="xo">${strip}<div class="xr-grid"><div>
     ${section('Company roadmap', roadmap(objs), 'Owner by status · from the objectives table', { id: 'xr-roadmap', cls: 'xr-panel' })}
-    <div class="cols">${section('Milestones', html`<p>${awaiting('No milestone records or dates exist, so no timeline is drawn.')}</p>`, '', { id: 'xr-milestones' })}
-      ${section('Cross-department dependencies', html`<p>${awaiting('Objectives do not record which departments they depend on.')}</p>`, '', { id: 'xr-deps' })}</div></div>${rail}</div></div>`;
+    <div class="cols">${section('Milestones', milestones(plan, s), 'Soonest first', { id: 'xr-milestones' })}
+      ${section('Cross-department dependencies', dependencies(plan), '', { id: 'xr-deps' })}</div></div>${rail}</div></div>`;
 }
 
 export const dept: DeptModule = {
-  overview: (sql) => overview(sql),
-  tab: async (sql, _s, slug) => {
+  overview: (sql, s) => overview(sql, s),
+  tab: async (sql, s, slug, q) => {
+    const nt = notice(q);
     if (slug === 'objectives') {
-      const objs = await objectives(sql);
-      return html`${css}<div class="xo">${section('Objectives', table(objs, [['Objective', (o) => html`<strong>${o.title}</strong>${o.detail ? html`<p class="hint">${o.detail}</p>` : ''}`], ['Owner', (o) => ownerOf(o.owner_dept)], ['Status', (o) => badge(o.status)], ['Approved by', (o) => o.approved_by ?? '—'], ['Created', (o) => time(o.created_at)]], 'No objectives recorded.', 'dense'), `${plural(objs.length, 'objective')} · newest first`, { id: 'xo-objectives' })}
-        ${section('Progress, targets and key results', html`<p>${awaiting('The backend stores a title, detail, status and owner only. Targets, key results and percent complete are not recorded.')}</p>`)}</div>`;
+      const plan = await objectivePlan(sql, actorOf(s)); const objs = await objectives(sql); const p = new Map(plan.objectives.map((o) => [o.id, o]));
+      return html`${css}<div class="xo">${nt}${section('Objectives', table(objs, [['Objective', (o) => html`<strong>${o.title}</strong>${o.detail ? html`<p class="hint">${o.detail}</p>` : ''}`], ['Owner', (o) => ownerOf(o.owner_dept)], ['Status', (o) => badge(o.status)],
+        ['Target', (o) => { const x = p.get(o.id); return x?.target_date ? html`${x.target_date} ${x.overdue ? html`<span class="pill t-bad">Overdue</span>` : ''}` : html`<span class="dim">Not set</span>`; }],
+        ['Progress', (o) => { const x = p.get(o.id); return x?.progress_pct != null ? html`${meter(x.progress_pct / 100, `${x.progress_pct}% complete`)} ${x.progress_pct}%` : html`<span class="dim">Not set</span>`; }],
+        ['Approved by', (o) => o.approved_by ?? '—'],
+        ['', (o) => founderOnly(s) ? html`<details><summary>Set plan</summary>${bform(s, 'executive/objective-plan', html`${hidden('objectiveId', o.id)}<div class="action-row">${field('Target date', html`<input name="targetDate" type="date" value="${p.get(o.id)?.target_date ?? ''}">`)}${field('Percent complete', html`<input name="progressPct" type="number" min="0" max="100" value="${p.get(o.id)?.progress_pct ?? ''}">`)}</div>${field('Note', html`<input name="progressNote" maxlength="500" value="${p.get(o.id)?.progress_note ?? ''}">`)}`, 'Save', { key: false })}</details>` : '']], 'No objectives recorded.', 'dense'), `${plural(objs.length, 'objective')} · newest first`, { id: 'xo-objectives' })}
+        ${section('Targets and key results', html`<p class="hint">Target date and percent complete are stored per objective and are entered by you. Key results (measurable targets with current values) are not recorded.</p>`)}</div>`;
     }
     if (slug === 'company-plan') {
-      const objs = (await objectives(sql)).filter((o) => o.status !== 'dropped');
-      return html`${css}<div class="xo">${section('Company plan', html`<p>${awaiting('No dated plan items, editing or dependencies are stored, so there is no timeline to edit. Objectives are listed undated below.')}</p>${roadmap(objs)}`, 'Undated view', { id: 'xo-plan' })}</div>`;
+      const plan = await objectivePlan(sql, actorOf(s)); const objs = plan.objectives.filter((o) => o.status !== 'dropped');
+      const opts = (): [string, string][] => objs.map((o) => [o.id, o.title]);
+      return html`${css}<div class="xo">${nt}${section('Company plan', objs.length ? html`${table(objs.slice().sort((a, b) => (a.target_date ?? '9999').localeCompare(b.target_date ?? '9999')), [['Objective', (o) => html`<strong>${o.title}</strong>`], ['Owner', (o) => ownerOf(o.owner_dept)], ['Status', (o) => badge(o.status)], ['Target', (o) => o.target_date ? html`${o.target_date} ${o.overdue ? html`<span class="pill t-bad">Overdue</span>` : ''}` : html`<span class="dim">Undated</span>`],
+        ['Milestones', (o) => o.milestones.length ? html`<ul class="plain">${o.milestones.map((m) => html`<li>${m.due_on} ${m.title} ${m.overdue ? html`<span class="pill t-bad">Overdue</span>` : badge(m.status)}</li>`)}</ul>` : html`<span class="dim">None</span>`],
+        ['Depends on', (o) => o.dependsOn.length ? o.dependsOn.map((d) => objs.find((x) => x.id === d.id)?.title ?? 'unlisted').join(', ') : html`<span class="dim">Nothing</span>`]], '', 'dense')}` : emptyState('No objectives to plan.'), 'Dated items you entered; undated objectives sort last', { id: 'xo-plan' })}
+        ${founderOnly(s) && objs.length ? html`<div class="cols">${section('Add a milestone', bform(s, 'executive/milestone', html`${field('Objective', sel('objectiveId', opts()))}${field('Milestone', html`<input name="title" required maxlength="200">`)}${field('Due', html`<input name="dueOn" type="date" required>`)}`, 'Add milestone'), '', { id: 'xo-add-ms' })}
+          ${section('Add a dependency', bform(s, 'executive/dependency', html`${field('Objective', sel('objectiveId', opts()))}${field('Depends on', sel('dependsOnObjectiveId', opts()))}${field('Note', html`<input name="note" maxlength="300">`)}<p class="hint">Loops are refused.</p>`, 'Add dependency', { key: false }), '', { id: 'xo-add-dep' })}</div>` : ''}</div>`;
     }
     if (slug === 'briefings') {
+      const bs = await listBriefings(sql, actorOf(s));
       const rows = await sql<{ id: string; title: string; status: string; kind: string; created_at: Date }[]>`SELECT id, title, status, kind, created_at FROM cases WHERE department = 'executive' ORDER BY created_at DESC LIMIT 50`;
-      return html`${css}<div class="xo">${section('Executive records', table(rows, [['Record', (r) => inspectLink(`/work/${r.id}`, r.title)], ['Kind', (r) => humanize(r.kind)], ['Status', (r) => badge(r.status)], ['Dated', (r) => time(r.created_at)]], 'No executive records yet.', 'dense'), 'Each links to its source record', { id: 'xo-briefings' })}
-        ${section('Daily and weekly briefings', html`<p>${awaiting('Generated briefings are not stored as documents yet; the records above are the cases the executive department has handled.')}</p>`)}</div>`;
+      return html`${css}<div class="xo">${nt}${section('Daily and weekly briefings', html`<p class="hint">A briefing is a stored count of recorded state (decisions, incidents, overdue cases, objectives and milestones) on its date. It contains no model text and is never regenerated retroactively.</p>
+        ${bs.length ? html`<ul class="plain xo-decs">${bs.map((b) => html`<li><strong>${humanize(b.kind)} ${b.brief_date}</strong> <span class="dim">${b.headline}</span><p class="hint">Objectives: ${b.body.objectives.approved} approved, ${b.body.objectives.overdue} overdue, ${b.body.objectives.dueSoon} due soon · milestones ${b.body.milestones.overdue} overdue, ${b.body.milestones.dueSoon} due soon.</p></li>`)}</ul>` : noRecords('Store today\'s briefing below.')}
+        ${founderOnly(s) ? html`<div class="action-row">${bform(s, 'executive/briefing', hidden('kind', 'daily'), 'Store today\'s daily briefing', { key: false })}${bform(s, 'executive/briefing', hidden('kind', 'weekly'), 'Store this week\'s briefing', { key: false })}</div>` : ''}`, 'Stored, one per kind and day', { id: 'xo-briefs' })}
+        ${section('Executive records', table(rows, [['Record', (r) => inspectLink(`/work/${r.id}`, r.title)], ['Kind', (r) => humanize(r.kind)], ['Status', (r) => badge(r.status)], ['Dated', (r) => time(r.created_at)]], 'No executive records yet.', 'dense'), 'Cases the executive department has handled', { id: 'xo-briefing' })}</div>`;
     }
     if (slug === 'decisions') {
       const decs = await decisions(sql); const pend = decs.filter((d) => d.status === 'pending');

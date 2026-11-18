@@ -73,7 +73,7 @@ export async function departments(sql: Sql): Promise<PageOut> {
 }
 
 /** Chat refs like [case:1a2b3c4d] become links once resolved against real records. */
-async function chatThread(sql: Sql, s: Session, id: string): Promise<Raw> {
+export async function chatThread(sql: Sql, s: Session, id: string): Promise<Raw> {
   const chat = (await sql<{ id: string; author: string; body: string; at: Date; command: any }[]>`SELECT id, author, body, at, command FROM chat_messages WHERE department = ${id} ORDER BY id DESC LIMIT 40`).reverse();
   const pending = await sql<{ id: string; status: string; last_error: string | null; idem_key: string; updated_at: Date }[]>`SELECT id, status, last_error, idem_key, updated_at FROM work_orders WHERE department = ${id} AND kind = 'advisor.answer' AND (status IN ('queued','leased','waiting','blocked') OR (status = 'failed' AND finished_at > now() - interval '1 day')) ORDER BY created_at DESC LIMIT 5`;
   const prefixes = [...new Set(chat.flatMap((m) => [...m.body.matchAll(/\[(case|decision):([0-9a-f]{6,36})\]/g)].map((x) => `${x[1]}:${x[2]}`)))];
@@ -827,34 +827,8 @@ export async function search(sql: Sql, q: string): Promise<{ label: string; href
 
 // ---------------------------------------------------------------- command centre (redesign-03)
 
-const inner = (o: PageOut) => 'body' in o ? o.body : o;
-const subOf = (o: PageOut) => 'body' in o ? o.subtitle : undefined;
+/** Command Centre pages live in src/centre/ (lazy import avoids a load-time cycle with this file). */
+export async function attention(sql: Sql, s: Session, q: Q = {}): Promise<PageOut> { return (await import('./centre/attention.ts')).attentionPage(sql, s, q); }
 
-/** One queue for everything the founder must act on. Each tab reuses the live screen that owns that record type. */
-export async function attention(sql: Sql, s: Session, q: Q = {}): Promise<PageOut> {
-  const items: [string, string][] = [['approvals', 'Approvals'], ['blocked-work', 'Blocked Work'], ['incidents', 'Incidents'], ['decisions', 'Decisions']];
-  const tab = pick(q.tab, items.map(([id]) => id));
-  const head = tabs('/attention', tab, items, 'Needs your attention views');
-  if (tab === 'blocked-work') { const o = await work(sql, { status: 'blocked' }, s); return { subtitle: subOf(o), body: html`${head}${inner(o)}` }; }
-  if (tab === 'incidents') { const o = await incidents(sql); return { subtitle: subOf(o), body: html`${head}${inner(o)}` }; }
-  if (tab === 'decisions') {
-    const rows = await sql<{ id: string; title: string; kind: string; status: string; decided_by: string | null; decided_at: Date | null; note: string | null }[]>`SELECT id, title, kind, status, decided_by, decided_at, note FROM decisions WHERE status <> 'pending' ORDER BY decided_at DESC NULLS LAST, created_at DESC LIMIT 100`;
-    return { subtitle: 'Past decisions: what was proposed, who decided and when.', body: html`${head}${section('Decision history', table(rows, [['Decision', (d) => html`<span class="strong">${d.title}</span><div class="dim">${humanize(d.kind)}</div>`], ['Outcome', (d) => badge(d.status)], ['Decided by', (d) => d.decided_by ?? '—'], ['When', (d) => time(d.decided_at)], ['Note', (d) => d.note ?? '—']], 'No decisions have been made yet.'))}` };
-  }
-  const o = await decisionsPage(sql, s);
-  return { subtitle: subOf(o), body: html`${head}${inner(o)}` };
-}
-
-/** The AI workforce: who exists, who is working, what capacity and which models and permissions apply. */
-export async function workforce(sql: Sql, s: Session, q: Q = {}): Promise<PageOut> {
-  const items: [string, string][] = [['organisation', 'Organisation'], ['employees', 'Employees'], ['live-activity', 'Live Activity'], ['capacity', 'Capacity'], ['models-and-permissions', 'Models & Permissions']];
-  const tab = pick(q.tab, items.map(([id]) => id));
-  const head = tabs('/workforce', tab, items, 'AI workforce views');
-  let o: PageOut;
-  if (tab === 'employees') o = await agents(sql, s, { ...q, tab: 'agents' });
-  else if (tab === 'capacity') o = await agents(sql, s, { tab: 'infra' });
-  else if (tab === 'live-activity') { const { officeView } = await import('./office.ts'); o = html`${section('Live activity', officeView(await floor(sql, s), s), 'Working only while a work order is leased')}`; }
-  else if (tab === 'models-and-permissions') o = await settings(sql, s, { tab: 'routing' });
-  else o = await departments(sql);
-  return { subtitle: subOf(o), body: html`${head}${inner(o)}` };
-}
+/** The AI workforce: organisation, employees, live activity, capacity, models and permissions. */
+export async function workforce(sql: Sql, s: Session, q: Q = {}): Promise<PageOut> { return (await import('./centre/workforce.ts')).workforcePage(sql, s, q); }

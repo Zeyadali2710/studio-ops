@@ -17,6 +17,7 @@ import {
   html, raw, icon, avatar, statePill, plural, badge, money, time, ago, sydney, humanize, roleTitle, deptName, section, emptyState, callout, idChip, form, inspectLink, table, kpi, stats,
   STATE_LABEL, DEPT_HUE, miniBars, dollars, type AgentState, type Raw,
 } from './ui.ts';
+import { recordPanes, advisorConversation } from './records.ts';
 
 // ---------------------------------------------------------------- department state
 
@@ -358,28 +359,31 @@ export async function agentPage(sql: Sql, s: Session, id: string): Promise<{ bod
   const models = r.tier === 'rules' ? 'Application code (no model)' : (routing[r.tier] ?? []).map((c) => `${c.provider}/${c.model}`).join(' → ') || 'no candidates configured';
   const dept = deptName(r.department_id);
   const caseOk = canOpen(s.role, '/work/x');
-  const body = html`
+  const runs = await sql<{ id: string; started_at: Date; outcome: string | null; provider: string | null; model: string | null; cost_cents: number; case_id: string | null }[]>`SELECT r.id, r.started_at, r.outcome, r.provider, r.model, r.cost_cents, w.case_id FROM runs r JOIN work_orders w ON w.id = r.work_order_id WHERE w.role = ${id} ORDER BY r.started_at DESC LIMIT 8`;
+  const summary = html`
   <div class="agent-hero">${avatar(id, 56, r.title)}<div><p class="agent-state">${statePill(a.state, f.stale)}</p><p class="agent-reason">${a.reason}</p></div></div>
   ${a.state === 'blocked' && a.blockedOrder && founder ? callout(html`<p><strong>Next step:</strong> ${a.blockedOrder.caseId ? html`open the <a href="/work/${a.blockedOrder.caseId}">related case</a> to see the evidence, then retry` : 'retry'} once the cause is fixed.</p>${form(s, `/work-orders/${a.blockedOrder.id}/retry`, '', 'Retry task', '', { icon: 'retry', confirm: `Retry this ${a.title} task with a fresh attempt budget?` })}`, 'bad', 'alert') : ''}
-  ${a.task ? section('Current assignment', html`<dl class="facts"><div><dt>Task</dt><dd>${humanize(a.task.kind)}</dd></div>${a.task.caseId ? html`<div><dt>Case</dt><dd>${caseOk ? html`<a href="/work/${a.task.caseId}">${a.task.caseTitle ?? 'Restricted case'}</a>` : a.task.caseTitle ?? 'Restricted case'}</dd></div>` : ''}
+  ${a.task ? section('Current assignment', html`<dl class="facts"><div><dt>Task</dt><dd>${humanize(a.task.kind)}</dd></div>${a.task.caseId ? html`<div><dt>Case</dt><dd>${caseOk ? html`<a href="/work/${a.task.caseId}" data-inspect>${a.task.caseTitle ?? 'Restricted case'}</a>` : a.task.caseTitle ?? 'Restricted case'}</dd></div>` : ''}
       <div><dt>Mission</dt><dd>${a.task.mission || '—'}</dd></div><div><dt>Started</dt><dd>${time(a.task.since)}</dd></div></dl>`) : ''}
-  ${section('Tasks', table(queue, [['Task', (w) => html`${humanize(w.kind)}${w.case_id && caseOk ? html` · <a href="/work/${w.case_id}">case</a>` : ''}`], ['Status', (w) => badge(w.status)], ['Detail', (w) => w.wait_reason ?? w.last_error?.slice(0, 160) ?? `attempt ${w.attempts}`], ['Age', (w) => time(w.created_at)],
-    ['', (w) => founder ? html`<div class="row-actions">${['failed', 'blocked'].includes(w.status) ? form(s, `/work-orders/${w.id}/retry`, '', 'Retry', 'btn-sm', { icon: 'retry' }) : ''}${w.status !== 'failed' ? form(s, `/work-orders/${w.id}/cancel`, '', 'Cancel', 'btn-sm btn-ghost', { confirm: `Cancel this ${humanize(w.kind)} task? Running work receives cancellation.` }) : ''}</div>` : '']], 'No open tasks for this agent.'), queue.length ? plural(queue.length, 'open task') : '')}
   ${section('Profile', html`<dl class="facts">
     <div><dt>Department</dt><dd>${canOpen(s.role, '/departments/x') ? html`<a href="/departments/${r.department_id}">${dept}</a>` : dept}</dd></div>
     <div><dt>Role</dt><dd>${r.title}${r.seniority !== 'n/a' ? ` · ${r.seniority}` : ''}</dd></div>
     <div><dt>Model</dt><dd>${r.tier === 'rules' ? 'Automated: runs as application code, no model' : `${humanize(r.tier)} tier`}</dd></div>
     <div><dt>Last 30 days</dt><dd>${perf[0]!.runs ? `${perf[0]!.ok} of ${perf[0]!.runs} runs succeeded · ${money(perf[0]!.cost)}` : 'No runs'}</dd></div>
-    <div><dt>Last run</dt><dd>${a.lastRun ? html`${badge(a.lastRun.outcome)} ${time(a.lastRun.at)}` : 'No runs yet'}</dd></div></dl>
-    <details class="source"><summary>${icon('chevronRight')}Permissions and technical details</summary><dl class="facts">
+    <div><dt>Last run</dt><dd>${a.lastRun ? html`${badge(a.lastRun.outcome)} ${time(a.lastRun.at)}` : 'No runs yet'}</dd></div></dl>`)}`;
+  const activity = html`${section('Tasks', table(queue, [['Task', (w) => html`${humanize(w.kind)}${w.case_id && caseOk ? html` · <a href="/work/${w.case_id}" data-inspect>case</a>` : ''}`], ['Status', (w) => badge(w.status)], ['Detail', (w) => w.wait_reason ?? w.last_error?.slice(0, 160) ?? `attempt ${w.attempts}`], ['Age', (w) => time(w.created_at)],
+    ['', (w) => founder ? html`<div class="row-actions">${['failed', 'blocked'].includes(w.status) ? form(s, `/work-orders/${w.id}/retry`, '', 'Retry', 'btn-sm', { icon: 'retry' }) : ''}${w.status !== 'failed' ? form(s, `/work-orders/${w.id}/cancel`, '', 'Cancel', 'btn-sm btn-ghost', { confirm: `Cancel this ${humanize(w.kind)} task? Running work receives cancellation.` }) : ''}</div>` : '']], 'No open tasks for this agent.'), queue.length ? plural(queue.length, 'open task') : '')}
+  ${section('Recent activity', activityFeed(recent, s))}`;
+  const evidence = section('Recent model runs', table(runs, [['Run', (x) => html`${badge(x.outcome ?? 'running')} <span class="dim">${x.provider ? `${x.provider}/${x.model}` : 'rules'}</span>`], ['Cost', (x) => money(x.cost_cents)], ['When', (x) => time(x.started_at)], ['Case', (x) => x.case_id && caseOk ? html`<a href="/work/${x.case_id}" data-inspect>${x.case_id.slice(0, 8)}</a>` : '']], 'No runs recorded for this agent.'), 'Latest 8, from recorded runs');
+  const technical = section('Permissions and technical details', html`<dl class="facts">
       <div><dt>Role id</dt><dd>${idChip(r.id, r.id)}</dd></div>
       <div><dt>Model routing</dt><dd>${models}</dd></div>
       <div><dt>Last model used</dt><dd>${a.lastRun ? (a.lastRun.provider ? `${a.lastRun.provider}/${a.lastRun.model}` : 'rules') : '—'}</dd></div>
       <div><dt>Runs on</dt><dd>${a.workerKind === 'coding' ? 'Coding worker (isolated)' : 'Department worker'} · ${f.workersLive[a.workerKind]?.live ?? 0} live${a.task?.worker ? html` · now on <code>${a.task.worker}</code>` : ''}</dd></div>
       <div><dt>Last heartbeat</dt><dd>${time(r.last_heartbeat)}</dd></div>
-      <div><dt>Allowed tools</dt><dd class="tags">${r.tools.length ? r.tools.map((t) => html`<code class="tag">${t}</code>`) : 'None'}</dd></div></dl></details>`)}
-  ${section('Recent activity', activityFeed(recent, s))}
-  <p class="hint">Agents do not take direct messages. The ${dept} advisor answers from current records and can redirect this work.</p>`;
+      <div><dt>Allowed tools</dt><dd class="tags">${r.tools.length ? r.tools.map((t) => html`<code class="tag">${t}</code>`) : 'None'}</dd></div></dl>`);
+  const conversation = html`${await advisorConversation(sql, s, r.department_id, `agent:${id}`, r.title)}<p class="hint">Agents do not take direct messages. The ${dept} advisor answers from current records and can redirect this work.</p>`;
+  const body = recordPanes({ summary, conversation, activity, evidence, technical }, { kind: 'Agent', key: `agent:${id}`, dept: r.department_id });
   const actions = html`${canOpen(s.role, '/departments/x') ? html`<a class="btn btn-primary" href="/departments/${r.department_id}?tab=chat#composer">${icon('chat')}Ask the ${dept} advisor</a>` : ''}
     ${founder ? form(s, `/roles/${id}/${r.paused ? 'resume' : 'pause'}`, '', r.paused ? 'Resume role' : 'Pause role', '', { icon: r.paused ? 'play' : 'pause', confirm: r.paused ? `Resume ${r.title}? It can claim work again.` : `Pause ${r.title}? It stops claiming new work; its queued work is kept.` }) : ''}`;
   return { body, subtitle: html`${dept} · ${r.tier === 'rules' ? 'automated' : `${humanize(r.tier)} tier`}`, actions, crumbs: [['Team', '/departments'], ['Agents', '/agents']] };

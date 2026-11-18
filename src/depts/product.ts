@@ -1,11 +1,12 @@
 import type { DeptModule } from './types.ts';
 import type { Sql } from '../db.ts';
+import { listExperiments, listDesignAssets, listDesignReviews } from '../svc/product.ts';
 import { html, raw, section, kpi, stats, table, badge, time, humanize, emptyState, callout, plural, ASSET_VERSION, type Raw } from '../ui.ts';
 
 /**
  * Product & Design workspace. Real data: support feedback/bug cases (frequency, recurrence), engineering cases linked by parent_id, releases,
- * objectives, pending decisions, artifacts. Effort, revenue impact, experiments and design assets are not recorded anywhere: shown as
- * "Awaiting backend", never estimated.
+ * objectives, pending decisions, artifacts, experiments (with a sample-sufficiency rule), design assets and design reviews. Effort and revenue
+ * impact are not recorded anywhere: shown as "Awaiting backend", never estimated.
  */
 const awaiting = (what?: string) => html`<span class="pill t-muted">Awaiting backend</span>${what ? html` <span class="hint">${what}</span>` : ''}`;
 const css = raw(`<link rel="stylesheet" href="/assets/dept-product.css?v=${ASSET_VERSION}">`);
@@ -56,7 +57,7 @@ export const dept: DeptModule = {
     const { themes } = await loadThemes(sql);
     const decisions = await sql<{ id: string; title: string; kind: string; created_at: Date }[]>`SELECT id, title, kind, created_at FROM decisions WHERE status = 'pending' ORDER BY created_at LIMIT 6`;
     const objs = await sql<{ id: string; title: string; status: string; owner_dept: string | null; created_at: Date }[]>`SELECT id, title, status, owner_dept, created_at FROM objectives WHERE status IN ('proposed','approved') ORDER BY created_at DESC LIMIT 6`;
-    const linked = themes.filter((t) => t.eng.length).length;
+    const linked = themes.filter((t) => t.eng.length).length; const reviews = await listDesignReviews(sql);
     return html`${css}
     ${stats(kpi('Opportunities', themes.length, `Topics with feedback or bugs, last ${DAYS} days`), kpi('Reports', themes.reduce((a, t) => a + t.n, 0), 'Triaged feedback and bug cases'),
       kpi('Linked to engineering', raw(`${linked}<span class="of"> of ${themes.length}</span>`), 'Opportunities with an engineering case', linked < themes.length ? 'warn' : ''),
@@ -65,7 +66,7 @@ export const dept: DeptModule = {
       ${section('Opportunity map', html`${oppMap(themes)}${basis}`, `${themes.length} ranked`, { id: 'opp-map' })}
       <div class="prod-rail">
         ${section('Decision and review rail', decisions.length ? html`<ul class="rail-list">${decisions.map((d) => html`<li><a href="/decisions#${d.id}" data-inspect>${d.title}</a><span class="hint">${humanize(d.kind)} · ${time(d.created_at)}</span></li>`)}</ul>` : emptyState('Nothing is waiting for a decision.'), html`<a href="/decisions">All decisions</a>`)}
-        ${section('Design reviews', html`<p>${awaiting('Design review requests are not recorded yet.')}</p>`)}
+        ${section('Design reviews', reviews.length ? html`<ul class="rail-list">${reviews.slice(0, 6).map((r) => html`<li>${r.asset} v${r.version} ${badge(r.state)}<span class="hint">Reviewer ${r.reviewer} · ${time(r.created_at)}</span></li>`)}</ul>` : emptyState('No design review requests.'), html`<a href="/departments/product?tab=design-library">Design library</a>`)}
       </div>
     </div>
     ${section('Roadmap themes', objs.length ? table(objs, [['Theme', (o) => o.title], ['Status', (o) => badge(o.status)], ['Owner', (o) => humanize(o.owner_dept ?? 'unassigned')], ['Proposed', (o) => time(o.created_at)]]) : emptyState('No objectives proposed or approved.'), html`<a href="/departments/product?tab=roadmap">Roadmap</a>`)}`;
@@ -94,11 +95,20 @@ export const dept: DeptModule = {
       ${section('Engineering work in flight', table(eng, [['Case', (c) => html`<a href="/work/${c.id}" data-inspect>${c.title}</a>`], ['Status', (c) => badge(c.status)], ['Severity', (c) => badge(c.severity)], ['Updated', (c) => time(c.updated_at)]], 'No open engineering cases.'), html`<a href="/departments/engineering">Engineering delivery</a>`)}
       <p>${awaiting('Objectives are not yet linked to engineering cases, so progress per commitment cannot be computed.')}</p>`;
     }
-    if (slug === 'experiments') return html`${css}${section('Experiments', html`<p>${awaiting('No experiment records exist: hypothesis, metrics, sample size and result.')}</p>
-      ${callout('When experiments are recorded, a result is shown as conclusive only when the planned sample size is reached and the metric moved beyond the stated threshold. Until then it reads "Inconclusive".', 'info')}`)}`;
+    if (slug === 'experiments') {
+      const xs = await listExperiments(sql);
+      const VERDICT: Record<string, string> = { no_data: 'No results yet', insufficient_sample: 'Inconclusive: planned sample not reached', sufficient_below_threshold: 'Sample reached, effect below the threshold', sufficient_win: 'Sample reached, a variant beats control by the threshold', sufficient_loss: 'Sample reached, every variant is worse by the threshold' };
+      const pct = (n: number | null) => n == null ? '—' : `${(n * 100).toFixed(1)}%`;
+      return html`${css}${callout('A result is conclusive only when every variant reached the planned sample size and the lift beats the stated minimum effect. Until then it reads Inconclusive.', 'info')}
+      ${xs.length ? xs.map((x) => section(x.title, html`<p>${badge(x.status)} ${x.conclusion ? html`<span class="pill ${x.conclusion === 'inconclusive' ? 't-muted' : 't-good'}">${humanize(x.conclusion)}</span>` : html`<span class="pill t-muted">${VERDICT[x.assessment.verdict]}</span>`} <span class="hint">${x.primary_metric} · minimum effect ${pct(Number(x.min_effect))} · planned ${x.planned} per variant</span></p>
+        <p class="hint">${x.hypothesis}</p>${table(x.assessment.variants, [['Variant', (v) => html`${v.key}${v.isControl ? html` <span class="chip">Control</span>` : ''}`], ['Sample', (v) => v.sampleSize == null ? '—' : `${v.sampleSize} of ${x.planned}`], ['Conversions', (v) => v.conversions ?? '—'], ['Rate', (v) => pct(v.rate)], ['Lift vs control', (v) => v.isControl ? '—' : pct(v.liftVsControl)]])}`, x.key)) : emptyState('No experiments recorded.', 'Create one through the product API with a hypothesis, metric, minimum effect and planned sample size.')}`;
+    }
     if (slug === 'design-library') {
+      const das = await listDesignAssets(sql); const reviews = await listDesignReviews(sql);
       const art = await sql<{ id: string; kind: string; classification: string; bytes: number; created_at: Date }[]>`SELECT id, kind, classification, bytes, created_at FROM artifacts WHERE kind IN ('design','design_spec','spec','prototype','asset') ORDER BY created_at DESC LIMIT 30`;
-      return html`${css}${section('Approved designs, specs and assets', art.length ? table(art, [['Kind', (a) => humanize(a.kind)], ['Classification', (a) => humanize(a.classification)], ['Size', (a) => `${a.bytes} B`], ['Stored', (a) => time(a.created_at)]]) : html`<p>${awaiting('No design assets are stored. Approval state and previews need a design store.')}</p>`)}`;
+      return html`${css}${section('Designs, specs and assets', das.length ? table(das, [['Name', (d) => html`<span class="strong">${d.name}</span> <span class="dim">v${d.version}</span>`], ['Kind', (d) => humanize(d.kind)], ['Status', (d) => badge(d.status)], ['Access', (d) => humanize(d.classification)], ['Approved by', (d) => d.approved_by ?? '—'], ['Added', (d) => time(d.created_at)]]) : emptyState('No design assets recorded.', 'Add a design asset and request a review through the product API.'), plural(das.length, 'asset'))}
+      ${section('Design reviews', table(reviews, [['Design', (r) => html`${r.asset} <span class="dim">v${r.version}</span>`], ['Reviewer', (r) => r.reviewer], ['State', (r) => badge(r.state)], ['Decided', (r) => r.decided_by ? html`${r.decided_by} ${time(r.decided_at)}` : '—']], 'No design reviews requested.'))}
+      ${art.length ? section('Stored artifacts', table(art, [['Kind', (a) => humanize(a.kind)], ['Classification', (a) => humanize(a.classification)], ['Size', (a) => `${a.bytes} B`], ['Stored', (a) => time(a.created_at)]]), 'Files from the artifact store') : ''}`;
     }
     return null;
   },

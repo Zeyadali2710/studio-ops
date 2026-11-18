@@ -2,6 +2,9 @@ import type { DeptModule } from './types.ts';
 import type { Sql } from '../db.ts';
 import type { Session } from '../auth.ts';
 import { getSetting } from '../db.ts';
+import { moneyOverview, upcomingExpenses, listScenarios, listValuations, listExports, exceptionDetail } from '../svc/finance.ts';
+import type { Actor } from '../svc/shared-b.ts';
+import { notice, bform, field, hidden, sel } from '../svc/b-ui.ts';
 import { html, raw, section, kpi, stats, table, badge, icon, emptyState, callout, inspectLink, money, dollars, humanize, time, form, deptDot, deptName, DEPT_HUE, type Raw } from '../ui.ts';
 
 /**
@@ -14,7 +17,6 @@ type Pt = [string, number];
 interface Line { name: string; kind: 'actual' | 'forecast'; pts: Pt[]; dash?: boolean }
 interface Series { id: string; label: string; note: string; lines: Line[]; reserve?: number | null }
 
-const awaiting = (what: string) => html`<span class="pill t-muted">Awaiting backend</span> <span class="dim">${what}</span>`;
 const n = (v: unknown) => Number(v ?? 0);
 const css = raw('<link rel="stylesheet" href="/assets/dept-finance.css"><script src="/assets/dept-finance.js" defer></script>');
 
@@ -77,8 +79,29 @@ function chartPanel(d: Awaited<ReturnType<typeof load>>): Raw {
 const materialityForm = (s: Session, cents: number | null) => s.role === 'founder' || s.role === 'accountant'
   ? form(s, '/finance/materiality', html`<label class="field"><span>Materiality threshold, AUD (blank escalates every difference)</span><input id="materiality" name="dollars" type="number" min="0" step="0.01" value="${cents == null ? '' : (cents / 100).toFixed(2)}"></label>`, 'Save threshold') : '';
 
+const actorOf = (s: Session): Actor => ({ userId: s.userId, role: s.role });
+const est0 = html`<span class="pill t-warn">Estimate</span>`;
+function bankKpi(mo: Awaited<ReturnType<typeof moneyOverview>>): Raw {
+  const b = mo.bank;
+  if (b.state === 'none') return kpi('Actual cash', html`<span class="pill t-muted">No balance recorded</span>`, 'Bank CSVs carry movements only and the bank feed is not connected. Record a balance from a statement (Cash Flow tab). Never inferred from the forecast.');
+  return kpi('Actual cash', dollars(b.balanceCents), html`${b.state === 'verified' ? html`<span class="pill t-good">Verified</span>` : html`<span class="pill t-warn">Unverified</span>`} ${b.accountLabel} as of ${b.asOf}${b.stale ? ' (stale)' : ''}. From a statement, not a feed.`, b.stale || b.state === 'unverified' ? 'warn' : '');
+}
+function revKpi(mo: Awaited<ReturnType<typeof moneyOverview>>, fcRev: number, hasForecast: boolean): Raw {
+  const m = mo.months.find((x) => x.platformRevenueBasis === 'actual');
+  if (m) return kpi('Platform revenue', dollars(m.platformRevenueCents), html`<span class="pill t-good">Actual</span> Commission for ${m.period}. Booking value ${dollars(m.bookingValueCents)} is separate and is not revenue.`);
+  return kpi('Platform revenue', fcRev || hasForecast ? dollars(fcRev) : '—', html`${est0} Forecast, next 13 weeks, placeholder inputs. No actual commission is recorded yet (record it under Reports).`);
+}
+/** Monthly split of booking value (GMV), reductions, cash movements and platform revenue. Each column keeps its own basis. */
+function moneySplit(mo: Awaited<ReturnType<typeof moneyOverview>>): Raw {
+  return section('Revenue, booking value and liabilities', html`<p class="hint">${mo.definitions.bookingValue} ${mo.definitions.platformRevenue}</p>
+    ${table(mo.months, [['Month', (m) => m.period], ['Booking value (GMV)', (m) => money(m.bookingValueCents)], ['Refunds', (m) => money(m.refundsCents)], ['Disputes', (m) => money(m.disputesCents)], ['Processor fees', (m) => money(m.processorFeesCents)], ['Stripe payouts', (m) => money(m.payoutsCents)],
+      ['Platform revenue', (m) => m.platformRevenueCents == null ? html`<span class="dim">Not recorded</span>` : html`${money(m.platformRevenueCents)} <span class="pill t-${m.platformRevenueBasis === 'actual' ? 'good' : 'warn'}">${m.platformRevenueBasis === 'actual' ? 'Actual' : 'Estimate'}</span>`]], 'No imported lines or revenue records yet.', 'num dense')}
+    <p class="hint">${mo.definitions.liabilities} Open liabilities recorded: <strong>${money(mo.liabilities.openCents)}</strong> across ${mo.liabilities.count}.</p>`, 'Imported lines de-duplicated by provider id', { id: 'fo-split' });
+}
+
 async function overview(sql: Sql, s: Session): Promise<Raw> {
   const d = await load(sql);
+  const [mo, up] = await Promise.all([moneyOverview(sql, actorOf(s)), upcomingExpenses(sql, actorOf(s), { days: 30 })]);
   const sp = d.spend; const w: any[] = d.f13?.body.periods ?? [];
   const reserve = d.a ? n(d.a.body.reserveCents) : null;
   const runway = d.f13 ? (d.f13.body.runwayWeek ? `Below reserve in week ${d.f13.body.runwayWeek}` : 'Above reserve for all 13 weeks') : '—';
@@ -88,8 +111,8 @@ async function overview(sql: Sql, s: Session): Promise<Raw> {
   const est = html`<span class="pill t-warn">Estimate</span>`;
   const demoNote = sp.demo || d.f13?.demo ? html` <span class="pill t-warn demo-badge">Demonstration data</span>` : '';
   const strip = stats(
-    kpi('Actual cash', html`<span class="pill t-muted">Awaiting backend</span>`, 'No bank balance is recorded; bank CSVs carry movements only. Never inferred from the forecast.'),
-    kpi('Platform revenue', fcRev || d.f13 ? dollars(fcRev) : '—', html`${est} Forecast, next 13 weeks, placeholder inputs. Actual platform revenue: awaiting backend.`),
+    bankKpi(mo),
+    revKpi(mo, fcRev, !!d.f13),
     kpi('Operating spend', dollars(burn), html`<span class="pill t-good">Actual</span> Last 30 days: recorded expenses ${dollars(n(sp.exp30))} plus AI run cost ${dollars(n(sp.ai30))}.`),
     kpi('Runway', runway, d.f13 ? html`${est} 13-week forecast against a ${reserve != null ? dollars(reserve) : 'unset'} reserve.` : 'No forecast has run yet.', d.f13?.body.runwayWeek ? 'bad' : ''),
     kpi('Net movement', sp.bankRows ? dollars(n(sp.bank30)) : html`<span class="pill t-muted">Awaiting backend</span>`, sp.bankRows ? html`<span class="pill t-good">Actual</span> Bank deposits minus withdrawals, last 30 days, from imported files.` : 'Import a bank file to see real movement.'));
@@ -105,7 +128,7 @@ async function overview(sql: Sql, s: Session): Promise<Raw> {
     ${section('Reconciliation exceptions', html`${d.exceptions.length ? html`<ul class="caselist" role="list">${d.exceptions.slice(0, 5).map((e) => html`<li class="case-row"><div class="case-main">${inspectLink(`/work/${e.id}`, e.title)}<p class="case-meta">${money(e.data.differenceCents)} · ${e.data.ageDays ?? '?'} days old</p></div><span class="case-status">${badge(e.status)}</span></li>`)}</ul>` : emptyState(d.recon ? 'Ledger, Stripe and bank agree.' : 'Nothing to reconcile by hand.', d.recon ? '' : 'No reconciliation has run yet.')}
       <p><a class="btn btn-sm" href="/departments/finance?tab=reconciliation">Open reconciliation</a></p>`, d.exceptions.length ? `${d.exceptions.length} open · ${money(exTotal)}` : '', { id: 'fo-exceptions' })}
     ${section('Alerts', alerts.length ? html`<ul class="fo-alerts">${alerts}</ul>` : html`<p class="dim">No finance alerts.</p>`, '', { id: 'fo-alerts' })}
-    ${section('Upcoming expenses', html`${awaiting('No scheduled or upcoming expense records exist.')}${upcoming.length ? html`<p class="hint">Monthly cost assumptions in the forecast (${est}, not commitments):</p><dl class="fo-dl">${upcoming.map(([k, v]) => html`<div><dt>${k}</dt><dd>${money(n(v))}</dd></div>`)}</dl>` : ''}`, '', { id: 'fo-upcoming' })}
+    ${section('Upcoming expenses', html`${up.items.length ? html`<ul class="plain">${up.items.slice(0, 8).map((x) => html`<li>${x.date} · ${x.vendor} <strong>${money(x.amountCents)}</strong> <span class="dim">${x.recurrence === 'once' ? '' : x.recurrence}</span></li>`)}</ul><p class="hint">Next 30 days, ${up.items.length} scheduled, total ${money(up.totalCents)}.</p>` : emptyState('No scheduled expenses in the next 30 days.', 'Add them under Expenses.')}${upcoming.length ? html`<p class="hint">Monthly cost assumptions in the forecast (${est}, not commitments):</p><dl class="fo-dl">${upcoming.map(([k, v]) => html`<div><dt>${k}</dt><dd>${money(n(v))}</dd></div>`)}</dl>` : ''}`, '', { id: 'fo-upcoming' })}
     ${materialityForm(s, d.materiality) ? section('Materiality', html`<p class="hint">${d.materiality == null ? 'Not set.' : html`Differences under <strong>${money(d.materiality)}</strong> do not escalate.`}</p>${materialityForm(s, d.materiality)}`, '', { id: 'fo-materiality' }) : ''}
   </aside>`;
 
@@ -122,7 +145,7 @@ async function overview(sql: Sql, s: Session): Promise<Raw> {
   const tx = section('Recent transactions', table(d.recent, [['Date', (r) => r.occurred_on], ['Source', (r) => r.source], ['Type', (r) => humanize(r.kind)], ['Reference', (r) => html`<code>${r.ref}</code>${r.demo ? html` <span class="pill t-warn demo-badge">Demonstration data</span>` : ''}`], ['Amount', (r) => money(n(r.amount_cents))]], 'No transactions imported yet.', 'num dense'), 'Latest 5 imported lines · AUD', { id: 'fo-tx' });
 
   return html`${css}<div class="fo">${demoNote ? html`<p class="fo-demo">${demoNote}</p>` : ''}${strip}
-    <div class="fo-grid"><div class="fo-main">${chartPanel(d)}${support}${forecast}${tx}</div>${rail}</div></div>`;
+    <div class="fo-grid"><div class="fo-main">${chartPanel(d)}${moneySplit(mo)}${support}${forecast}${tx}</div>${rail}</div></div>`;
 }
 
 async function cashFlow(sql: Sql): Promise<Raw> {
@@ -131,23 +154,79 @@ async function cashFlow(sql: Sql): Promise<Raw> {
     ${section('13-week view', w.length ? table(w, [['Week of', (p) => p.label], ['Opening', (p) => money(p.openingCents)], ['Receipts', (p) => money(p.receiptsCents)], ['Payments', (p) => money(p.paymentsCents)], ['Net', (p) => money(p.receiptsCents - p.paymentsCents)], ['Closing', (p) => money(p.closingCents)]], '', 'num dense') : emptyState('No cash forecast yet.', 'It runs Mondays at 08:00 Sydney.'), d.f13 ? html`Forecast · computed ${time(d.f13.as_of)}` : '', { id: 'cf-13' })}</div>`;
 }
 
-async function embed(sql: Sql, s: Session, tab: string, extra: Raw | string = '') {
+async function embed(sql: Sql, s: Session, tab: string, before: Raw | string = '', after: Raw | string = '') {
   const { finance } = await import('../dashboard.ts');
   const o = await finance(sql, s, { tab, embedded: '1' });
-  return html`${css}<div class="fo">${extra}${'body' in o ? o.body : o}</div>`;
+  return html`${css}<div class="fo">${before}${'body' in o ? o.body : o}${after}</div>`;
 }
-const gap = (title: string, what: string) => section(title, html`<p>${awaiting(what)}</p>`, '', { cls: 'fo-gap' });
+const today = () => new Date().toISOString().slice(0, 10);
+const canWrite = (s: Session) => s.role === 'founder' || s.role === 'accountant';
+const empty = (what: string) => html`<p class="dim">No records yet. ${what}</p>`;
+
+async function bankPanel(sql: Sql, s: Session): Promise<Raw> {
+  const rows = await sql<{ id: string; account_label: string; source: string; as_of: string; amount_cents: string; verified: boolean; verified_by: string | null; recorded_by: string }[]>`SELECT id, account_label, source, as_of::text, amount_cents::text, verified, verified_by, recorded_by FROM bank_balances ORDER BY as_of DESC, created_at DESC LIMIT 12`;
+  return section('Bank balance', html`<p class="hint">A balance is typed in from a bank statement and shown as <strong>Unverified</strong> until a named person confirms it. The bank feed is not connected (needs a bank-feed provider such as Basiq or Plaid with read-only access), and a balance is never worked out from the forecast.</p>
+    ${rows.length ? table(rows, [['As of', (r) => r.as_of], ['Account', (r) => r.account_label], ['Balance', (r) => money(Number(r.amount_cents))], ['Source', (r) => humanize(r.source)], ['State', (r) => r.verified ? html`<span class="pill t-good">Verified</span> <span class="dim">${r.verified_by}</span>` : html`<span class="pill t-warn">Unverified</span>`],
+      ['', (r) => r.verified || !canWrite(s) ? '' : bform(s, 'finance/bank-balance/verify', hidden('id', r.id), 'Verify against statement', { key: false })]], '', 'num dense') : empty('Record the first balance below.')}
+    ${canWrite(s) ? bform(s, 'finance/bank-balance', html`<div class="action-row">${field('Account', html`<input name="accountLabel" required maxlength="80" value="Operating account">`)}${field('As of', html`<input name="asOf" type="date" required value="${today()}">`)}${field('Balance, AUD', html`<input name="amount" type="number" step="0.01" required>`)}</div>${hidden('source', 'manual_statement')}${field('Note', html`<input name="note" maxlength="500">`)}`, 'Record balance') : ''}`, 'Statement balances', { id: 'cf-bank' });
+}
+
+async function scheduledPanel(sql: Sql, s: Session): Promise<Raw> {
+  const rows = await sql<{ id: string; vendor: string; category: string; amount_cents: number; due_on: string; recurrence: string; status: string }[]>`SELECT id, vendor, category, amount_cents, due_on::text, recurrence, status FROM scheduled_expenses WHERE status <> 'cancelled' ORDER BY due_on LIMIT 100`;
+  const up = await upcomingExpenses(sql, { userId: s.userId, role: s.role }, { days: 90 });
+  return section('Scheduled and upcoming expenses', html`<p class="hint">Commitments you have entered. They are not yet spent: the recorded expenses above are separate. Next 90 days: <strong>${money(up.totalCents)}</strong> across ${up.items.length} payments.</p>
+    ${rows.length ? table(rows, [['Due', (r) => r.due_on], ['Vendor', (r) => r.vendor], ['Category', (r) => r.category], ['Amount', (r) => money(r.amount_cents)], ['Repeats', (r) => humanize(r.recurrence)], ['', (r) => canWrite(s) && r.status === 'scheduled' ? bform(s, 'finance/scheduled-expense/cancel', hidden('id', r.id), 'Cancel', { key: false }) : badge(r.status)]], '', 'num dense') : empty('Add a scheduled expense below.')}
+    ${canWrite(s) ? bform(s, 'finance/scheduled-expense', html`<div class="action-row">${field('Vendor', html`<input name="vendor" required maxlength="120">`)}${field('Category', html`<input name="category" required maxlength="60" value="hosting">`)}${field('Amount, AUD', html`<input name="amount" type="number" step="0.01" min="0.01" required>`)}${field('Due', html`<input name="dueOn" type="date" required value="${today()}">`)}${field('Repeats', sel('recurrence', [['once', 'Once'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['quarterly', 'Quarterly'], ['annual', 'Annual']]))}</div>`, 'Schedule expense') : ''}`, 'Entered by hand', { id: 'ex-scheduled' });
+}
+
+async function scenariosPanel(sql: Sql, s: Session): Promise<Raw> {
+  const sc = await listScenarios(sql, { userId: s.userId, role: s.role });
+  return section('Scenarios: Base, Conservative, Optimistic', html`<p class="hint">Each scenario freezes the assumption version it started from, any overrides, and the 12-month result it produced, so it can be reproduced. Results are <strong>estimates</strong> on placeholder inputs.</p>
+    ${sc.length ? table(sc, [['Scenario', (r) => html`${humanize(r.name)} v${r.version}`], ['Assumptions', (r) => `v${r.assumption_version}${Object.keys(r.overrides).length ? ` + ${Object.keys(r.overrides).length} overrides` : ''}`], ['Starts', (r) => r.start_month], ['12-month revenue', (r) => html`${money(r.estimate.annualRevenueCents)} <span class="pill t-warn">Estimate</span>`], ['Runway', (r) => r.estimate.runwayMonth ? `Below reserve in month ${r.estimate.runwayMonth}` : 'Above reserve'], ['Reproducible', (r) => r.reproducible ? badge('done') : html`<span class="pill t-bad">Differs</span>`]], '', 'dense') : empty('Create the Base case first.')}
+    ${canWrite(s) ? bform(s, 'finance/scenario', html`<div class="action-row">${field('Scenario', sel('name', [['base', 'Base'], ['conservative', 'Conservative'], ['optimistic', 'Optimistic']]))}${field('Starts', html`<input name="startMonth" pattern="\\d{4}-\\d{2}" required value="${today().slice(0, 7)}" size="8">`)}</div>${field('Note', html`<input name="note" maxlength="500">`)}<p class="hint">Uses the latest assumption version. Field overrides are available through the JSON API.</p>`, 'Create scenario version') : ''}`, 'Versioned', { id: 'fc-scenarios' });
+}
+
+async function exceptionsPanel(sql: Sql, s: Session): Promise<Raw> {
+  const cases = await sql<{ id: string; title: string; status: string }[]>`SELECT id, title, status FROM cases WHERE kind = 'finance_exception' AND closed_at IS NULL ORDER BY created_at DESC LIMIT 15`;
+  const rows = await Promise.all(cases.map(async (c) => ({ c, d: await exceptionDetail(sql, { userId: s.userId, role: s.role }, c.id) })));
+  return section('Evidence and assignment', rows.length ? html`<ul class="caselist" role="list">${rows.map(({ c, d }) => html`<li class="case-row"><div class="case-main">${inspectLink(`/work/${c.id}`, c.title)}
+    <p class="case-meta">${d.assignment ? html`Owner <strong>${d.assignment.assignee}</strong>${d.assignment.due_on ? ` · due ${d.assignment.due_on}` : ''}` : 'Unassigned'} · ${d.evidence.length} evidence item${d.evidence.length === 1 ? '' : 's'}</p>
+    ${d.evidence.length ? html`<ul class="plain">${d.evidence.map((e) => html`<li>${humanize(e.kind)}: ${e.description}${e.artifact_id ? html` <a href="/artifacts/${e.artifact_id}">file</a>` : ''}</li>`)}</ul>` : ''}
+    ${canWrite(s) ? html`<details><summary>Assign or add evidence</summary>${bform(s, 'finance/exception/assign', html`${hidden('caseId', c.id)}<div class="action-row">${field('Owner', html`<input name="assignee" required maxlength="80" value="${d.assignment?.assignee ?? ''}">`)}${field('Due', html`<input name="dueOn" type="date">`)}</div>`, 'Assign')}
+      ${bform(s, 'finance/exception/evidence', html`${hidden('caseId', c.id)}<div class="action-row">${field('Kind', sel('kind', [['note', 'Note'], ['statement', 'Statement'], ['receipt', 'Receipt'], ['email', 'Email'], ['link', 'Link']]))}${field('Description', html`<input name="description" required maxlength="2000">`)}</div>${field('Reference or pasted text', html`<textarea name="content" rows="2"></textarea>`)}`, 'Attach evidence', { key: false })}</details>` : ''}</div></li>`)}</ul>` : emptyState('No open reconciliation exceptions.'), 'Owner and evidence are recorded and audited', { id: 'rc-evidence' });
+}
+
+async function valuationPanel(sql: Sql, s: Session): Promise<Raw> {
+  const v = await listValuations(sql, { userId: s.userId, role: s.role });
+  return section('Valuation history', html`<p class="hint">Dated, saved valuations of a stored scenario. Low, mid and high are a range of <strong>estimates</strong>; revenue multiples stay placeholders until sourced comparables are recorded, and the evidence still missing is counted on each row.</p>
+    ${v.length ? table(v, [['As of', (r) => r.as_of], ['Method', (r) => humanize(r.method)], ['Low', (r) => money(Number(r.low_cents))], ['Mid', (r) => money(Number(r.mid_cents))], ['High', (r) => money(Number(r.high_cents))], ['Scenario', (r) => r.inputs?.scenario ? `${humanize(r.inputs.scenario.name)} v${r.inputs.scenario.version}` : '—'], ['Data quality', (r) => badge(r.data_quality)], ['Missing evidence', (r) => html`<span class="dim">${r.missing_evidence.length} item${r.missing_evidence.length === 1 ? '' : 's'}</span>`]], '', 'num dense') : empty('Save one from a scenario below.')}
+    ${canWrite(s) ? bform(s, 'finance/valuation', html`${field('As of', html`<input name="asOf" type="date" required value="${today()}">`)}<p class="hint">Values the latest Base scenario with placeholder multiples.</p>`, 'Save valuation') : ''}`, 'Saved by date', { id: 'va-history' });
+}
+
+async function exportsPanel(sql: Sql, s: Session): Promise<Raw> {
+  const ex = await listExports(sql, { userId: s.userId, role: s.role });
+  return section('Exports', html`${ex.length ? table(ex, [['When', (r) => time(r.created_at)], ['Report', (r) => humanize(r.report)], ['Rows', (r) => r.row_count ?? '—'], ['By', (r) => r.requested_by], ['File', (r) => r.artifact_id ? html`<a href="/artifacts/${r.artifact_id}">Download CSV</a>` : badge(r.status)]], '', 'dense') : empty('Run an export below.')}
+    ${canWrite(s) ? bform(s, 'finance/export', html`<div class="action-row">${field('Report', sel('report', [['money_monthly', 'Monthly money split'], ['bank_balances', 'Bank balances'], ['scheduled_expenses', 'Scheduled expenses'], ['expenses', 'Recorded expenses'], ['reconciliation_exceptions', 'Reconciliation exceptions'], ['scenarios', 'Forecast scenarios']]))}${field('From', html`<input name="from" type="date">`)}${field('To', html`<input name="to" type="date">`)}</div>`, 'Export CSV') : ''}`, 'CSV files in the artifact store; PDF is not built', { id: 're-exports' });
+}
+
+async function revenuePanel(sql: Sql, s: Session): Promise<Raw> {
+  const rows = await sql<{ period: string; platform_revenue_cents: string; basis: string; source: string; evidence_ref: string | null }[]>`SELECT period, platform_revenue_cents::text, basis, source, evidence_ref FROM revenue_recognition ORDER BY period DESC, basis LIMIT 24`;
+  return section('Record platform revenue', html`<p class="hint">Platform revenue is Studio commission only. An <strong>actual</strong> needs an evidence reference (a Stripe application-fee report or statement line); an estimate is labelled as one. Booking value is never entered here.</p>
+    ${rows.length ? table(rows, [['Month', (r) => r.period], ['Amount', (r) => money(Number(r.platform_revenue_cents))], ['Basis', (r) => r.basis === 'actual' ? html`<span class="pill t-good">Actual</span>` : html`<span class="pill t-warn">Estimate</span>`], ['Source', (r) => humanize(r.source)], ['Evidence', (r) => r.evidence_ref ?? '—']], '', 'num dense') : empty('No commission recorded.')}
+    ${canWrite(s) ? bform(s, 'finance/revenue', html`<div class="action-row">${field('Month', html`<input name="period" pattern="\\d{4}-\\d{2}" required value="${today().slice(0, 7)}" size="8">`)}${field('Commission, AUD', html`<input name="amount" type="number" step="0.01" min="0" required>`)}${field('Basis', sel('basis', [['actual', 'Actual'], ['estimate', 'Estimate']]))}${field('Source', sel('source', [['stripe_application_fee', 'Stripe application fees'], ['manual_statement', 'Statement'], ['ledger_commission', 'Ledger commission'], ['forecast', 'Forecast (estimate only)']]))}</div>${field('Evidence reference (required for an actual)', html`<input name="evidenceRef" maxlength="300">`)}`, 'Record revenue') : ''}`, 'Actual or estimate, never mixed', { id: 're-revenue' });
+}
 
 export const dept: DeptModule = {
   overview,
-  tab: async (sql, s, slug) => {
+  tab: async (sql, s, slug, q) => {
+    const nt = notice(q);
     switch (slug) {
-      case 'cash-flow': return cashFlow(sql);
-      case 'forecasts': return embed(sql, s, 'forecast', gap('Scenarios: Base, Conservative, Optimistic', 'Only one assumption set is stored per version (shown below as the Base case). Scenario sets over 12 months need a backend that records named scenarios.'));
-      case 'reconciliation': return embed(sql, s, 'reconciliation', gap('Evidence and assignment', 'Matched and unmatched lines are computed from provider ids. Attaching evidence and assigning an exception to a named owner is not recorded yet; open an exception to work it as a case.'));
-      case 'expenses': return embed(sql, s, 'expenses');
-      case 'valuation': return embed(sql, s, 'valuation', gap('Dated scenarios and sensitivity', 'One scenario is stored per run. Saved, dated scenario history and editable sensitivity inputs are not recorded yet; multiples are placeholders until comparables are sourced.'));
-      case 'reports': return embed(sql, s, 'reports', gap('Exports', 'Close packages are listed below when a month has been closed. Downloadable exports (CSV or PDF) are not built yet.'));
+      case 'cash-flow': { const v = await cashFlow(sql); return html`${nt}${await bankPanel(sql, s)}${v}`; }
+      case 'forecasts': return embed(sql, s, 'forecast', nt, await scenariosPanel(sql, s));
+      case 'reconciliation': return embed(sql, s, 'reconciliation', nt, await exceptionsPanel(sql, s));
+      case 'expenses': return embed(sql, s, 'expenses', nt, await scheduledPanel(sql, s));
+      case 'valuation': return embed(sql, s, 'valuation', nt, await valuationPanel(sql, s));
+      case 'reports': { const mo = await moneyOverview(sql, { userId: s.userId, role: s.role }); return embed(sql, s, 'reports', nt, html`${moneySplit(mo)}${await revenuePanel(sql, s)}${await exportsPanel(sql, s)}`); }
       default: return null;
     }
   },

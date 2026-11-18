@@ -1,12 +1,12 @@
 import type { DeptModule } from './types.ts';
 import type { Sql } from '../db.ts';
+import { listFindings, listVulnerabilities, listAccessReviews, latestReviews, scannerSources } from '../svc/security.ts';
 import { html, raw, section, kpi, stats, table, badge, humanize, time, emptyState, callout, inspectLink, icon, roleTitle, plural } from '../ui.ts';
 
 /**
  * Security workspace. Real data: security cases (findings), their events, work runs, integrations, users, roles, policies.
- * Not recorded anywhere yet: scanners, dependency/vulnerability feeds, access reviews. Those say so; absence of a finding is never "secure".
+ * Scanner, vulnerability and access-review tables exist but stay empty until something records into them; empty means not assessed, absence of a finding is never "secure".
  */
-const awaiting = (what: string) => html`<span class="pill t-muted">Awaiting backend</span> <span class="dim">${what}</span>`;
 const link = (id: string, t: string) => inspectLink(`/work/${id}`, t);
 const SEV = ['P0', 'P1', 'P2', 'P3'] as const;
 const SEV_LABEL: Record<string, string> = { P0: 'Critical', P1: 'High', P2: 'Medium', P3: 'Low' };
@@ -40,7 +40,7 @@ function heatmap(items: Finding[]) {
 }
 
 async function overview(sql: Sql) {
-  const all = await findings(sql); const items = all.filter(open);
+  const [all, sources] = await Promise.all([findings(sql), scannerSources(sql)]); const items = all.filter(open);
   const ranked = [...items].sort((a, b) => score(b) - score(a));
   const integ = await sql<{ id: string; provider: string; environment: string; status: string; paused: boolean; last_success_at: Date | null }[]>`SELECT id, provider, environment, status, paused, last_success_at FROM integrations ORDER BY id`;
   const runs = await sql<{ role: string; kind: string; outcome: string | null; started_at: Date; case_id: string | null }[]>`SELECT w.role, w.kind, r.outcome, r.started_at, w.case_id FROM runs r JOIN work_orders w ON w.id = r.work_order_id WHERE w.department = 'security' ORDER BY r.started_at DESC LIMIT 8`;
@@ -48,7 +48,7 @@ async function overview(sql: Sql) {
   const days = Array.from({ length: 14 }, (_, i) => { const d = new Date(Date.now() - (13 - i) * 86_400_000).toISOString().slice(0, 10); return { d, n: all.filter((f) => new Date(f.created_at).toISOString().slice(0, 10) === d).length }; });
   const peak = Math.max(1, ...days.map((x) => x.n));
   return html`${CSS}<div class="sec">
-  ${stats(kpi('Unresolved findings', items.length, all.length ? `Of ${all.length} recorded` : 'None recorded', items.length ? 'warn' : ''), kpi('Critical or high', crit, 'P0 and P1, unresolved', crit ? 'bad' : ''), kpi('Scanners connected', 'None', 'No scan or monitor records exist yet', 'warn'), kpi('Past deadline', items.filter((f) => f.deadline && +new Date(f.deadline) < Date.now()).length, 'Unresolved findings'))}
+  ${stats(kpi('Unresolved findings', items.length, all.length ? `Of ${all.length} recorded` : 'None recorded', items.length ? 'warn' : ''), kpi('Critical or high', crit, 'P0 and P1, unresolved', crit ? 'bad' : ''), kpi('Scanner sources reporting', sources.length || 'None', sources.length ? sources.map((x) => x.source).join(', ') : 'No scan or monitor records exist yet', sources.length ? '' : 'warn'), kpi('Past deadline', items.filter((f) => f.deadline && +new Date(f.deadline) < Date.now()).length, 'Unresolved findings'))}
   <div class="sec-split"><div class="sec-main">
     ${section('Risk by area and severity', heatmap(items), 'Unresolved findings only', { id: 'risk-heatmap' })}
     ${section('Threat timeline', html`<ol class="sec-timeline" aria-label="Findings opened per day, last 14 days">${days.map((x) => html`<li><span class="n" aria-hidden="true">${x.n || ''}</span><span class="bar" style="height:${x.n ? Math.max(8, Math.round(x.n / peak * 56)) : 3}px" aria-hidden="true"></span><span class="sr">${x.d}: ${plural(x.n, 'finding')} opened</span><span class="lbl" aria-hidden="true">${x.d.slice(8)}</span></li>`)}</ol><p class="hint">Findings opened, last 14 days. Threat intelligence feeds are not connected.</p>`, 'Last 14 days')}
@@ -62,11 +62,13 @@ async function overview(sql: Sql) {
   </aside></div></div>`;
 }
 
-async function tab(sql: Sql, slug: string, q: Record<string, string | undefined>) {
+async function tab(sql: Sql, role: string, slug: string, q: Record<string, string | undefined>) {
   if (slug === 'findings') {
-    const all = await findings(sql); const st = q.status === 'resolved' ? 'resolved' : 'open';
+    const st = q.status === 'resolved' ? 'resolved' : 'open';
+    const [all, scan] = await Promise.all([findings(sql), listFindings(sql, role, st === 'resolved')]);
     const rows = all.filter((f) => open(f) === (st === 'open'));
-    return html`${CSS}<div class="sec">${section('Findings', html`<nav class="tabs" aria-label="Finding state"><a class="tab" href="?tab=findings" ${st === 'open' ? raw('aria-current="page"') : ''}>Unresolved</a><a class="tab" href="?tab=findings&status=resolved" ${st === 'resolved' ? raw('aria-current="page"') : ''}>Resolved</a></nav>${table(rows, [['Finding', (f) => html`<span class="strong">${link(f.id, title(f))}</span><div class="dim">${areaOf(f)}</div>`], ['Severity', (f) => sevPill(f.severity)], ['Status', (f) => badge(f.status)], ['Owner', (f) => roleTitle(f.owner)], ['Next step', (f) => f.next_action ?? '—'], ['Due', (f) => time(f.deadline)], ['Opened', (f) => time(f.created_at)]], 'No findings recorded here.')}`, `${rows.length} shown`)}</div>`;
+    return html`${CSS}<div class="sec">${section('Findings', html`<nav class="tabs" aria-label="Finding state"><a class="tab" href="?tab=findings" ${st === 'open' ? raw('aria-current="page"') : ''}>Unresolved</a><a class="tab" href="?tab=findings&status=resolved" ${st === 'resolved' ? raw('aria-current="page"') : ''}>Resolved</a></nav>${table(rows, [['Finding', (f) => html`<span class="strong">${link(f.id, title(f))}</span><div class="dim">${areaOf(f)}</div>`], ['Severity', (f) => sevPill(f.severity)], ['Status', (f) => badge(f.status)], ['Owner', (f) => roleTitle(f.owner)], ['Next step', (f) => f.next_action ?? '—'], ['Due', (f) => time(f.deadline)], ['Opened', (f) => time(f.created_at)]], 'No findings recorded here.')}`, `${rows.length} shown`)}
+      ${section('Scanner findings', table(scan, [['Finding', (f) => html`<span class="strong">${f.caseId ? link(f.caseId, f.title) : f.title}</span><div class="dim">${f.area ?? 'Unclassified'} · ${f.source}</div>`], ['Severity', (f) => sevPill(f.severity)], ['Status', (f) => badge(f.status)], ['System', (f) => f.system ? humanize(f.system) : '—'], ['Detected', (f) => time(f.detectedAt)]], st === 'open' ? 'No scanner findings recorded. That means nothing has reported, not that nothing is wrong.' : 'No resolved scanner findings.'), 'From scanner and reviewer records')}</div>`;
   }
   if (slug === 'investigations') {
     const rows = await sql<{ id: string; kind: string; severity: string; status: string; sensitivity: string; created_at: Date; events: number; last_at: Date | null }[]>`SELECT c.id, c.kind, c.severity, c.status, c.sensitivity, c.created_at, count(e.id)::int events, max(e.at) last_at FROM cases c LEFT JOIN case_events e ON e.case_id = c.id WHERE (c.department = 'security' OR c.kind = 'security') AND (c.sensitivity = 'restricted' OR c.kind = 'incident') AND NOT c.demo GROUP BY c.id ORDER BY c.created_at DESC LIMIT 50`;
@@ -75,12 +77,16 @@ async function tab(sql: Sql, slug: string, q: Record<string, string | undefined>
   }
   if (slug === 'access') {
     const users = await sql<{ id: string; role: string; created_at: Date; sessions: number }[]>`SELECT u.id, u.role, u.created_at, count(s.id) FILTER (WHERE s.expires_at > now())::int sessions FROM users u LEFT JOIN sessions s ON s.user_id = u.id GROUP BY u.id ORDER BY u.created_at`;
+    const [revs, history] = await Promise.all([latestReviews(sql), listAccessReviews(sql, role)]);
+    const reviewOf = (kind: string, id: string) => revs.find((r) => r.subject_kind === kind && r.subject_id === id);
     const roles = await sql<{ id: string; title: string; tier: string; tools: string[]; paused: boolean }[]>`SELECT id, title, tier, tools, paused FROM roles WHERE cardinality(tools) > 0 ORDER BY id`;
-    return html`${CSS}<div class="sec">${section('Human identities', table(users, [['Identity', (u) => html`<span class="strong">${u.id}</span>`], ['Privilege', (u) => humanize(u.role)], ['Active sessions', (u) => u.sessions], ['Created', (u) => time(u.created_at)], ['Review status', () => html`<span class="pill t-muted">Not reviewed</span>`]], 'No users.'), awaiting('Access reviews are not recorded, so no identity is shown as reviewed.'))}
-      ${section('Agent privileges', table(roles, [['Agent role', (r) => html`<span class="strong">${r.title}</span> <span class="dim">${r.id}</span>`], ['Tier', (r) => humanize(r.tier)], ['Tools granted', (r) => r.tools.map(humanize).join(', ')], ['State', (r) => badge(r.paused ? 'paused' : 'active')]], 'No agent roles with tools.'), 'From the role registry')}</div>`;
+    return html`${CSS}<div class="sec">${section('Human identities', table(users, [['Identity', (u) => html`<span class="strong">${u.id}</span>`], ['Privilege', (u) => humanize(u.role)], ['Active sessions', (u) => u.sessions], ['Created', (u) => time(u.created_at)], ['Review status', (u) => { const r = reviewOf('user', u.id); return r ? html`${badge(r.outcome)} <span class="dim">${time(r.reviewed_at)}</span>` : html`<span class="pill t-muted">Not reviewed</span>`; }]], 'No users.'), 'An identity with no review record is shown as not reviewed')}
+      ${section('Agent privileges', table(roles, [['Agent role', (r) => html`<span class="strong">${r.title}</span> <span class="dim">${r.id}</span>`], ['Tier', (r) => humanize(r.tier)], ['Tools granted', (r) => r.tools.map(humanize).join(', ')], ['State', (r) => badge(r.paused ? 'paused' : 'active')], ['Review status', (r) => { const v = reviewOf('agent_role', r.id); return v ? html`${badge(v.outcome)} <span class="dim">${time(v.reviewed_at)}</span>` : html`<span class="pill t-muted">Not reviewed</span>`; }]], 'No agent roles with tools.'), 'From the role registry')}
+      ${section('Access review history', table(history, [['Subject', (r) => html`<span class="strong">${r.subjectId}</span> <span class="dim">${humanize(r.subjectKind)}</span>`], ['Outcome', (r) => badge(r.outcome)], ['Reviewer', (r) => r.reviewer], ['Notes', (r) => r.notes ?? html`<span class="dim">Founder only</span>`], ['Reviewed', (r) => time(r.reviewedAt)]], 'No access reviews recorded yet.'))}</div>`;
   }
   if (slug === 'dependencies') {
-    return html`${CSS}<div class="sec">${section('Dependencies and vulnerabilities', emptyState('No dependency or vulnerability data is recorded.', awaiting('A dependency scan feed (package inventory, advisories, upgrade work items) is missing. Nothing here means unassessed, not up to date.')))}</div>`;
+    const vulns = await listVulnerabilities(sql);
+    return html`${CSS}<div class="sec">${section('Dependencies and vulnerabilities', table(vulns, [['Package', (v) => html`<span class="strong">${v.package}</span> <span class="dim">${v.ecosystem} ${v.installed}</span>`], ['Severity', (v) => sevPill(v.severity)], ['Advisory', (v) => v.advisory], ['Fixed in', (v) => v.fixedIn ?? '—'], ['Repo', (v) => v.repo ?? '—'], ['Status', (v) => badge(v.status)], ['First seen', (v) => time(v.firstSeenAt)]], 'No vulnerabilities recorded. Nothing here means unassessed, not up to date: a dependency scanner has to record its results.'), 'Open and upgrade-planned only')}</div>`;
   }
   if (slug === 'policies') {
     const rows = await sql<{ name: string; version: number; status: string; autonomy: string; departments: string[]; approved_by: string | null; expires_at: Date | null; rationale: string }[]>`SELECT name, version, status, autonomy, departments, approved_by, expires_at, rationale FROM policies ORDER BY ('security' = ANY(departments)) DESC, name, version DESC LIMIT 60`;
@@ -88,4 +94,4 @@ async function tab(sql: Sql, slug: string, q: Record<string, string | undefined>
   }
   return null;
 }
-export const dept: DeptModule = { overview: (sql) => overview(sql), tab: (sql, _s, slug, q) => tab(sql, slug, q) };
+export const dept: DeptModule = { overview: (sql) => overview(sql), tab: (sql, s, slug, q) => tab(sql, s.role, slug, q) };

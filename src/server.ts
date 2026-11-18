@@ -8,12 +8,16 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
 import { demoEnabled, demoGantt, demoMove, unavailableGantt } from './demo-adapter/index.ts';
 import { MoveRequest } from './contracts/gantt.ts';
+import { getPlan, hasPlan, movePlanItem } from './svc/engineering.ts';
+import { requestRunbookExecution } from './svc/reliability.ts';
+import { setFindingStatus, recordAccessReview } from './svc/security.ts';
 import { join, normalize, sep } from 'node:path';
 import type { Sql } from './db.ts';
 import { audit, getSetting, setSetting, sha256 } from './db.ts';
 import { login, logout, sessionFor, canOpen, type Session } from './auth.ts';
 import { layout, html, pageHead, icon, type LayoutOpts } from './ui.ts';
 import { hq, agentPage } from './office.ts';
+import * as R from './records.ts';
 import * as P from './dashboard.ts';
 import { decide, activatePolicy, simulatePolicy } from './policy.ts';
 import { enqueue, requestCancel, resume } from './queue.ts';
@@ -25,6 +29,8 @@ import { forecast13w, forecast12m, parseAssumptions, parseBankCsv } from './fina
 import { zonedParts } from './scheduler.ts';
 import { syncStripe } from './stripe.ts';
 import { purgeCustomerContent } from './retention.ts';
+import { registerBackendC } from './svc/c-routes.ts';
+import { registerBackendB } from './svc/routes-b.ts';
 
 /** Confirmations shown once after a founder action (see act()). Keys only; the text never comes from the request. */
 const FLASH: Record<string, string> = {
@@ -95,11 +101,10 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     const name = o.title ?? (typeof title === 'function' ? title(req) : title);
     if (partial) return reply.type('text/html').header('Cache-Control', 'no-store').send(html`<div data-partial data-title="${name}" data-kind="${path.split('/')[1] ?? ''}">${pageHead(name, o)}${body}</div>`.s);
     // What needs the founder, counted once per page: shown on the attention button, the Work entry and its Decisions and Incidents tabs.
-    const [need] = await sql<{ decisions: number; incidents: number; blocked: number; failing: number }[]>`SELECT (SELECT count(*)::int FROM decisions WHERE status = 'pending') decisions, (SELECT count(*)::int FROM cases WHERE kind = 'incident' AND closed_at IS NULL) incidents,
-      (SELECT count(DISTINCT role)::int FROM work_orders WHERE status = 'blocked') blocked, (SELECT count(*)::int FROM integrations WHERE status = 'failing' AND NOT paused) failing`;
+    const need = await R.attentionCounts(sql, s);
     const flash = FLASH[cookies(req.headers.cookie).ops_flash ?? ''] ?? null;
     if (flash) reply.header('Set-Cookie', 'ops_flash=; Path=/; Max-Age=0; SameSite=Strict');
-    return reply.type('text/html').send(layout(name, s, path, body, { ...o, live, flash, attention: need!.decisions + need!.incidents + need!.blocked + need!.failing, badges: { '/decisions': need!.decisions, '/incidents': need!.incidents } }));
+    return reply.type('text/html').send(layout(name, s, path, body, { ...o, live, flash, attention: need.decisions + need.incidents + need.blocked + need.failing, badges: { '/decisions': need.decisions, '/incidents': need.incidents } }));
   };
 
   /** Founder-only mutations with CSRF; every one is audited. */
@@ -164,7 +169,7 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   app.get('/search.json', async (req, reply) => {
     const s = req.session;
     if (!s || !canOpen(s.role, '/work')) return reply.code(404).send('Not found');
-    return reply.header('Cache-Control', 'no-store').send(await P.search(sql, String((req.query as any).q ?? '')));
+    return reply.header('Cache-Control', 'no-store').send(await R.searchAll(sql, s, String((req.query as any).q ?? '')));
   });
   app.get('/engineering', page('Engineering', (req) => P.engineering(sql, req.session!, req.query as any), true));
   app.get('/releases', page('Releases', () => P.releases(sql)));
@@ -174,6 +179,12 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   app.get('/compliance', page('Compliance', (req) => P.compliance(sql, req.query as any)));
   app.get('/growth', page('Growth & sales', (req) => P.growth(sql, req.query as any)));
   app.get('/knowledge', page('Knowledge', () => P.knowledge(sql)));
+  // Universal record routes (five-pane pattern in src/records.ts); page() gates them by role and a partial is what the drawer loads.
+  app.get('/attention.json', async (req, reply) => { const s = req.session; const r = s && await R.attentionItems(sql, s); return r ? reply.header('Cache-Control', 'no-store').send(r) : reply.code(404).send('Not found'); });
+  app.get('/decisions/:id', page('Decision', (req) => R.decisionRecord(sql, req.session!, (req.params as any).id), true));
+  app.get('/records/department/:id', page('Department', (req) => R.departmentRecord(sql, req.session!, (req.params as any).id), true));
+  app.get('/records/policy/:id', page('Policy', (req) => R.policyRecord(sql, req.session!, (req.params as any).id), true));
+  app.get('/records/chart', page('Chart record', (req) => R.chartRecord(sql, req.session!, req.query as any), true));
   app.get('/decisions', page('Decisions', (req) => P.decisionsPage(sql, req.session!), true));
   app.get('/audit', page('Audit', (req) => P.audit(sql, req.query as any)));
   app.get('/settings', page('Settings', (req) => P.settings(sql, req.session!, req.query as any)));
@@ -206,17 +217,40 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   // Typed delivery-timeline API (redesign-03). Founder only. Without OPS_DEMO_UI the service reports awaiting_backend and refuses moves; nothing is simulated in production.
   app.get('/api/v1/engineering/gantt', async (req, reply) => {
     const s = req.session; if (!s || s.role !== 'founder') return reply.code(404).send('Not found');
-    return reply.header('Cache-Control', 'no-store').send(demoEnabled() ? demoGantt(s.userId) : unavailableGantt());
+    // Real plan items first; the badged demo adapter only when nothing is planned and OPS_DEMO_UI=1; otherwise the unavailable state.
+    const live = await getPlan(sql, s.role);
+    return reply.header('Cache-Control', 'no-store').send(live.tasks.length ? live : demoEnabled() ? demoGantt(s.userId) : unavailableGantt());
   });
   app.post('/api/v1/engineering/gantt/move', async (req, reply) => {
     const s = req.session; if (!s || s.role !== 'founder') return reply.code(404).send('Not found');
     const body = (req.body ?? {}) as Record<string, unknown>;
     if (!body.csrf || body.csrf !== s.csrf) return reply.code(403).send({ ok: false, error: 'csrf' });
-    if (!demoEnabled()) return reply.code(409).send({ ok: false, simulated: false, error: 'demo_disabled', detail: 'Timeline editing is not connected to a live planning service yet.' });
-    const parsed = MoveRequest.safeParse(body); if (!parsed.success) return reply.code(400).send({ ok: false, simulated: true, error: 'invalid_range', detail: 'Malformed request.' });
-    const r = demoMove(s.userId, parsed.data);
+    const parsed = MoveRequest.safeParse(body); if (!parsed.success) return reply.code(400).send({ ok: false, simulated: false, error: 'invalid_range', detail: 'Malformed request.' });
+    if (!(await hasPlan(sql))) {
+      if (!demoEnabled()) return reply.code(409).send({ ok: false, simulated: false, error: 'demo_disabled', detail: 'No delivery plan is recorded yet, so there is nothing to move.' });
+      const d = demoMove(s.userId, parsed.data);
+      return reply.code(d.ok ? 200 : 422).send(d);
+    }
+    const r = await movePlanItem(sql, s.userId, s.role, parsed.data);
     return reply.code(r.ok ? 200 : 422).send(r);
   });
+
+  // Idempotent JSON commands (Backend A). Founder only, CSRF in the body, audited in the service; none performs an external effect.
+  const cmd = (fn: (s: Session, body: Record<string, unknown>, req: FastifyRequest) => Promise<{ ok: boolean }>) => async (req: FastifyRequest, reply: FastifyReply) => {
+    const s = req.session; if (!s || s.role !== 'founder') return reply.code(404).send('Not found');
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (!body.csrf || body.csrf !== s.csrf) return reply.code(403).send({ ok: false, error: 'csrf' });
+    try { const r = await fn(s, body, req); return reply.code(r.ok ? 200 : 422).send(r); }
+    catch (e) { if ((e as { name?: string }).name === 'ZodError') return reply.code(400).send({ ok: false, error: 'invalid_request' }); throw e; }
+  };
+  app.post('/api/v1/reliability/runbooks/:id/request', cmd((s, b, req) => requestRunbookExecution(sql, s.userId, s.role, { ...b, runbookId: (req.params as { id: string }).id })));
+  app.post('/api/v1/security/findings/:id/status', cmd((s, b, req) => setFindingStatus(sql, s.userId, s.role, { ...b, id: (req.params as { id: string }).id })));
+  app.post('/api/v1/security/access-reviews', cmd((s, b) => recordAccessReview(sql, s.userId, s.role, b)));
+
+  // Backend C typed APIs: marketing, sales, product, knowledge, compliance (src/svc/c-routes.ts).
+  registerBackendC(app, sql);
+  // Backend B typed APIs: finance, executive, support, complaints (src/svc/routes-b.ts).
+  registerBackendB(app, sql);
 
   // Live stream: redacted audit events, resumable with Last-Event-ID.
   app.get('/events/stream', async (req, reply) => {

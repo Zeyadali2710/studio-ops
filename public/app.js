@@ -31,9 +31,9 @@
   // ---------------------------------------------------------------- mobile navigation
   const rail = $('#rail'); const menuBtn = $('[data-menu]');
   const scrim = document.createElement('div'); scrim.className = 'scrim'; document.body.append(scrim);
-  const closeMenu = () => { rail?.classList.remove('open'); menuBtn?.setAttribute('aria-expanded', 'false'); if (!drawerOpen()) scrim.classList.remove('on'); };
+  const closeMenu = () => { rail?.classList.remove('open'); menuBtn?.setAttribute('aria-expanded', 'false'); if (!drawerOpen() && !$('[data-context-rail].open')) scrim.classList.remove('on'); };
   menuBtn?.addEventListener('click', () => { const open = !rail.classList.contains('open'); rail.classList.toggle('open', open); menuBtn.setAttribute('aria-expanded', String(open)); scrim.classList.toggle('on', open); if (open) $('a', rail)?.focus(); });
-  scrim.addEventListener('click', () => { closeMenu(); if (drawerOpen()) closeDrawer(); });
+  scrim.addEventListener('click', () => { closeMenu(); closeContextRails(); if (drawerOpen()) closeDrawer(); });
 
   // ---------------------------------------------------------------- collapsible rail (the preference is applied before paint by theme.js)
   const railBtn = $('[data-rail-toggle]');
@@ -90,7 +90,12 @@
 
   // ---------------------------------------------------------------- inspector drawer (history-backed: Back closes it, links reopen it)
   const drawer = $('#inspector'); const dBody = $('.drawer-body', drawer); const dFull = $('[data-drawer-full]', drawer); const dTitle = $('#drawer-title');
-  let opener = null; let lastOpener = null; let drawerUrl = null; let pushed = false;
+  let opener = null; let lastOpener = null; let openerHref = null; let drawerUrl = null; let pushed = false; let drawerPoll = 0;
+  // Reading mode: side width by default, about 900px (80vw at most) when expanded. The choice is remembered per browser.
+  const dWide = $('[data-drawer-wide]', drawer);
+  const setWide = (on, persist) => { drawer.classList.toggle('drawer-wide', on); dWide?.setAttribute('aria-pressed', String(on)); const l = on ? 'Back to side width' : 'Expand to reading width'; dWide?.setAttribute('aria-label', l); dWide?.setAttribute('title', l); if (persist) store.set('ops-drawer-wide', on ? '1' : null); };
+  setWide(store.get('ops-drawer-wide') === '1');
+  dWide?.addEventListener('click', () => setWide(!drawer.classList.contains('drawer-wide'), true));
   const drawerOpen = () => drawer && !drawer.hidden;
   // While the drawer is open the page behind it is inert: no focus, no clicks, hidden from assistive tech.
   const setInert = (on) => { const shell = $('.shell'); if (shell) shell.inert = on; };
@@ -106,25 +111,115 @@
       if (!r.ok) throw new Error(r.status === 404 ? 'This record does not exist or your role cannot open it.' : `Could not load (${r.status}).`);
       dBody.innerHTML = await r.text();
       const part = $('[data-partial]', dBody);
-      dTitle.textContent = ({ agents: 'Agent', work: 'Case', departments: 'Department', decisions: 'Decision', policies: 'Policy' })[part?.dataset.kind] || 'Details';
+      dTitle.textContent = $('[data-record]', dBody)?.dataset.record || ({ agents: 'Agent', work: 'Case', departments: 'Department', decisions: 'Decision', policies: 'Policy', records: 'Record' })[part?.dataset.kind] || 'Details';
+      pollDrawer(0);
       $$('h1', dBody).forEach((h) => { const h2 = document.createElement('h2'); h2.innerHTML = h.innerHTML; h2.className = 'drawer-h'; h.replaceWith(h2); });
       enhance(dBody); dBody.focus();
     } catch (err) { dTitle.textContent = 'Details'; dBody.innerHTML = ''; const p = document.createElement('div'); p.className = 'empty'; p.textContent = err.message; dBody.append(p); }
   }
   function closeDrawer(fromPop) {
     if (!drawerOpen()) return;
-    drawer.hidden = true; scrim.classList.remove('on'); drawerUrl = null; setInert(false);
+    clearTimeout(drawerPoll); drawer.hidden = true; scrim.classList.remove('on'); drawerUrl = null; setInert(false);
     if (!fromPop) { if (pushed && history.state?.inspect) history.back(); else { const p = new URL(location.href); p.searchParams.delete('inspect'); history.replaceState(null, '', p); } }
-    pushed = false; opener?.focus(); opener = null;
+    pushed = false;
+    // Focus returns to what opened the drawer; a live refresh may have replaced that element, so find it again by its link.
+    const back = opener?.isConnected ? opener : (openerHref && $$('a[data-inspect]').find((x) => x.getAttribute('href') === openerHref)) || $('#main');
+    back?.focus({ preventScroll: true }); opener = null;
   }
   document.addEventListener('click', (e) => {
     const a = e.target.closest('a[data-inspect]');
     if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    e.preventDefault(); if (!drawerOpen()) opener = lastOpener = a; openDrawer(a.getAttribute('href'), true);
+    e.preventDefault(); if (!drawerOpen()) { opener = lastOpener = a.closest('#notify') ? $('[data-notify]') : a; openerHref = a.getAttribute('href'); } openDrawer(a.getAttribute('href'), true);
   });
   $('[data-drawer-close]', drawer)?.addEventListener('click', () => closeDrawer());
   window.addEventListener('popstate', () => { const i = new URL(location.href).searchParams.get('inspect'); if (i) { if (!drawerOpen() && lastOpener?.isConnected) opener = lastOpener; openDrawer(i, false); } else closeDrawer(true); });
   { const i = new URL(location.href).searchParams.get('inspect'); if (i) openDrawer(i, false); }
+
+  // Conversation tab inside a record: only the advisor thread is refreshed, never the whole drawer, so a draft, scroll position and selected tab survive.
+  async function refreshDrawer() {
+    if (!drawerOpen() || !drawerUrl) return;
+    try {
+      const r = await fetch(drawerUrl, { headers: { 'X-Partial': '1' }, credentials: 'same-origin' }); if (!r.ok) return;
+      const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+      const fresh = $('[data-drawer-thread]', doc); const cur = $('[data-drawer-thread]', dBody); if (!fresh || !cur) return;
+      const bottom = cur.scrollHeight - cur.scrollTop - cur.clientHeight < 80; const n = $$('[data-msg]', cur).length;
+      if (cur.innerHTML !== fresh.innerHTML) { cur.innerHTML = fresh.innerHTML; if (bottom) cur.scrollTop = cur.scrollHeight; else if ($$('[data-msg]', cur).length > n) { const nb = $('[data-new-msgs]', dBody); if (nb) nb.hidden = false; } }
+    } catch { /* the next poll or send retries */ }
+  }
+  // While the advisor is still answering, check every 4 s (about 6 minutes at most).
+  function pollDrawer(count) {
+    clearTimeout(drawerPoll);
+    if (!drawerOpen() || count > 90) return;
+    drawerPoll = setTimeout(async () => { if ($('[data-drawer-thread] .typing', dBody) && !document.hidden) await refreshDrawer(); pollDrawer(count + 1); }, 4000);
+  }
+  // A proposed action is bound to its own message: the dialog repeats that exact preview, the server re-checks its digest, and success is only
+  // reported when the refreshed thread shows the action as executed.
+  dBody.addEventListener('submit', (e) => {
+    const f = e.target; if (!(f instanceof HTMLFormElement)) return;
+    const m = new URL(f.action).pathname.match(/^\/chat\/(\d+)\/confirm$/); if (!m) return;
+    e.preventDefault(); e.stopPropagation();
+    const btn = e.submitter || $('button', f); const effect = $('.cmd-effect', f.closest('.cmd'))?.textContent.trim() || 'Run this proposed action';
+    $('#confirm-title').textContent = 'Run this action?'; $('#confirm-text').textContent = `${effect} It runs under the usual permission checks and is audited.`;
+    const ok = $('#confirm-ok'); ok.textContent = 'Confirm and run'; ok.className = 'btn btn-primary'; dlg.returnValue = ''; dlg.showModal(); $('button[value=cancel]', dlg).focus();
+    dlg.addEventListener('close', async () => {
+      if (dlg.returnValue !== 'ok') { btn?.focus(); return; }
+      busy(btn);
+      try {
+        const r = await fetch(f.action, { method: 'POST', body: new URLSearchParams(new FormData(f)), credentials: 'same-origin' });
+        if (!r.ok || new URL(r.url).pathname === '/login') throw new Error(r.status === 403 ? 'Session check failed: reload and try again.' : `Not run (${r.status}).`);
+        await refreshDrawer();
+        const state = $(`[data-msg="${m[1]}"] .cmd`, dBody);
+        if (state?.classList.contains('executed')) toast('Done: the action ran.'); else toast('Not confirmed: the action has not run. Check the thread and try again.', 'bad');
+      } catch (err) { toast(`${err.message || 'Not run: connection lost.'} Nothing was marked as done.`, 'bad'); await refreshDrawer(); }
+    }, { once: true });
+  });
+
+  // ---------------------------------------------------------------- notifications popover: the top attention items, each linking to its exact record
+  const nBtn = $('[data-notify]'); const nPop = $('#notify');
+  const closeN = (ret) => { if (!nPop || nPop.hidden) return; nPop.hidden = true; nBtn.setAttribute('aria-expanded', 'false'); if (ret) nBtn.focus(); };
+  if (nBtn && nPop) {
+    const note = (text) => Object.assign(document.createElement('p'), { className: 'popover-empty', textContent: text });
+    const fill = async () => {
+      const slot = () => $('[data-notify-body]', nPop);
+      let data; try { const r = await fetch('/attention.json', { credentials: 'same-origin' }); if (!r.ok) throw new Error(); data = await r.json(); } catch { const p = note('Could not load. Open the full list instead.'); p.dataset.notifyBody = ''; slot().replaceWith(p); return; }
+      if (!data.items.length) { const p = note('Nothing needs you right now.'); p.dataset.notifyBody = ''; slot().replaceWith(p); return; }
+      const ul = document.createElement('ul'); ul.className = 'popover-list'; ul.dataset.notifyBody = '';
+      for (const it of data.items) {
+        const li = document.createElement('li'); const a = document.createElement('a'); a.href = it.href; if (it.inspect) a.setAttribute('data-inspect', ''); a.className = `popover-item t-${it.tone}`;
+        const t = document.createElement('span'); t.className = 'popover-title'; t.textContent = it.label; const h = document.createElement('span'); h.className = 'popover-hint'; h.textContent = it.hint; a.append(t, h); li.append(a); ul.append(li);
+      }
+      if (data.total > data.items.length) { const li = document.createElement('li'); li.className = 'popover-more'; li.textContent = `${data.total - data.items.length} more in the full list`; ul.append(li); }
+      slot().replaceWith(ul); $('a', ul)?.focus();
+    };
+    nBtn.addEventListener('click', (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+      e.preventDefault();
+      if (!nPop.hidden) { closeN(true); return; }
+      nPop.hidden = false; nBtn.setAttribute('aria-expanded', 'true'); fill();
+    });
+    nPop.addEventListener('click', (e) => { if (e.target.closest('a')) closeN(); });
+    nPop.addEventListener('keydown', (e) => { if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return; const links = $$('a', nPop); const i = links.indexOf(document.activeElement); const n = links[i + (e.key === 'ArrowDown' ? 1 : -1)]; if (n) { e.preventDefault(); n.focus(); } });
+    document.addEventListener('click', (e) => { if (!nPop.hidden && !nPop.contains(e.target) && !nBtn.contains(e.target)) closeN(); });
+  }
+
+  // ---------------------------------------------------------------- context rails: below 1180px a rail marked data-context-rail="Label" becomes a side sheet with its own opener
+  const narrow = matchMedia('(max-width: 1180px)');
+  function closeContextRails(ret) {
+    $$('[data-context-rail].open').forEach((r) => { r.classList.remove('open'); const b = $(`[data-context-open="${CSS.escape(r.id)}"]`); b?.setAttribute('aria-expanded', 'false'); if (ret) b?.focus(); });
+    if (!drawerOpen() && !rail?.classList.contains('open')) scrim.classList.remove('on');
+  }
+  function contextRails(scope) {
+    $$('[data-context-rail]', scope).forEach((r, i) => {
+      if (r.dataset.ready) return; r.dataset.ready = '1'; r.id ||= `ctx-rail-${i}`;
+      const label = r.dataset.contextRail || 'Details';
+      const open = document.createElement('button'); open.type = 'button'; open.className = 'btn btn-sm context-open'; open.dataset.contextOpen = r.id; open.setAttribute('aria-expanded', 'false'); open.setAttribute('aria-controls', r.id); open.textContent = label;
+      const close = document.createElement('button'); close.type = 'button'; close.className = 'icon-btn context-close'; close.setAttribute('aria-label', `Close ${label}`); close.textContent = '×';
+      r.before(open); r.prepend(close); r.setAttribute('aria-label', label);
+      open.addEventListener('click', () => { const on = !r.classList.contains('open'); closeContextRails(); r.classList.toggle('open', on); open.setAttribute('aria-expanded', String(on)); scrim.classList.toggle('on', on); if (on) close.focus(); });
+      close.addEventListener('click', () => closeContextRails(true));
+    });
+  }
+  narrow.addEventListener?.('change', (e) => { if (!e.matches) closeContextRails(); });
 
   // ---------------------------------------------------------------- command menu
   const cmdk = $('#cmdk'); const cInput = $('input', cmdk); const cList = $('#cmdk-list');
@@ -173,6 +268,8 @@
     if (e.key === '/' && !typing(document.activeElement) && !cmdk.open) { e.preventDefault(); openCmdk(); return; }
     if (e.key === 'Escape') {
       if (cmdk.open || dlg.open) return; // dialogs close themselves
+      if (nPop && !nPop.hidden) { e.preventDefault(); closeN(true); return; }
+      if ($('[data-context-rail].open')) { e.preventDefault(); closeContextRails(true); return; }
       if (drawerOpen()) { e.preventDefault(); closeDrawer(); return; }
       if (rail?.classList.contains('open')) { closeMenu(); menuBtn.focus(); }
     }
@@ -221,7 +318,7 @@
     newBtn?.addEventListener('click', () => { scroller.scrollTop = scroller.scrollHeight; newBtn.hidden = true; });
     if (!form) return;
     const ta = $('textarea', form); const btn = $('button[type=submit]', form); const status = $('[data-chat-status]', form);
-    const key = `ops-draft:${form.dataset.chat}`; const idle = status?.textContent;
+    const key = `ops-draft:${form.dataset.draft || form.dataset.chat}`; const inDrawer = drawer?.contains(form); const idle = status?.textContent;
     const grow = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(200, ta.scrollHeight + 2)}px`; };
     const saved = sess.get(key); if (saved && !ta.value) { ta.value = saved; grow(); }
     // The browser's own jump to #composer runs after this script and resets focus, so focus once loading has settled.
@@ -237,7 +334,7 @@
         const r = await fetch(form.action, { method: 'POST', body: new URLSearchParams(new FormData(form)), credentials: 'same-origin' });
         if (!r.ok || new URL(r.url).pathname === '/login') throw new Error(r.status === 403 ? 'Session check failed: reload the page and try again.' : `Not sent (${r.status}).`);
         ta.value = ''; sess.set(key, null); grow(); status.textContent = 'Sent. The advisor answers from current records.';
-        await refresh(true); scroller.scrollTop = scroller.scrollHeight;
+        await (inDrawer ? refreshDrawer() : refresh(true)); scroller.scrollTop = scroller.scrollHeight; if (inDrawer) pollDrawer(0);
         setTimeout(() => { if (status.textContent.startsWith('Sent')) status.textContent = idle; }, 4000);
       } catch (err) {
         status.textContent = `${err.message || 'Not sent: connection lost.'} Your message is kept; press Send to retry.`; status.className = 'hint t-bad';
@@ -319,6 +416,7 @@
       const show = (k, focus) => {
         tabs.forEach((t) => { const on = t.dataset.paneTab === k; t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1; if (on && focus) t.focus(); });
         sections.forEach((p) => { p.hidden = p.dataset.pane !== k; });
+        if (k === 'conversation') $$('[data-thread]', root).forEach((t) => { t.scrollTop = t.scrollHeight; }); // a hidden pane has no height until it is shown
       };
       const m = scope === document ? location.hash.match(/^#pane-([a-z]+)$/) : null;
       show(m && tabs.some((t) => t.dataset.paneTab === m[1]) ? m[1] : tabs[0].dataset.paneTab);
@@ -330,6 +428,6 @@
       });
     });
   }
-  function enhance(scope) { chat(scope); panes(scope); }
+  function enhance(scope) { chat(scope); panes(scope); contextRails(scope); }
   enhance(document); applyOffice();
 })();

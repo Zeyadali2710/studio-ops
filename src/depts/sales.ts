@@ -1,11 +1,12 @@
 import type { DeptModule } from './types.ts';
 import type { Sql } from '../db.ts';
-import { html, raw, section, kpi, stats, table, badge, emptyState, callout, humanize, time, plural, icon, roleTitle, ASSET_VERSION } from '../ui.ts';
+import { listDeals, pipelineSummary, checklists } from '../svc/sales.ts';
+import { html, raw, section, kpi, stats, table, badge, emptyState, callout, humanize, time, plural, icon, roleTitle, money, ASSET_VERSION } from '../ui.ts';
 
 /**
  * Sales and Partnerships workspace. Real data: contacts (salon CRM: stage, fit, consent, suppression, owner, next action) and
- * campaign_items linked to a contact (outreach messages). Not recorded: deal values, proposal/negotiation stages, stage history,
- * onboarding checklists. Those say so; the funnel is the current-stage distribution, not a conversion rate.
+ * campaign_items linked to a contact (outreach messages), plus deals (quoted value in cents, null until quoted), deal_stage_history, onboarding
+ * checklists and account interactions. The funnel is the current contact-stage distribution, not a conversion rate; unquoted deals are counted, never valued at zero.
  */
 const BASE = '/departments/sales';
 const assets = html`<link rel="stylesheet" href="/assets/dept-sales.css?v=${ASSET_VERSION}">`;
@@ -23,19 +24,21 @@ const name = (c: C) => html`<span class="strong">${c.name}</span>${c.demo ? html
 const byStage = (cs: C[]) => STAGES.map((st) => ({ st, rows: cs.filter((c) => c.stage === st) }));
 
 /** Funnel: bar width is the count at that stage relative to the largest; list alternative is the table below it. */
-const funnel = (cs: C[]) => {
+type PS = Awaited<ReturnType<typeof pipelineSummary>>;
+const dealValue = (ps: PS, st: string) => { const r = ps.find((x) => x.stage === st); return !r ? 'No deal stage for this' : !r.deals ? 'No deals' : r.quotedValueCents == null ? `${plural(r.deals, 'deal')}, none quoted` : `${money(r.quotedValueCents)} quoted${r.unquoted ? `, ${r.unquoted} unquoted` : ''}`; };
+const funnel = (cs: C[], ps: PS) => {
   const g = byStage(cs); const max = Math.max(1, ...g.map((x) => x.rows.length));
   return html`<ol class="sl-funnel" aria-label="Pipeline funnel by current stage">${g.map(({ st, rows }) => html`<li class="sl-stage sl-${st}"><a href="${BASE}?tab=pipeline#stage-${st}" class="sl-stage-link"><span class="sl-stage-name">${humanize(st)}</span>
     <span class="sl-bar" role="img" aria-label="${humanize(st)}: ${plural(rows.length, 'salon')}"><span style="width:${Math.max(rows.length ? 4 : 0, Math.round(rows.length / max * 100))}%"></span></span>
-    <span class="sl-count num">${rows.length}</span><span class="sl-value dim">Value: not recorded</span></a></li>`)}</ol>
-    <details class="sl-alt"><summary>${icon('chevronRight')}List view of the funnel</summary>${table(g, [['Stage', (x) => humanize(x.st)], ['Salons', (x) => x.rows.length], ['Deal value', () => html`<span class="dim">Not recorded</span>`]])}</details>
-    <p class="hint">Counts are where each salon is now. The system keeps no stage history, so a conversion rate between stages cannot be computed honestly. Proposal, Negotiation and deal value ${awaiting('are not recorded')}</p>`;
+    <span class="sl-count num">${rows.length}</span><span class="sl-value dim">${dealValue(ps, st)}</span></a></li>`)}</ol>
+    <details class="sl-alt"><summary>${icon('chevronRight')}List view of the funnel</summary>${table(g, [['Stage', (x) => humanize(x.st)], ['Salons', (x) => x.rows.length], ['Deal value', (x) => dealValue(ps, x.st)]])}</details>
+    <p class="hint">Counts are where each salon is now. Deal stages (including Proposal and Negotiation) and their history are recorded per deal; the contact stage itself has no history, so a conversion rate between these stages is not computed. Deal value is shown only where a quote was entered.</p>`;
 };
 
 const followUps = (cs: C[]) => cs.filter((c) => c.next_action && !['lost', 'live'].includes(c.stage)).sort((a, b) => (+(a.last_touch_at ?? 0)) - (+(b.last_touch_at ?? 0)));
 
 async function overview(sql: Sql) {
-  const cs = await load(sql);
+  const cs = await load(sql); const ps = await pipelineSummary(sql);
   const dec = await sql<{ id: string; title: string; expires_at: Date }[]>`SELECT id, title, expires_at FROM decisions WHERE status = 'pending' AND (title ILIKE '%outreach%' OR title ILIKE '%sales%' OR title ILIKE '%salon%' OR title ILIKE '%partner%') ORDER BY expires_at LIMIT 5`;
   const open = cs.filter((c) => !['live', 'lost'].includes(c.stage)); const fu = followUps(cs);
   const rail = html`<div class="sl-rail">
@@ -43,14 +46,17 @@ async function overview(sql: Sql) {
     ${section('Follow-ups', fu.length ? html`<ul class="sl-q">${fu.slice(0, 5).map((c) => html`<li>${name(c)}<br>${c.next_action} <span class="dim">· last touch ${time(c.last_touch_at)}</span></li>`)}</ul>` : emptyState('No follow-ups are set.'), '', { id: 'sl-fu' })}
     ${section('Approvals awaiting', dec.length ? html`<ul class="sl-q">${dec.map((d) => html`<li><a href="/decisions#${d.id}">${d.title}</a> <span class="dim">expires ${time(d.expires_at)}</span></li>`)}</ul>` : emptyState('Nothing waits for approval.'), '', { id: 'sl-appr' })}</div>`;
   return html`${assets}${stats(kpi('Open salons', open.length, `${cs.length} in the CRM`), kpi('Live salons', cs.filter((c) => c.stage === 'live').length, 'Onboarded and live'), kpi('Follow-ups due', fu.length, 'Next action set'), kpi('Do not contact', cs.filter((c) => !canContact(c)).length, 'Opted out or no consent'))}
-    <div class="sl-layout">${section('Pipeline funnel', funnel(cs), html`<a href="${BASE}?tab=pipeline">Open pipeline</a>`, { id: 'sl-funnel', cls: 'sl-main' })}${rail}</div>`;
+    <div class="sl-layout">${section('Pipeline funnel', funnel(cs, ps), html`<a href="${BASE}?tab=pipeline">Open pipeline</a>`, { id: 'sl-funnel', cls: 'sl-main' })}${rail}</div>`;
 }
 
 const pipeline = async (sql: Sql) => {
-  const cs = await load(sql);
+  const cs = await load(sql); const ps = await pipelineSummary(sql); const deals = await listDeals(sql);
+  const moves = await sql<{ at: Date; from_stage: string | null; to_stage: string; actor: string; title: string; contact: string }[]>`SELECT h.at, h.from_stage, h.to_stage, h.actor, d.title, c.name contact FROM deal_stage_history h JOIN deals d ON d.id = h.deal_id JOIN contacts c ON c.id = d.contact_id WHERE h.from_stage IS NOT NULL ORDER BY h.id DESC LIMIT 30`;
   return html`${assets}${section('Stage board', html`<div class="sl-board">${byStage(cs).map(({ st, rows }) => html`<section class="sl-col" id="stage-${st}" aria-labelledby="h-${st}"><h3 id="h-${st}">${humanize(st)} <span class="n num">${rows.length}</span></h3>
     ${rows.length ? html`<ul>${rows.slice(0, 8).map((c) => html`<li class="sl-card"><span>${name(c)}</span><span class="dim">Fit ${c.fit ?? 'not scored'} · ${roleTitle(c.owner)}</span>${c.next_action ? html`<span>${c.next_action}</span>` : ''}${consentPill(c)}</li>`)}</ul>${rows.length > 8 ? html`<p class="dim">+${rows.length - 8} more in Leads</p>` : ''}` : html`<p class="dim">None</p>`}</section>`)}</div>`, 'Current stage of each salon')}
-    ${section('Funnel', funnel(cs))}${section('Movements', html`<p>${awaiting('Stage changes are not logged with dates, so movements between stages cannot be shown. It needs a stage-history record.')}</p>`)}`;
+    ${section('Funnel', funnel(cs, ps))}
+    ${section('Deals', table(deals, [['Deal', (d) => html`<span class="strong">${d.title}</span><div class="dim">${d.contact}</div>`], ['Stage', (d) => badge(d.stage)], ['Value', (d) => d.value_cents == null ? html`<span class="dim">Not quoted</span>` : money(Number(d.value_cents))], ['Expected close', (d) => d.expected_close ?? html`<span class="dim">Not set</span>`], ['Owner', (d) => roleTitle(d.owner)]], 'No deals recorded. Add one through the sales API.'), plural(deals.length, 'deal'))}
+    ${section('Movements', table(moves, [['Deal', (m) => html`${m.title}<div class="dim">${m.contact}</div>`], ['From', (m) => humanize(m.from_stage)], ['To', (m) => humanize(m.to_stage)], ['By', (m) => m.actor], ['When', (m) => time(m.at)]], 'No deal has changed stage yet.'), 'Recorded stage changes, newest first')}`;
 };
 
 const leads = async (sql: Sql) => {
@@ -60,8 +66,10 @@ const leads = async (sql: Sql) => {
 
 const accounts = async (sql: Sql) => {
   const cs = (await load(sql)).filter((c) => ['onboarding', 'live'].includes(c.stage));
+  const log = await sql<{ at: Date; kind: string; direction: string; summary: string; by: string; salon: string }[]>`SELECT i.occurred_at at, i.kind, i.direction, i.summary, i.recorded_by by, c.name salon FROM account_interactions i JOIN contacts c ON c.id = i.contact_id ORDER BY i.occurred_at DESC LIMIT 40`;
   return html`${assets}${section('Salon relationships', table(cs, [['Salon', name], ['Relationship', (c) => badge(c.stage)], ['Owner', (c) => roleTitle(c.owner)], ['Source', (c) => humanize(c.source)], ['Last touch', (c) => time(c.last_touch_at)], ['Next action', (c) => c.next_action ?? html`<span class="dim">None</span>`]], 'No salon is onboarding or live yet.'))}
-    ${section('History', html`<p>${awaiting('Account history (conversations, bookings, plan, revenue) is not recorded in Ops. It needs a link to the Studio salon account and an interaction log.')}</p>`)}`;
+    ${section('Interaction log', table(log, [['Salon', (l) => l.salon], ['Kind', (l) => humanize(l.kind)], ['Direction', (l) => humanize(l.direction)], ['Summary', (l) => l.summary], ['By', (l) => l.by], ['When', (l) => time(l.at)]], 'No interactions logged yet.'), 'Recording an entry never sends anything')}
+    <p class="hint">Bookings, plan and revenue per salon are ${awaiting('not linked: they live in the Studio salon account, which Ops does not read yet.')}</p>`;
 };
 
 const outreach = async (sql: Sql) => {
@@ -76,12 +84,13 @@ const outreach = async (sql: Sql) => {
 };
 
 const onboarding = async (sql: Sql) => {
-  const cs = (await load(sql)).filter((c) => c.stage === 'onboarding');
+  const cs = (await load(sql)).filter((c) => c.stage === 'onboarding'); const items = await checklists(sql);
+  const lists = [...new Set(items.map((i) => i.checklist_id))].map((id) => ({ id, contact: items.find((i) => i.checklist_id === id)!.contact, rows: items.filter((i) => i.checklist_id === id) }));
   const steps = ['lead', 'contacted', 'qualified', 'onboarding', 'live'];
   return html`${assets}${section('Onboarding', cs.length ? html`<ul class="sl-onb">${cs.map((c) => html`<li class="sl-onb-item"><div>${name(c)}<br><span class="dim">Responsible: ${roleTitle(c.owner)}</span></div>
     <ol class="sl-steps" aria-label="Progress for ${c.name}">${steps.map((s, i) => html`<li ${i < 3 ? raw('data-done="1"') : i === 3 ? raw('aria-current="step" data-now="1"') : ''}>${i < 3 ? icon('check') : ''}${humanize(s)}</li>`)}</ol>
     <div>${c.next_action ? html`Next: ${c.next_action}` : html`<span class="pill t-warn">${icon('alert')}No next action set</span>`}</div></li>`)}</ul>` : emptyState('No salon is onboarding.'), 'Stage position only')}
-    ${section('Checklist and blockers', html`<p>${awaiting('Onboarding checklist items and blockers are not recorded. Progress above shows pipeline stage only, not completed setup tasks.')}</p>`)}`;
+    ${section('Checklist and blockers', lists.length ? html`<ul class="sl-onb">${lists.map((l) => html`<li class="sl-onb-item"><div><span class="strong">${l.contact}</span><br><span class="dim">${l.rows.filter((r) => r.done).length} of ${l.rows.length} done${l.rows.some((r) => r.blocked_reason) ? `, ${l.rows.filter((r) => r.blocked_reason).length} blocked` : ''}</span></div><ol class="sl-steps" aria-label="Checklist for ${l.contact}">${l.rows.map((r) => html`<li ${r.done ? raw('data-done="1"') : ''}>${r.done ? icon('check') : ''}${r.label}${r.blocked_reason ? html` <span class="pill t-warn">Blocked: ${r.blocked_reason}</span>` : ''}</li>`)}</ol></li>`)}</ul>` : emptyState('No onboarding checklist exists yet.', 'A checklist is created per salon through the sales API.'))}`;
 };
 
 export const dept: DeptModule = {

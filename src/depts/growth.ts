@@ -1,10 +1,12 @@
 import type { DeptModule } from './types.ts';
 import type { Sql } from '../db.ts';
+import { listAssets, channelOverview, attributionSummary, listAudiences } from '../svc/growth.ts';
 import { html, raw, section, kpi, stats, table, badge, emptyState, callout, meter, miniBars, humanize, time, plural, money, dollars, form, icon, ASSET_VERSION } from '../ui.ts';
 
 /**
  * Marketing workspace. Real data: campaigns, campaign_items (the content queue), integrations (channels), contacts (consent, lead source).
- * Not recorded anywhere yet: creative assets, per-post reach/engagement, attributed outcomes, audiences. Those say so, never a zero.
+ * Also: creative_assets (approval state), audiences (size computed with consent and suppression), campaign_attribution (evidence-backed outcomes),
+ * channel_connections/channel_metrics (provider-measured only; null until a provider is connected, never zero).
  */
 const BASE = '/departments/growth';
 const assets = html`<link rel="stylesheet" href="/assets/dept-growth.css?v=${ASSET_VERSION}">`;
@@ -100,35 +102,37 @@ async function overview(sql: Sql) {
 
 const campaignsTab = async (sql: Sql) => {
   const camps = await loadCampaigns(sql); const all = await loadItems(sql);
+  const aud = new Map((await sql<{ id: string; audience_id: string | null }[]>`SELECT id, audience_id FROM campaigns`).map((r) => [r.id, r.audience_id])); const auds = await listAudiences(sql); const attr = await attributionSummary(sql);
   return html`${assets}${section('Campaigns', table(camps, [
     ['Campaign', (c) => html`<span class="strong">${c.name}</span> ${c.demo ? html`<span class="chip chip-demo">Demo</span>` : ''}<br>${badge(c.status)}`],
     ['Objective', (c) => c.goal || html`<span class="dim">Not set</span>`],
-    ['Audience', (c) => html`${humanize(c.channel)} <br>${awaiting('Audience definition is not recorded')}`],
+    ['Audience', (c) => { const a = auds.find((x) => x.id === aud.get(c.id)); return a ? html`<span class="strong">${a.name}</span><br><span class="dim">${a.reachable == null ? `${humanize(a.channel)}: size unknown, no contact-level identity` : `${a.reachable} reachable of ${a.matching} matching (consent and opt-outs applied)`}</span>` : html`${humanize(c.channel)}<br><span class="dim">No audience defined</span>`; }],
     ['Budget', (c) => html`${meter(c.weekly_spend_cap_cents ? c.spend_cents / c.weekly_spend_cap_cents : 0, `${c.name}: spend against weekly cap`)} <span class="num">${money(c.spend_cents)}</span> <span class="dim">of ${dollars(c.weekly_spend_cap_cents)} weekly cap</span><br><span class="dim">${plural(c.weekly_post_cap, 'post')} per week cap</span>`],
-    ['Outcomes', (c) => { const it = all.filter((i) => i.campaign_id === c.id); return html`<span class="num">${it.filter((i) => i.state === 'sent').length}</span> published · <span class="num">${it.filter((i) => postStatus(i) === 'failed').length}</span> failed<br>${awaiting('Attributed outcomes are not measured')}`; }],
+    ['Outcomes', (c) => { const it = all.filter((i) => i.campaign_id === c.id); return html`<span class="num">${it.filter((i) => i.state === 'sent').length}</span> published · <span class="num">${it.filter((i) => postStatus(i) === 'failed').length}</span> failed<br>${(() => { const rows = attr.filter((r) => r.campaign_id === c.id); return rows.length ? html`${rows.map((r) => html`<span class="chip">${humanize(r.outcome)}: ${r.n}${r.method === 'self_reported' ? ' (self-reported)' : ''}</span> `)}` : html`<span class="dim">No attributed outcomes recorded</span>`; })()}`; }],
     ['Policy', (c) => c.approved_policy ? html`${icon('check')} ${humanize(c.approved_policy)}` : html`<span class="dim">No approved policy</span>`],
   ], 'No campaigns yet.'), 'Posting needs an approved campaign and the social-posting policy')}`;
 };
 
 const studioTab = async (sql: Sql) => {
-  const items = await loadItems(sql); const rows = [...items].reverse().slice(0, 24);
+  const items = await loadItems(sql); const rows = [...items].reverse().slice(0, 24); const assetsList = await listAssets(sql);
   const preview = (i: Item) => i.channel === 'email'
     ? html`<div class="mk-prev mk-prev-email" role="group" aria-label="Email preview"><p class="dim">Email · from the studio sender</p><p>${trunc(i.content, 220)}</p></div>`
     : html`<div class="mk-prev mk-prev-social" role="group" aria-label="${humanize(i.channel)} post preview"><p>${trunc(i.content, 220)}</p></div>`;
   return html`${assets}${callout('Drafts are created only under an approved campaign and integration policy. Nothing here publishes by itself.', 'info', 'info')}
     <div class="mk-two">${section('Drafts and review state', rows.length ? html`<ul class="mk-studio">${rows.map((i) => { const p = postStatus(i); return html`<li class="mk-studio-item">${preview(i)}<div class="mk-studio-side">${psPill(p)}<span class="chip">${humanize(i.channel)}</span><span class="dim">${trunc(i.cname, 30)}</span>
       <span class="dim">${i.claims_checked ? html`${icon('check')} Claims checked` : html`${icon('alert')} Claims not checked`}</span>${i.reject_reason ? html`<span class="dim">Reason: ${i.reject_reason}</span>` : ''}<span class="dim">${time(i.scheduled_for)}</span></div></li>`; })}</ul>` : emptyState('No drafts yet.', 'Marketing agents draft here once a campaign is approved.'), `${items.length} total`)}
-    ${section('Assets', html`<p>${awaiting('Creative assets (images, video, brand files) are not stored by the system yet. It needs an asset store with review state.')}</p>`)}</div>`;
+    ${section('Assets', assetsList.length ? table(assetsList, [['Asset', (a) => html`<span class="strong">${a.name}</span>${a.demo ? html` <span class="chip chip-demo">Demo</span>` : ''}<div class="dim">${humanize(a.kind)}${a.campaign ? ` · ${a.campaign}` : ''}</div>`], ['Approval', (a) => badge(a.approval_state)], ['Claims', (a) => a.claims_checked ? html`${icon('check')} Checked` : html`<span class="dim">Not checked</span>`], ['Decided by', (a) => a.decided_by ?? '—'], ['Stored', (a) => a.location ? html`<code>${a.location}</code>` : html`<span class="dim">No file stored yet</span>`]], 'No assets.') : emptyState('No creative assets recorded.', 'Approval records an editorial decision only; publishing still needs an approved campaign.'), plural(assetsList.length, 'asset'))}</div>`;
 };
 
 const channelsTab = async (sql: Sql, s: Parameters<typeof form>[0]) => {
   const ch = await sql<{ id: string; provider: string; environment: string; scopes: string[]; secret_ref: string | null; status: string; paused: boolean; last_success_at: Date | null; last_error: string | null; next_action: string | null }[]>`SELECT id, provider, environment, scopes, secret_ref, status, paused, last_success_at, last_error, next_action FROM integrations WHERE id IN ('social-channel','resend','search-console') ORDER BY id`;
   const [{ email_ok, email_blocked }] = await sql<{ email_ok: number; email_blocked: number }[]>`SELECT count(*) FILTER (WHERE NOT suppressed AND consent_basis IN ('express','inferred'))::int email_ok, count(*) FILTER (WHERE suppressed OR consent_basis IS NULL OR consent_basis = 'none')::int email_blocked FROM contacts`;
+  const meas = await channelOverview(sql);
   return html`${assets}${section('Channel connections', html`<div class="mk-channels">${ch.map((c) => { const ok = c.status === 'ok' && !c.paused; const st = c.paused ? 'paused' : c.status;
     return html`<article class="mk-channel" aria-label="${c.provider}"><header><h3>${c.provider}</h3>${badge(st)}</header>
       <dl class="mk-dl"><dt>Environment</dt><dd>${humanize(c.environment)}</dd><dt>Permissions</dt><dd>${c.scopes.join(', ') || '—'}</dd><dt>Credential</dt><dd>${c.secret_ref ? html`<code>${c.secret_ref}</code> ${ok ? '' : html`<span class="dim">(environment variable name)</span>`}` : 'None needed'}</dd><dt>Last success</dt><dd>${time(c.last_success_at)}</dd></dl>
       ${c.last_error ? callout(c.last_error, 'bad', 'alert') : ''}${c.status === 'not_configured' ? html`<p>${notConnected(c.next_action ?? 'Connect the account and set the credential.')}</p>` : c.next_action ? html`<p class="dim">${c.next_action}</p>` : ''}
-      ${c.status === 'not_configured' ? '' : form(s, `/integrations/${c.id}/${c.paused ? 'resume' : 'pause'}`, '', c.paused ? 'Resume' : 'Pause', '', { icon: c.paused ? 'play' : 'pause' })}</article>`; })}</div>${ch.length ? '' : emptyState('No marketing channels registered.')}`)}
+      ${(() => { const m = meas.find((x) => x.channel === (c.id === 'resend' ? 'email' : c.id === 'search-console' ? 'search' : 'social')); return m && m.state !== 'connected' ? html`<p class="dim">Analytics: not connected. Needed: ${m.requiredCredential}</p>` : m ? html`<p class="dim">Analytics connected${m.metrics.length ? '' : ', nothing reported yet'}.</p>` : ''; })()}${c.status === 'not_configured' ? '' : form(s, `/integrations/${c.id}/${c.paused ? 'resume' : 'pause'}`, '', c.paused ? 'Resume' : 'Pause', '', { icon: c.paused ? 'play' : 'pause' })}</article>`; })}</div>${ch.length ? '' : emptyState('No marketing channels registered.')}`)}
     ${section('Email reach by consent', html`<p><span class="num strong">${email_ok}</span> contacts can receive email (express or inferred consent, not suppressed). <span class="num strong">${email_blocked}</span> cannot (no consent recorded, or suppressed). Channel-specific posting limits (format, length, rate) are ${awaiting('not recorded per channel')}</p>`)}`;
 };
 
@@ -136,9 +140,11 @@ const analyticsTab = async (sql: Sql) => {
   const all = await loadItems(sql); const sent = all.filter((i) => i.state === 'sent');
   const weeks = Array.from({ length: 6 }, (_, n) => { const k = addDays(mondayOf(dayKey(new Date())), (n - 5) * 7); return { label: `Week of ${dlabel(k, { day: 'numeric', month: 'short' })}`, value: sent.filter((i) => { const d = dayKey(i.scheduled_for); return d >= k && d < addDays(k, 7); }).length }; });
   const src = await sql<{ source: string; n: number }[]>`SELECT source, count(*)::int n FROM contacts WHERE kind = 'salon' GROUP BY source ORDER BY n DESC LIMIT 8`;
-  const metric = (l: string, what: string) => kpi(l, html`<span class="pill t-muted">Awaiting backend</span>`, what);
-  return html`${assets}${callout('Reach, impressions, views and engagement are different measures and are never added together or shown as equivalents. None is recorded yet.', 'info', 'info')}
-    ${stats(kpi('Posts published', sent.length, 'Counted by the system when sent'), metric('Reach', 'Unique accounts. Needs a connected channel analytics feed.'), metric('Impressions', 'Times shown. Needs a connected channel analytics feed.'), metric('Engagement', 'Likes, replies, clicks. Needs a connected channel analytics feed.'), metric('Attributed outcomes', 'Needs tracked links and a lead-to-campaign record.'))}
+  const ch = await channelOverview(sql); const measured = (name: string) => { const vals = ch.filter((c) => c.state === 'connected').flatMap((c) => c.metrics.filter((m) => m.metric === name && m.value != null)); return vals.length ? vals.reduce((a, m) => a + (m.value ?? 0), 0) : null; };
+  const attr = await attributionSummary(sql); const attrN = attr.reduce((a, r) => a + r.n, 0); const attrTracked = attr.filter((r) => r.method !== 'self_reported').reduce((a, r) => a + r.n, 0);
+  const metric = (l: string, key: string, what: string) => { const v = measured(key); return kpi(l, v == null ? html`<span class="pill t-off">Not connected</span>` : v.toLocaleString('en-AU'), v == null ? what : 'Latest reported period per channel, as the provider measured it'); };
+  return html`${assets}${callout('Reach, impressions, views and engagement are different measures and are never added together or shown as equivalents. A measure with no connected provider shows Not connected, never zero.', 'info', 'info')}
+    ${stats(kpi('Posts published', sent.length, 'Counted by the system when sent'), metric('Reach', 'reach', 'Unique accounts. Needs a connected channel analytics account (see Channels).'), metric('Impressions', 'impressions', 'Times shown. Needs a connected channel analytics account.'), metric('Engagement', 'engagement', 'Likes, replies, clicks. Needs a connected channel analytics account.'), kpi('Attributed outcomes', attrN ? attrN : html`<span class="pill t-muted">None recorded</span>`, attrN ? `${attrTracked} with tracked evidence, ${attrN - attrTracked} self-reported` : 'Recorded with a method and evidence; none yet'))}
     ${section('Posts published per week', miniBars(weeks, String, 'Posts published per week') || emptyState('Not enough published posts to show a trend.'), 'Measured by this system; not audience reach')}
     ${section('Salon leads by recorded source', src.length ? table(src, [['Source', (r) => humanize(r.source)], ['Salons', (r) => r.n]]) : emptyState('No salon leads yet.'), 'Source as entered on the contact; not campaign attribution')}
     ${section('Limitations', html`<ul class="mk-lim"><li>Lead source is a free-text label, not proof a campaign caused the lead.</li><li>Spend comes from the campaign record, not from the ad platform.</li><li>No channel analytics feed is connected, so audience measures are unavailable rather than zero.</li></ul>`)}`;

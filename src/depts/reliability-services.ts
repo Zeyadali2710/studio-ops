@@ -1,5 +1,6 @@
 import type { Sql } from '../db.ts';
 import { html, raw, section, humanize, time, icon, type Raw } from '../ui.ts';
+import { probeSummaries } from '../svc/reliability.ts';
 
 /** Service health model. A service with no monitoring signal is `unknown`, never healthy. */
 export type SvcState = 'healthy' | 'degraded' | 'unavailable' | 'unknown';
@@ -20,7 +21,8 @@ const PRODUCT: Omit<Svc, 'state' | 'source' | 'detail' | 'at'>[] = [
 ];
 
 export async function loadServices(sql: Sql): Promise<Svc[]> {
-  const [hbs, prov, ints] = await Promise.all([
+  const [probes, hbs, prov, ints] = await Promise.all([
+    probeSummaries(sql),
     sql<{ component: string; at: Date; status: string }[]>`SELECT component, at, status FROM heartbeats ORDER BY component`,
     sql<{ provider: string; status: string; last_error: string | null; updated_at: Date }[]>`SELECT provider, status, last_error, updated_at FROM provider_health ORDER BY provider`,
     sql<{ id: string; provider: string; status: string; paused: boolean; last_error: string | null; last_success_at: Date | null }[]>`SELECT id, provider, status, paused, last_error, last_success_at FROM integrations ORDER BY id`,
@@ -31,6 +33,18 @@ export async function loadServices(sql: Sql): Promise<Svc[]> {
   for (const i of ints.filter((x) => x !== payInt)) out.push({ id: `int-${i.id}`, name: humanize(i.provider), group: 'Providers and integrations', dependsOn: [], ...intState(i) });
   for (const p of prov) out.push({ id: `prov-${p.provider}`, name: `AI provider: ${p.provider}`, group: 'Providers and integrations', dependsOn: [], state: p.status === 'ok' ? 'healthy' : p.status === 'limited' ? 'degraded' : p.status === 'down' ? 'unavailable' : 'unknown', source: 'Provider health record', detail: p.last_error ?? (p.status === 'ok' ? 'No errors recorded.' : humanize(p.status)), at: p.updated_at });
   for (const h of hbs) out.push({ id: `hb-${h.component}`, name: humanize(h.component.replace(/[:.]/g, ' ')), group: 'Studio Ops', dependsOn: [], state: !ageOk(h.at) ? 'unavailable' : h.status === 'ok' ? 'healthy' : 'degraded', source: 'Heartbeat', detail: ageOk(h.at) ? `Status ${h.status}` : 'No heartbeat in the last 15 minutes.', at: h.at });
+  // Real probe samples override a declared service's state. A probe that stopped reporting (3 missed intervals) is unknown, never healthy.
+  for (const v of out) {
+    const ps = probes.filter((p) => p.serviceId === v.id && p.enabled && p.lastAt);
+    if (!ps.length) continue;
+    const fresh = ps.filter((p) => Date.now() - new Date(p.lastAt!).getTime() < 3 * p.intervalS * 1000);
+    v.at = new Date(Math.max(...ps.map((p) => +new Date(p.lastAt!))));
+    v.source = 'Probe samples';
+    if (!fresh.length) { v.state = 'unknown'; v.detail = 'The probe has not reported recently, so the state is not known.'; continue; }
+    const down = fresh.filter((p) => !p.lastUp);
+    v.state = down.length === fresh.length ? 'unavailable' : down.length ? 'degraded' : 'healthy';
+    v.detail = down.length ? `${down.map((p) => p.name).join(', ')} failed its latest probe.` : 'Latest probe passed.';
+  }
   return out;
 }
 function intState(i: { status: string; paused: boolean; last_error: string | null; last_success_at: Date | null }): Pick<Svc, 'state' | 'source' | 'detail' | 'at'> {

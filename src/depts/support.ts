@@ -2,6 +2,8 @@ import type { DeptModule } from './types.ts';
 import type { Sql } from '../db.ts';
 import type { Session } from '../auth.ts';
 import { html, raw, section, kpi, stats, table, badge, icon, avatar, emptyState, callout, inspectLink, humanize, time, plural, roleTitle, deptName, meter, type Raw } from '../ui.ts';
+import { slaReport, csatSummary, articleStats } from '../svc/support.ts';
+import { notice, bform, field, hidden, sel } from '../svc/b-ui.ts';
 import { awaiting, assets, casesOfKind, firstReplies, median, dur, isLate, days, dayKey, volumeChart, type CxCase } from './support-data.ts';
 
 const BASE = '/departments/support';
@@ -22,14 +24,15 @@ function metrics(cases: CxCase[], replies: Map<string, Date>) {
   return { open, late: open.filter(isLate), frt, res };
 }
 
-function kpis(cases: CxCase[], replies: Map<string, Date>): Raw {
+type Csat = Awaited<ReturnType<typeof csatSummary>>;
+function kpis(cases: CxCase[], replies: Map<string, Date>, csat: Csat): Raw {
   const m = metrics(cases, replies);
   return stats(
     kpi('Open', m.open.length, `of ${plural(cases.length, 'case')} on record`),
     kpi('Overdue', m.late.length, m.open.length ? `of ${m.open.length} open, past deadline` : 'nothing open', m.late.length ? 'bad' : ''),
     kpi('First response', m.frt.length ? dur(median(m.frt)) : '—', m.frt.length ? `median, ${plural(m.frt.length, 'case')} replied` : 'no replies recorded yet'),
     kpi('Resolution', m.res.length ? dur(median(m.res)) : '—', m.res.length ? `median, ${plural(m.res.length, 'closed case')}` : 'no closed cases yet'),
-    kpi('Satisfaction', raw('<span class="pill t-muted">Awaiting backend</span>'), 'no customer rating is collected'));
+    kpi('Satisfaction', csat.responses ? `${csat.average} / 5` : raw('<span class="pill t-muted">No ratings yet</span>'), csat.responses ? `average of ${plural(csat.responses, 'recorded rating')}; ${Math.round((csat.satisfiedShare ?? 0) * 100)}% scored 4 or 5` : 'ratings are recorded by hand; the survey link channel is not connected'));
 }
 
 function list(cases: CxCase[], sel: string | undefined, founder: boolean, base: string): Raw {
@@ -44,6 +47,7 @@ async function context(sql: Sql, s: Session, c: CxCase, replyAt: Date | undefine
   const kidIds = hand.map((h) => h.child_case).filter((x): x is string => !!x);
   const kids = await sql<{ id: string; title: string; status: string; department: string; kind: string; sensitivity: string }[]>`SELECT id, title, status, department, kind, sensitivity FROM cases WHERE id = ANY(${kidIds}) OR parent_id = ${c.id}`;
   const rel = await sql<{ id: string; status: string; environment: string; case_id: string }[]>`SELECT id, status, environment, case_id FROM releases WHERE case_id = ANY(${kids.map((k) => k.id)})`;
+  const [rating] = await sql<{ score: number; comment: string }[]>`SELECT score, comment FROM csat_responses WHERE case_id = ${c.id}`;
   return html`<aside class="cx-context" aria-label="Customer and case context">
     <section><h3>Case</h3><dl class="cx-dl"><dt>Status</dt><dd>${badge(c.status)} ${badge(c.severity)}</dd><dt>Topic</dt><dd>${topic(c)}</dd><dt>Opened</dt><dd>${time(c.created_at)}</dd>
       <dt>Assigned agent</dt><dd class="cx-agent">${avatar(c.owner, 24)}<span>${roleTitle(c.owner)}</span></dd>
@@ -55,6 +59,7 @@ async function context(sql: Sql, s: Session, c: CxCase, replyAt: Date | undefine
         ${rel.filter((r) => r.case_id === k.id).map((r) => html`<p class="dim"><a href="/releases">Release ${r.id.slice(0, 8)}</a> · ${humanize(r.environment)} ${badge(r.status)}</p>`)}</li>`)}</ol>`
       : hand.length ? html`<p class="dim">Handoffs proposed, none accepted yet.</p>` : emptyState('No linked work.')}
       ${hand.length ? html`<ul class="cx-hand">${hand.map((h) => html`<li>${deptName(h.to_dept)} · ${humanize(h.kind)} ${badge(h.status)} <span class="dim">due ${time(h.deadline)}</span></li>`)}</ul>` : ''}</section>
+    <section><h3>Satisfaction</h3>${rating ? html`<p><strong>${rating.score} / 5</strong> <span class="dim">${founder && rating.comment ? rating.comment : ''}</span></p>` : c.closed_at && founder ? bform(s, 'support/csat', html`${hidden('caseId', c.id)}${field('Rating given by the customer', sel('score', [['5', '5 (very satisfied)'], ['4', '4'], ['3', '3'], ['2', '2'], ['1', '1 (very dissatisfied)']]))}${field('Comment', html`<input name="comment" maxlength="2000">`)}`, 'Record rating', { key: false }) : html`<p class="dim">${c.closed_at ? 'No rating recorded.' : 'Rating can be recorded once the case is closed.'}</p>`}</section>
     <section><h3>Customer</h3><p class="dim">Identity and contact stay in the case record; no customer profile or history is stored beyond it.</p></section></aside>`;
 }
 
@@ -106,10 +111,31 @@ function intake(s: Session): Raw | '' {
       <label class="field"><span>Customer message</span><textarea name="message" required rows="4" placeholder="Paste the customer's message"></textarea></label><div><button class="btn btn-primary">Open case</button></div></form>`, 'Opens a support case and triages it');
 }
 
+const stateWord: Record<string, string> = { no_policy: 'No policy', on_track: 'On track', at_risk: 'At risk', breached: 'Breached', met: 'Met' };
+async function slaSection(sql: Sql, s: Session): Promise<Raw> {
+  const r = await slaReport(sql, { userId: s.userId, role: s.role });
+  const mins = (m: number) => m % 60 === 0 ? `${m / 60}h` : `${m}m`;
+  return section('Ticket SLA by severity', html`<p class="hint">Targets you set per severity. A ticket is measured from the time it was opened to its first recorded reply (and to closing). No policy is assumed: severities without one show "No policy".</p>
+    ${r.policies.length ? table(r.policies, [['Severity', (p) => badge(p.severity)], ['First reply within', (p) => mins(p.first_response_minutes)], ['Resolved within', (p) => mins(p.resolution_minutes)]], '', 'num dense') : html`<p class="dim">No records yet. Set a target below.</p>`}
+    ${r.rows.length ? html`<dl class="cx-dl">${(['met', 'on_track', 'at_risk', 'breached', 'no_policy'] as const).map((k) => html`<dt>First reply: ${stateWord[k]}</dt><dd>${r.firstResponse[k]}</dd>`)}${(['met', 'on_track', 'at_risk', 'breached', 'no_policy'] as const).map((k) => html`<dt>Resolution: ${stateWord[k]}</dt><dd>${r.resolution[k]}</dd>`)}</dl><p class="hint">Across ${plural(r.rows.length, 'support ticket')}. A closed ticket with no recorded reply is not judged on first reply.</p>` : ''}
+    ${s.role === 'founder' ? bform(s, 'support/sla-policy', html`<div class="action-row">${field('Severity', sel('severity', [['P0', 'P0'], ['P1', 'P1'], ['P2', 'P2'], ['P3', 'P3']]))}${field('First reply, minutes', html`<input name="firstResponseMinutes" type="number" min="1" required>`)}${field('Resolution, minutes', html`<input name="resolutionMinutes" type="number" min="1" required>`)}</div>`, 'Save target', { key: false }) : ''}`, 'From recorded cases and replies', { id: 'cx-sla' });
+}
+async function csatSection(sql: Sql, s: Session): Promise<Raw> {
+  const c = await csatSummary(sql, { userId: s.userId, role: s.role });
+  return section('Customer satisfaction', c.responses ? html`<p class="lede"><strong>${c.average} / 5</strong> <span>${plural(c.responses, 'recorded rating')}</span></p>${table(c.distribution, [['Score', (d) => d.score], ['Ratings', (d) => d.count]], '', 'num dense')}<p class="hint">${c.basis}.</p>${c.recent.some((r) => r.comment) ? html`<ul class="plain">${c.recent.filter((r) => r.comment).map((r) => html`<li>${r.score}/5 · ${r.comment}</li>`)}</ul>` : ''}` : html`<p class="dim">No records yet. Record a rating from a closed case in the Inbox. Sending surveys to customers is not connected.</p>`, 'Comments are customer text: founder only', { id: 'cx-csat' });
+}
+async function articleSection(sql: Sql, s: Session, slugs: string[]): Promise<Raw> {
+  const st = await articleStats(sql, { userId: s.userId, role: s.role }, 30);
+  return section('Article performance', html`${st.length ? table(st, [['Article', (r) => r.slug], ['Views', (r) => r.views], ['Helpful', (r) => r.helpful], ['Not helpful', (r) => r.unhelpful], ['Helpful share', (r) => r.helpfulShare == null ? '—' : `${Math.round(r.helpfulShare * 100)}%`], ['Deflections', (r) => r.deflections]], '', 'num dense') : html`<p class="dim">No records yet. Statistics are entered per article and day; nothing collects them from the customer apps yet.</p>`}
+    <p class="hint">Last 30 days, as reported. A deflection is a help view that ended without a ticket, as counted by whatever supplies the numbers.</p>
+    ${s.role === 'founder' && slugs.length ? bform(s, 'support/article-stats', html`<div class="action-row">${field('Article', sel('slug', slugs.map((x) => [x, x])))}${field('Day', html`<input name="day" type="date" required value="${new Date().toISOString().slice(0, 10)}">`)}</div><div class="action-row">${field('Views', html`<input name="views" type="number" min="0" required>`)}${field('Helpful', html`<input name="helpful" type="number" min="0" value="0">`)}${field('Not helpful', html`<input name="unhelpful" type="number" min="0" value="0">`)}${field('Deflections', html`<input name="deflections" type="number" min="0" value="0">`)}</div>`, 'Save day totals', { key: false }) : ''}`, 'Last 30 days', { id: 'cx-articles' });
+}
+
 export const dept: DeptModule = {
   overview: async (sql, s) => {
     const { cases, replies } = await load(sql);
-    return html`${assets('support', true)}<div class="stack-4" data-region="dept-overview">${kpis(cases, replies)}
+    const csat = await csatSummary(sql, { userId: s.userId, role: s.role });
+    return html`${assets('support', true)}<div class="stack-4" data-region="dept-overview">${kpis(cases, replies, csat)}
       ${section('Help desk', await helpdesk(sql, s, {}, `${BASE}?tab=inbox&`, cases, replies), html`<a href="${BASE}?tab=inbox">Open inbox</a>`, { cls: 'cx-desk-panel' })}
       <div class="cx-pair">${section('Volume and first replies', volume(cases, replies), 'Last 14 days, from recorded cases and replies')}${section('Categories', categories(cases), 'Triage category, all recorded cases')}</div></div>`;
   },
@@ -150,14 +176,15 @@ export const dept: DeptModule = {
         ['Median resolution time', m.res.length ? dur(median(m.res)) : '—', 'Case opened to case closed', `${m.res.length} closed cases`],
         ['Closed before deadline', pct(met, withDeadline.length), 'Closed cases that closed on or before their deadline', `${met} of ${withDeadline.length} closed cases with a deadline`],
         ['Overdue now', m.late.length, 'Open cases past their deadline', `${m.open.length} open cases`]];
-      return html`${assets('support')}<div class="stack-4">${section('Service quality', table(rows, [['Measure', (r) => html`<span class="strong">${r[0]}</span>`], ['Value', (r) => html`<span class="num">${r[1]}</span>`], ['Definition', (r) => r[2]], ['Denominator', (r) => r[3]]]), 'Computed from recorded cases and replies; a dash means nothing measured yet')}
-        ${section('Not measured', html`<ul class="cx-gaps"><li><strong>Customer satisfaction</strong> ${awaiting('No rating or survey is collected from customers.')}</li><li><strong>Ticket SLA by priority</strong> ${awaiting('Only one intake deadline is recorded, not a per-priority policy.')}</li><li><strong>Reopen rate</strong> ${awaiting('Reopenings are not tracked as a separate event.')}</li></ul>`)}</div>`;
+      return html`${assets('support')}<div class="stack-4">${notice(q)}${section('Service quality', table(rows, [['Measure', (r) => html`<span class="strong">${r[0]}</span>`], ['Value', (r) => html`<span class="num">${r[1]}</span>`], ['Definition', (r) => r[2]], ['Denominator', (r) => r[3]]]), 'Computed from recorded cases and replies; a dash means nothing measured yet')}
+        ${await slaSection(sql, s)}${await csatSection(sql, s)}
+        ${section('Not measured', html`<ul class="cx-gaps"><li><strong>Reopen rate</strong> ${awaiting('Reopenings are not tracked as a separate event.')}</li><li><strong>Customer survey sending</strong> ${awaiting('Ratings are recorded by hand. Sending a survey link needs an outbound email sender with signed rating links.')}</li></ul>`)}</div>`;
     }
     if (slug === 'help-content') {
       const kb = await sql<{ slug: string; title: string; kind: string; approved_by: string | null; checked_at: Date; review_days: number }[]>`SELECT DISTINCT ON (slug) slug, title, kind, approved_by, checked_at, review_days FROM knowledge WHERE kind IN ('article','template') AND status = 'approved' ORDER BY slug, version DESC`;
       const stale = (k: { checked_at: Date; review_days: number }) => Date.now() - +new Date(k.checked_at) > k.review_days * 86400000;
       return html`${assets('support')}<div class="stack-4">${section('Approved customer-facing content', table(kb, [['Title', (k) => html`<a href="/knowledge" class="strong">${k.title}</a><div class="dim">${k.slug}</div>`], ['Type', (k) => humanize(k.kind)], ['Approved by', (k) => k.approved_by ?? '—'], ['Last checked', (k) => html`${time(k.checked_at)} ${stale(k) ? html`<span class="pill t-warn">Review due</span>` : ''}`]], 'No approved articles or templates.'), 'Only approved versions are shown; drafts and retired content are excluded')}
-        ${section('Article performance', html`<p>${awaiting('Views, deflections and helpfulness are not recorded.')}</p>`)}</div>`;
+        ${notice(q)}${await articleSection(sql, s, kb.map((k) => k.slug))}</div>`;
     }
     return null;
   },

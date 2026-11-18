@@ -2,9 +2,12 @@ import type { DeptModule } from './types.ts';
 import type { Sql } from '../db.ts';
 import { html, raw, section, kpi, stats, table, badge, emptyState, inspectLink, sourceRecord, humanize, time, avatar, roleTitle, plural, short, type Raw } from '../ui.ts';
 import { loadServices, serviceMap, statePill, RAW_ASSETS, type Svc } from './reliability-services.ts';
+import { probeSummaries, listMaintenance, latestBackups, listRestoreExercises, listRunbooks } from '../svc/reliability.ts';
+import type { ProbeSummary } from '../contracts/reliability.ts';
 
 type Q = Record<string, string | undefined>;
-const awaiting = (what: string) => html`<div class="empty" data-state="awaiting_backend"><p><span class="pill t-muted">Awaiting backend</span></p><p>${what}</p></div>`;
+const probeLine = (p: ProbeSummary | undefined) => p && p.samples24h ? html`${p.uptimePct24h}% up${p.avgLatencyMs24h === null ? '' : html`, ${p.avgLatencyMs24h} ms average`} <span class="dim">(24 h, ${p.samples24h} samples)</span>` : html`<span class="dim">No probe samples recorded</span>`;
+const mb = (n: number | null) => n === null ? '-' : `${(n / 1048576).toFixed(1)} MB`;
 const caseLink = (id: string | null, title?: string | null) => id ? inspectLink(`/work/${id}`, title ?? short(id)) : html`<span class="dim">—</span>`;
 const wrap = (body: unknown) => html`${RAW_ASSETS}<div class="rel stack-4">${body}</div>`;
 const chips = (base: string, key: string, cur: string | undefined, opts: [string, string][], label: string) => html`<nav class="rel-filters" aria-label="${label}">${opts.map(([v, l]) => html`<a class="chip-link" href="${base}${v ? `&${key}=${encodeURIComponent(v)}` : ''}" ${(cur ?? '') === v ? raw('aria-current="true"') : ''}>${l}</a>`)}</nav>`;
@@ -19,7 +22,7 @@ const drills = (sql: Sql) => sql<{ id: string; status: string; result: any; fini
 
 export const dept: DeptModule = {
   async overview(sql) {
-    const [svcs, open, ag, dr, ev] = await Promise.all([loadServices(sql), incSql(sql, true, null, 20), agents(sql), drills(sql),
+    const [svcs, open, ag, dr, probes, maint, ev] = await Promise.all([loadServices(sql), incSql(sql, true, null, 20), agents(sql), drills(sql), probeSummaries(sql), listMaintenance(sql, 10),
       sql<{ at: Date; action: string; result: string; case_id: string | null }[]>`SELECT at, action, result, case_id FROM audit WHERE action LIKE 'reliability.%' OR action IN ('emergency.notify','handoff.escalated','tool.integration.pause') ORDER BY at DESC LIMIT 6`]);
     const monitored = svcs.filter((s) => s.state !== 'unknown'); const bad = svcs.filter((s) => s.state === 'degraded' || s.state === 'unavailable');
     const lastDrill = dr.find((d) => d.status === 'succeeded' || d.status === 'failed');
@@ -30,21 +33,21 @@ export const dept: DeptModule = {
       kpi('Open incidents', open.length, open.length ? 'See the rail' : 'None open', open.length ? 'bad' : ''),
       kpi('Degraded or down', bad.length, 'Among monitored services', bad.length ? 'warn' : ''),
       kpi('Last restore drill', lastDrill ? badge(lastDrill.status) : html`<span class="pill t-muted">None yet</span>`, lastDrill ? time(lastDrill.finished_at ?? lastDrill.created_at) : 'Quarterly drill not run'),
-      kpi('Uptime, latency, errors', html`<span class="pill t-muted">Awaiting backend</span>`, 'No request metrics are recorded'),
+      kpi('Probe uptime, 24 h', probes.some((p) => p.samples24h) ? `${(probes.reduce((a, p) => a + (p.uptimePct24h ?? 0) * p.samples24h, 0) / probes.reduce((a, p) => a + p.samples24h, 0)).toFixed(2)}%` : html`<span class="pill t-muted">No samples</span>`, probes.length ? `${plural(probes.length, 'probe')} declared` : 'No probes declared yet'),
     )}
     <div class="rel-split"><div class="stack-4 rel-main">${serviceMap(svcs)}
       ${section('Recent service events', ev.length ? table(ev, [['When', (e) => time(e.at)], ['Event', (e) => humanize(e.action)], ['Result', (e) => badge(e.result)], ['Incident', (e) => caseLink(e.case_id)]]) : emptyState('No reliability events recorded yet.'))}
       ${section('Reliability agents', roster(ag), html`<a href="/departments/reliability?tab=advisor">Ask the advisor</a>`)}
-      ${section('Scheduled maintenance', awaiting('Maintenance windows are not recorded.'))}</div>${rail}</div>`);
+      ${section('Scheduled maintenance', table(maint, [['Window', (m) => m.title], ['Service', (m) => m.service_id ?? 'All'], ['Starts', (m) => time(m.starts_at)], ['Ends', (m) => time(m.ends_at)], ['Status', (m) => badge(m.status)]], 'No maintenance windows scheduled.'))}</div>${rail}</div>`);
   },
 
   async tab(sql, _s, slug, q: Q): Promise<Raw | null> {
     const base = '/departments/reliability?tab=' + slug;
     if (slug === 'services') {
-      const [all, rels] = await Promise.all([loadServices(sql), sql<{ target: string; status: string; created_at: Date }[]>`SELECT DISTINCT ON (target) target, status, created_at FROM releases ORDER BY target, created_at DESC`]);
+      const [all, probes, rels] = await Promise.all([loadServices(sql), probeSummaries(sql), sql<{ target: string; status: string; created_at: Date }[]>`SELECT DISTINCT ON (target) target, status, created_at FROM releases ORDER BY target, created_at DESC`]);
       const f = q.state; const shown = f ? all.filter((s) => s.state === f) : all;
       const card = (v: Svc) => { const r = v.target ? rels.find((x) => x.target === v.target) : undefined; return html`<article class="rel-card"><header><h3>${v.name}</h3>${statePill(v.state)}</header><p class="dim">${v.group} · ${v.source}</p><p>${v.detail}</p>
-        <dl class="rel-facts"><div><dt>Last signal</dt><dd>${time(v.at)}</dd></div><div><dt>Depends on</dt><dd>${v.dependsOn.map((d) => all.find((s) => s.id === d)?.name ?? d).join(', ') || '—'}</dd></div><div><dt>Last deployment</dt><dd>${r ? html`${badge(r.status)} ${time(r.created_at)}` : v.target ? html`<span class="dim">None recorded</span>` : html`<span class="dim">n/a</span>`}</dd></div><div><dt>Request rate, latency, errors</dt><dd><span class="pill t-muted">Awaiting backend</span></dd></div></dl></article>`; };
+        <dl class="rel-facts"><div><dt>Last signal</dt><dd>${time(v.at)}</dd></div><div><dt>Depends on</dt><dd>${v.dependsOn.map((d) => all.find((s) => s.id === d)?.name ?? d).join(', ') || '—'}</dd></div><div><dt>Last deployment</dt><dd>${r ? html`${badge(r.status)} ${time(r.created_at)}` : v.target ? html`<span class="dim">None recorded</span>` : html`<span class="dim">n/a</span>`}</dd></div><div><dt>Probe uptime and latency</dt><dd>${probeLine(probes.find((p) => p.serviceId === v.id))}</dd></div></dl></article>`; };
       return wrap(html`${chips(base, 'state', f, [['', 'All'], ['healthy', 'Operational'], ['degraded', 'Degraded'], ['unavailable', 'Unavailable'], ['unknown', 'Not monitored']], 'Filter by state')}
         ${shown.length ? html`<div class="rel-cards">${shown.map(card)}</div>` : emptyState('No services match.')}`);
     }
@@ -57,24 +60,26 @@ export const dept: DeptModule = {
         ${st === 'open' ? '' : section('Archive', table(archive, [['Severity', (i) => badge(i.severity)], ['Incident', (i) => caseLink(i.id, i.title)], ['Detected', (i) => time(i.created_at)], ['Closed', (i) => time(i.closed_at)], ['Recovery evidence', (i) => i.data.recovery ? sourceRecord(i.data.recovery, 'View') : html`<span class="dim">None</span>`]], 'No closed incidents match.'))}`);
     }
     if (slug === 'performance') {
-      const [all, runs] = await Promise.all([loadServices(sql), sql<{ outcome: string | null; n: number }[]>`SELECT outcome, count(*)::int AS n FROM runs WHERE started_at > now() - interval '7 days' GROUP BY outcome ORDER BY n DESC`]);
+      const [all, probes, runs] = await Promise.all([loadServices(sql), probeSummaries(sql), sql<{ outcome: string | null; n: number }[]>`SELECT outcome, count(*)::int AS n FROM runs WHERE started_at > now() - interval '7 days' GROUP BY outcome ORDER BY n DESC`]);
       const mon = all.filter((s) => s.state !== 'unknown').length;
-      return wrap(html`${stats(kpi('Monitoring coverage', `${mon} of ${all.length}`, 'Services with any health signal', mon < all.length ? 'warn' : ''), kpi('Latency, errors, volume', html`<span class="pill t-muted">Awaiting backend</span>`, 'Time series are not collected'))}
-        ${section('Latency, error rate and request volume', awaiting('No request metrics, alert thresholds or anomaly detection exist yet. Charts will appear here once a metrics source is connected.'))}
+      return wrap(html`${stats(kpi('Monitoring coverage', `${mon} of ${all.length}`, 'Services with any health signal', mon < all.length ? 'warn' : ''), kpi('Probes declared', probes.length, probes.length ? `${probes.filter((p) => p.samples24h).length} reported in the last 24 h` : 'None declared', probes.length ? '' : 'warn'))}
+        ${section('Probe uptime and latency, last 24 hours', table(probes, [['Service', (p) => all.find((v) => v.id === p.serviceId)?.name ?? p.serviceId], ['Probe', (p) => `${p.name} (${p.kind})`], ['Latest', (p) => p.lastAt ? html`${p.lastUp ? badge('ok') : badge('failed')} ${time(p.lastAt)}` : html`<span class="dim">No samples</span>`], ['Uptime', (p) => p.uptimePct24h === null ? '-' : `${p.uptimePct24h}%`], ['Avg latency', (p) => p.avgLatencyMs24h === null ? '-' : `${p.avgLatencyMs24h} ms`], ['Samples', (p) => p.samples24h]], 'No probes declared. Samples need an external prober pointed at a declared probe target.'), 'Request-rate and error-rate metrics are not collected')}
         ${section('AI worker runs, last 7 days', table(runs, [['Outcome', (r) => r.outcome ? badge(r.outcome) : 'Running'], ['Runs', (r) => r.n]], 'No runs in the last 7 days.'), 'Not product performance: the AI workforce only')}
         ${section('Signals by service', table(all, [['Service', (v) => v.name], ['State', (v) => statePill(v.state)], ['Source', (v) => v.source], ['Last signal', (v) => time(v.at)]]))}`);
     }
-    if (slug === 'backups-recovery') {
-      const [dr, sched] = await Promise.all([drills(sql), sql<{ id: string; workflow: string; cadence: string; enabled: boolean; next_run_at: Date | null; last_run_at: Date | null; last_result: string | null }[]>`SELECT id, workflow, cadence, enabled, next_run_at, last_run_at, last_result FROM schedules WHERE department = 'reliability' ORDER BY id`]);
+    if (slug === 'backups-and-recovery') {
+      const [dr, bk, ex, sched] = await Promise.all([drills(sql), latestBackups(sql), listRestoreExercises(sql), sql<{ id: string; workflow: string; cadence: string; enabled: boolean; next_run_at: Date | null; last_run_at: Date | null; last_result: string | null }[]>`SELECT id, workflow, cadence, enabled, next_run_at, last_run_at, last_result FROM schedules WHERE department = 'reliability' ORDER BY id`]);
       return wrap(html`${section('Restore drills', table(dr, [['Result', (d) => badge(d.status)], ['Started', (d) => time(d.created_at)], ['Finished', (d) => time(d.finished_at)], ['Evidence', (d) => d.result ? sourceRecord(d.result, 'View') : html`<span class="dim">None</span>`]], 'No restore drill has run yet.'))}
         ${section('Recovery schedules', table(sched, [['Schedule', (x) => humanize(x.workflow)], ['Cadence', (x) => x.cadence], ['Enabled', (x) => x.enabled ? 'Yes' : html`<span class="pill t-muted">Paused</span>`], ['Last run', (x) => time(x.last_run_at)], ['Next run', (x) => time(x.next_run_at)], ['Last result', (x) => x.last_result ?? '—']], 'No reliability schedules.'))}
-        ${section('Backup inventory and recovery targets', awaiting('Backup snapshots, retention and recovery time and point objectives are not recorded.'))}`);
+        ${section('Backup inventory and recovery targets', table(bk, [['System', (b) => b.system], ['Latest backup', (b) => html`${badge(b.status)} ${time(b.takenAt)}`], ['Size', (b) => mb(b.sizeBytes)], ['Location', (b) => b.location], ['Retained until', (b) => time(b.retainUntil)], ['Recovery time target', (b) => b.rtoMinutes === null ? '-' : `${b.rtoMinutes} min`], ['Recovery point target', (b) => b.rpoMinutes === null ? '-' : `${b.rpoMinutes} min`]], 'No backups recorded yet. Nothing here proves a backup exists.'))}
+        ${section('Restore exercises', table(ex, [['Result', (e) => badge(e.status)], ['System', (e) => e.system ?? '-'], ['Started', (e) => time(e.started_at)], ['Finished', (e) => time(e.finished_at)], ['Recovery time', (e) => e.rto_actual_ms === null ? '-' : `${Math.round(Number(e.rto_actual_ms) / 1000)} s`]], 'No restore exercises recorded.'))}`);
     }
     if (slug === 'runbooks') {
-      const [docs, acts] = await Promise.all([
+      const [books, docs, acts] = await Promise.all([listRunbooks(sql),
         sql<{ slug: string; title: string; version: number; checked_at: Date }[]>`SELECT DISTINCT ON (slug) slug, title, version, checked_at FROM knowledge WHERE status = 'approved' AND (slug ILIKE '%runbook%' OR title ILIKE '%runbook%') ORDER BY slug, version DESC`,
         sql<{ at: Date; action: string; result: string; case_id: string | null }[]>`SELECT at, action, result, case_id FROM audit WHERE action IN ('emergency.notify','handoff.escalated','tool.campaign.pause','tool.integration.pause') ORDER BY at DESC LIMIT 15`]);
-      return wrap(html`${section('Runbooks', docs.length ? table(docs, [['Runbook', (d) => d.title], ['Version', (d) => d.version], ['Last checked', (d) => time(d.checked_at)]]) : html`<div class="empty"><p><span class="pill t-muted">Awaiting backend</span></p><p>No runbook documents exist in the knowledge library. Add articles titled "runbook" and they appear here.</p></div>`)}
+      return wrap(html`${section('Runbooks', table(books, [['Runbook', (r) => r.title], ['Service', (r) => r.service_id ?? '-'], ['Steps', (r) => r.steps.length], ['Risk', (r) => badge(r.risk)], ['Version', (r) => r.version], ['Last reviewed', (r) => time(r.reviewed_at)], ['Last run request', (r) => time(r.last_request)]], 'No runbooks recorded yet.'), 'Run requests open a founder decision; nothing runs automatically')}
+        ${section('Runbook articles in the knowledge library', docs.length ? table(docs, [['Runbook', (d) => d.title], ['Version', (d) => d.version], ['Last checked', (d) => time(d.checked_at)]]) : emptyState('No runbook articles in the knowledge library.'))}
         ${section('Automated recovery actions taken', table(acts, [['When', (a) => time(a.at)], ['Action', (a) => humanize(a.action)], ['Result', (a) => badge(a.result)], ['Incident', (a) => caseLink(a.case_id)]], 'No automated recovery action has run.'))}`);
     }
     return null;

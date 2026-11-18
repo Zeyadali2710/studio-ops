@@ -9,6 +9,7 @@ import { canOpen } from './auth.ts';
 import { ICONS } from './icons.ts';
 import { DEPARTMENTS, ROLES } from './org.ts';
 import { NAV, tabsOf, isActive, type NavItem } from './nav.ts';
+import { demoEnabled } from './demo-adapter/index.ts';
 
 export class Raw { s: string; constructor(s: string) { this.s = s; } toString() { return this.s; } }
 export const raw = (s: string) => new Raw(s);
@@ -19,7 +20,7 @@ export function html(strings: TemplateStringsArray, ...vals: unknown[]): Raw {
 }
 
 /** Bump when public/ assets change so browsers refetch them. */
-export const ASSET_VERSION = '20261118g';
+export const ASSET_VERSION = '20261118h';
 
 export const money = (cents: number | null | undefined) => cents == null ? '—' : `A$${(Number(cents) / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 export function ago(d: Date | string | null | undefined): string {
@@ -209,15 +210,17 @@ export function layout(title: string, s: Session | null, path: string, body: unk
   <button type="button" class="icon-btn menu-btn" data-menu aria-controls="rail" aria-expanded="false" aria-label="Open navigation">${icon('menu')}</button>
   ${active ? html`<span class="section-name">${active.label}</span>` : ''}
   <div class="topbar-actions">
+    ${demoEnabled() ? html`<span id="env-slot" class="env-badge" title="Synthetic fixture data. Nothing on this screen is real company data.">Demonstration data</span>` : ''}
     <span id="live" class="live" data-state="connecting" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span class="live-text">Connecting</span></span>
-    <a class="icon-btn attention-btn${o.attention ? ' has' : ''}" href="/attention" aria-label="${o.attention ? `${plural(o.attention, 'item')} need you` : 'Nothing needs you'}" title="${o.attention ? `${plural(o.attention, 'item')} need you` : 'Nothing needs you'}">${icon('bell')}${o.attention ? html`<span class="count" aria-hidden="true">${o.attention}</span>` : ''}</a>
+    <span class="notify-wrap"><a class="icon-btn attention-btn${o.attention ? ' has' : ''}" href="/attention" ${canOpen(s.role, '/attention') ? raw('data-notify aria-haspopup="true" aria-expanded="false" aria-controls="notify"') : ''} aria-label="${o.attention ? `${plural(o.attention, 'item')} need you` : 'Nothing needs you'}" title="${o.attention ? `${plural(o.attention, 'item')} need you` : 'Nothing needs you'}">${icon('bell')}${o.attention ? html`<span class="count" aria-hidden="true">${o.attention}</span>` : ''}</a>
+      ${canOpen(s.role, '/attention') ? html`<div id="notify" class="popover" role="region" aria-label="Needs your attention" hidden><p class="popover-empty" data-notify-body>Loading…</p><a class="popover-all" href="/attention">Open everything that needs you</a></div>`: ''}</span>
     <button type="button" class="icon-btn search-btn" data-cmdk aria-haspopup="dialog" aria-label="Search or jump to">${icon('search')}</button>
     <button type="button" class="icon-btn" data-theme-toggle aria-label="Theme: system">${icon('monitor', 'th-system')}${icon('sun', 'th-light')}${icon('moon', 'th-dark')}</button>
   </div>
 </header>
 <main id="main" class="${o.wide ? 'wide' : ''}" tabindex="-1">${pageHead(title, o)}${body}</main>
 </div></div>
-<aside id="inspector" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden><div class="drawer-head"><span id="drawer-title" class="drawer-title">Details</span><a class="btn btn-ghost btn-sm" data-drawer-full href="#">${icon('external')}Open full page</a><button type="button" class="icon-btn" data-drawer-close aria-label="Close details">${icon('x')}</button></div><div class="drawer-body" tabindex="-1"></div></aside>
+<aside id="inspector" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden><div class="drawer-head"><span id="drawer-title" class="drawer-title">Details</span><button type="button" class="icon-btn drawer-wide-btn" data-drawer-wide aria-pressed="false" aria-label="Expand to reading width" title="Expand to reading width"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button><a class="btn btn-ghost btn-sm" data-drawer-full href="#">${icon('external')}Open full page</a><button type="button" class="icon-btn" data-drawer-close aria-label="Close details">${icon('x')}</button></div><div class="drawer-body" tabindex="-1"></div></aside>
 <dialog id="confirm" class="dialog" aria-labelledby="confirm-title"><form method="dialog"><h2 id="confirm-title">Confirm</h2><p id="confirm-text"></p><div class="dialog-actions"><button value="cancel" class="btn">Cancel</button><button value="ok" class="btn btn-primary" id="confirm-ok">Confirm</button></div></form></dialog>
 <dialog id="cmdk" class="dialog cmdk" aria-label="Command menu"><div class="cmdk-input">${icon('search')}<input type="text" role="combobox" aria-expanded="true" aria-controls="cmdk-list" aria-autocomplete="list" placeholder="Search pages, agents, cases, decisions" autocomplete="off" spellcheck="false"><kbd>esc</kbd></div><ul id="cmdk-list" role="listbox"></ul><p class="cmdk-foot"><kbd>↑</kbd><kbd>↓</kbd> to move · <kbd>↵</kbd> to open · menu actions only navigate</p></dialog>
 <div id="toasts" class="toasts" role="status" aria-live="polite">${o.flash ? html`<div class="toast">${icon('check')}<span>${o.flash}</span></div>` : ''}</div>
