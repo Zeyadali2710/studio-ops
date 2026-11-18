@@ -8,6 +8,7 @@ import type { Session } from './auth.ts';
 import { canOpen } from './auth.ts';
 import { ICONS } from './icons.ts';
 import { DEPARTMENTS, ROLES } from './org.ts';
+import { NAV, tabsOf, isActive, type NavItem } from './nav.ts';
 
 export class Raw { s: string; constructor(s: string) { this.s = s; } toString() { return this.s; } }
 export const raw = (s: string) => new Raw(s);
@@ -18,7 +19,7 @@ export function html(strings: TemplateStringsArray, ...vals: unknown[]): Raw {
 }
 
 /** Bump when public/ assets change so browsers refetch them. */
-export const ASSET_VERSION = '20261116k';
+export const ASSET_VERSION = '20261118a';
 
 export const money = (cents: number | null | undefined) => cents == null ? '—' : `A$${(Number(cents) / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 export function ago(d: Date | string | null | undefined): string {
@@ -148,39 +149,29 @@ export const inspectLink = (href: string, label: unknown, cls = '') => html`<a h
 
 // ---------------------------------------------------------------- navigation
 
-interface NavTab { href: string; label: string; also?: RegExp }
-interface NavSection { id: string; label: string; icon: string; tabs: NavTab[] }
-/**
- * Six destinations; related pages are tabs of one destination. Every URL that existed before the regrouping still resolves.
- * `also` claims detail routes that live under another prefix.
- */
-export const SECTIONS: NavSection[] = [
-  { id: 'hq', label: 'Headquarters', icon: 'home', tabs: [{ href: '/overview', label: 'Headquarters' }] },
-  { id: 'work', label: 'Work', icon: 'work', tabs: [
-    { href: '/work', label: 'Cases' }, { href: '/engineering', label: 'Engineering' }, { href: '/support', label: 'Support' },
-    { href: '/incidents', label: 'Incidents' }, { href: '/releases', label: 'Releases' }, { href: '/decisions', label: 'Decisions' }] },
-  { id: 'team', label: 'Team', icon: 'team', tabs: [{ href: '/departments', label: 'Departments' }, { href: '/agents', label: 'Agents' }] },
-  { id: 'talk', label: 'Conversations', icon: 'messages', tabs: [{ href: '/conversations', label: 'Conversations' }] },
-  { id: 'insights', label: 'Insights', icon: 'chart', tabs: [
-    { href: '/finance', label: 'Finance' }, { href: '/growth', label: 'Growth & sales' }, { href: '/compliance', label: 'Compliance' }, { href: '/knowledge', label: 'Knowledge' }] },
-  { id: 'settings', label: 'Settings', icon: 'settings', tabs: [{ href: '/settings', label: 'Settings', also: /^\/policies\// }, { href: '/audit', label: 'Audit' }] },
-];
-const onTab = (t: NavTab, path: string) => path === t.href || path.startsWith(t.href + '/') || !!t.also?.test(path);
-/** The sections and tabs this role may open. A section links to its first permitted tab. */
-export const sectionsFor = (s: Session) => SECTIONS.map((sec) => ({ ...sec, tabs: sec.tabs.filter((t) => canOpen(s.role, t.href)) })).filter((sec) => sec.tabs.length);
-export const sectionOf = (s: Session, path: string) => sectionsFor(s).find((sec) => sec.tabs.some((t) => onTab(t, path)));
+/** Roles other than the founder reach a department's data through its existing screen; the rail links there instead of a 404. */
+const ROLE_FALLBACK: Record<string, string> = { finance: '/finance', compliance: '/compliance', knowledge: '/knowledge' };
+type RailItem = NavItem & { fallback?: string };
+/** The sidebar groups this role may open. Items it cannot open are removed, so no rail entry leads to a 404. */
+export function navFor(s: Session): { id: string; label: string; items: RailItem[] }[] {
+  return NAV.map((g) => ({ id: g.id, label: g.label, items: g.items.flatMap((it): RailItem[] => {
+    if (canOpen(s.role, it.href)) return [it];
+    const fb = ROLE_FALLBACK[it.id];
+    return fb && canOpen(s.role, fb) ? [{ ...it, href: fb, fallback: fb }] : [];
+  }) })).filter((g) => g.items.length);
+}
 
 /** Command menu entries this role may open. Actions only navigate to the scoped control; nothing executes from the menu. */
 function commands(s: Session) {
   const out: { label: string; href: string; group: string; hint?: string }[] = [];
-  for (const sec of sectionsFor(s)) for (const t of sec.tabs) out.push({ label: t.label, href: t.href, group: 'Go to', ...(sec.tabs.length > 1 ? { hint: sec.label } : {}) });
+  for (const g of navFor(s)) for (const it of g.items) out.push({ label: it.label, href: it.href, group: g.id === 'departments' ? 'Departments' : 'Go to' });
   if (canOpen(s.role, '/departments/x')) for (const d of DEPARTMENTS) {
-    out.push({ label: d.name, href: `/departments/${d.id}`, group: 'Departments' });
-    out.push({ label: `Talk to the ${d.name} advisor`, href: `/conversations?d=${d.id}#composer`, group: 'Talk to' });
+    for (const t of tabsOf(d.id).slice(1)) out.push({ label: `${d.name}: ${t.label}`, href: `/departments/${d.id}?tab=${t.slug}`, group: 'Department views' });
+    out.push({ label: `Talk to the ${d.name} advisor`, href: `/departments/${d.id}?tab=advisor#composer`, group: 'Talk to' });
   }
   if (canOpen(s.role, '/agents/x')) for (const r of ROLES) out.push({ label: r.title, href: `/agents/${r.id}`, group: 'Agents', hint: deptName(r.dept) });
   if (canOpen(s.role, '/settings')) for (const [id, label] of SETTINGS_TABS) out.push({ label: `Settings: ${label}`, href: `/settings?tab=${id}`, group: 'Settings' });
-  if (s.role === 'founder') out.push({ label: 'Pause or resume everything', href: '/settings?tab=controls#emergency', group: 'Controls' }, { label: 'Review decisions', href: '/decisions', group: 'Controls' }, { label: 'Run the engineering planner', href: '/engineering#planner', group: 'Controls' });
+  if (s.role === 'founder') out.push({ label: 'Pause or resume everything', href: '/settings?tab=controls#emergency', group: 'Controls' }, { label: 'Review decisions', href: '/attention?tab=decisions', group: 'Controls' }, { label: 'Run the engineering planner', href: '/engineering#planner', group: 'Controls' });
   return out;
 }
 export const SETTINGS_TABS: [string, string][] = [['controls', 'Controls and budgets'], ['integrations', 'Integrations'], ['routing', 'Model routing'], ['policies', 'Policies'], ['schedules', 'Schedules'], ['people', 'People']];
@@ -199,11 +190,8 @@ export function layout(title: string, s: Session | null, path: string, body: unk
 <link rel="stylesheet" href="/assets/app.css?v=${ASSET_VERSION}"><script src="/assets/theme.js?v=${ASSET_VERSION}"></script>
 <link rel="icon" href="/assets/favicon.svg?v=${ASSET_VERSION}" type="image/svg+xml">`;
   if (!s) return '<!doctype html>' + html`<html lang="en"><head>${head}</head><body class="bare"><main id="main" class="bare-main">${body}</main></body></html>`.s;
-  const sections = sectionsFor(s);
-  const section = sectionOf(s, path);
-  const badge = (href: string) => o.badges?.[href] ? html`<span class="count" aria-label="${o.badges[href]} waiting">${o.badges[href]}</span>` : '';
-  // Urgent queues surface in the rail only while something is waiting, so the rail stays quiet otherwise.
-  const need = ([['/decisions', 'Decisions', 'decisions'], ['/incidents', 'Incidents', 'incidents']] as const).filter(([href]) => o.badges?.[href] && canOpen(s.role, href));
+  const groups = navFor(s);
+  const active = groups.flatMap((g) => g.items).find((i) => isActive(i, path) || (i.fallback && path.startsWith(i.fallback)));
   return '<!doctype html>' + html`<html lang="en"><head>${head}</head>
 <body${o.live ? raw(' data-live="1"') : ''}>
 <a class="skip" href="#main">Skip to content</a>
@@ -212,19 +200,17 @@ export function layout(title: string, s: Session | null, path: string, body: unk
   <div class="rail-top"><a class="brand" href="/overview"><span class="brand-mark" aria-hidden="true"></span><span class="rail-text">Studio Ops</span></a>
     <button type="button" class="icon-btn rail-toggle" data-rail-toggle aria-pressed="false" aria-label="Collapse navigation" title="Collapse navigation">${icon('panelLeft')}</button></div>
   <button type="button" class="cmdk-btn" data-cmdk aria-haspopup="dialog" aria-label="Search or jump to">${icon('search')}<span class="rail-text">Search</span><kbd class="rail-text">⌘K</kbd></button>
-  <ul class="nav">${sections.map((sec) => html`<li><a href="${sec.tabs[0]!.href}" ${section?.id === sec.id ? raw('aria-current="page"') : ''} title="${sec.label}">${icon(sec.icon)}<span class="rail-text">${sec.label}</span></a></li>`)}</ul>
-  ${need.length ? html`<div class="rail-need"><h2 class="nav-label rail-text">Needs you</h2><ul class="nav">${need.map(([href, label, ic]) => html`<li><a href="${href}" title="${label}">${icon(ic)}<span class="rail-text">${label}</span>${badge(href)}</a></li>`)}</ul></div>` : ''}
+  ${groups.map((g) => html`<div class="nav-group"><h2 class="nav-label rail-text" id="nav-${g.id}">${g.label}</h2><ul class="nav" aria-labelledby="nav-${g.id}">${g.items.map((it) => html`<li><a href="${it.href}" ${active?.id === it.id ? raw('aria-current="page"') : ''} title="${it.label}">${icon(it.icon)}<span class="rail-text">${it.label}</span>${it.id === 'attention' && o.attention ? html`<span class="count" aria-label="${o.attention} waiting">${o.attention}</span>` : ''}</a></li>`)}</ul></div>`)}
   <div class="who">${avatar('founder:' + s.userId, 28)}<div class="rail-text"><div class="who-name">${s.userId}</div><div class="who-role">${humanize(s.role)}</div></div>
     <form method="post" action="/logout" class="rail-text"><input type="hidden" name="csrf" value="${s.csrf}"><button class="icon-btn" aria-label="Sign out" title="Sign out">${icon('logout')}</button></form></div>
 </nav>
 <div class="main-col">
 <header class="topbar">
   <button type="button" class="icon-btn menu-btn" data-menu aria-controls="rail" aria-expanded="false" aria-label="Open navigation">${icon('menu')}</button>
-  ${section && section.tabs.length > 1 ? html`<span class="section-name">${section.label}</span>` : ''}
-  ${section && section.tabs.length > 1 ? html`<nav class="section-tabs" aria-label="${section.label} views">${section.tabs.map((t) => html`<a href="${t.href}" ${onTab(t, path) ? raw('aria-current="page"') : ''}>${t.label}${badge(t.href)}</a>`)}</nav>` : ''}
+  ${active ? html`<span class="section-name">${active.label}</span>` : ''}
   <div class="topbar-actions">
     <span id="live" class="live" data-state="connecting" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span class="live-text">Connecting</span></span>
-    <a class="icon-btn attention-btn${o.attention ? ' has' : ''}" href="/overview#attention" aria-label="${o.attention ? `${plural(o.attention, 'item')} need you` : 'Nothing needs you'}" title="${o.attention ? `${plural(o.attention, 'item')} need you` : 'Nothing needs you'}">${icon('bell')}${o.attention ? html`<span class="count" aria-hidden="true">${o.attention}</span>` : ''}</a>
+    <a class="icon-btn attention-btn${o.attention ? ' has' : ''}" href="/attention" aria-label="${o.attention ? `${plural(o.attention, 'item')} need you` : 'Nothing needs you'}" title="${o.attention ? `${plural(o.attention, 'item')} need you` : 'Nothing needs you'}">${icon('bell')}${o.attention ? html`<span class="count" aria-hidden="true">${o.attention}</span>` : ''}</a>
     <button type="button" class="icon-btn search-btn" data-cmdk aria-haspopup="dialog" aria-label="Search or jump to">${icon('search')}</button>
     <button type="button" class="icon-btn" data-theme-toggle aria-label="Theme: system">${icon('monitor', 'th-system')}${icon('sun', 'th-light')}${icon('moon', 'th-dark')}</button>
   </div>

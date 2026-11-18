@@ -9,6 +9,7 @@ import { openCase } from '../src/cases.ts';
 import { registerEngineering } from '../src/engineering.ts';
 import { ASSUMPTIONS_V1 } from '../src/seed.ts';
 import { enqueue } from '../src/queue.ts';
+import { DEPT_TABS, slug } from '../src/nav.ts';
 
 let sql: Sql;
 let app: ReturnType<typeof buildServer>;
@@ -47,7 +48,7 @@ test('unauthenticated requests are redirected; wrong code gets one generic failu
 
 test('every dashboard route renders for the founder from live state', async () => {
   const { cookie } = await signIn('founder');
-  const routes = ['/overview', '/departments', '/departments/engineering', '/work', '/agents', '/engineering', '/releases', '/incidents', '/support', '/finance', '/compliance', '/growth', '/knowledge', '/decisions', '/audit', '/settings'];
+  const routes = ['/overview', '/attention', '/workforce', '/departments', '/departments/engineering', '/departments/engineering?tab=work-board', '/departments/finance?tab=cash-flow', '/work', '/agents', '/engineering', '/releases', '/incidents', '/support', '/finance', '/compliance', '/growth', '/knowledge', '/decisions', '/audit', '/settings'];
   for (const url of routes) {
     const r = await app.inject({ method: 'GET', url, headers: { cookie } });
     assert.equal(r.statusCode, 200, `${url}: ${r.body.slice(0, 300)}`);
@@ -369,13 +370,14 @@ test('a schedule that was never planned does not show as 1970', async () => {
 
 // ---------------------------------------------------------------- OPS-UI-02: regrouped navigation
 
-const railLinks = (body: string) => [...body.match(/<ul class="nav">.*?<\/ul>/s)![0].matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
+const railLinks = (body: string) => [...body.matchAll(/<ul class="nav"[^>]*>.*?<\/ul>/gs)].flatMap((u) => [...u[0].matchAll(/href="([^"]+)"/g)].map((m) => m[1]));
 
 test('each role lands on a tab it may open: no rail entry leads to a 404', async () => {
   secrets.legal = (await createUser(sql, 'legal', 'legal', 'pw-legal')).secret;
+  const depts = ['executive', 'engineering', 'reliability', 'security', 'support', 'complaints', 'finance', 'compliance', 'growth', 'sales', 'product', 'knowledge'].map((d) => `/departments/${d}`);
   const expected: Record<string, string[]> = {
-    founder: ['/overview', '/work', '/departments', '/conversations', '/finance', '/settings'],
-    acct: ['/overview', '/finance', '/audit'], legal: ['/overview', '/compliance'], view: ['/overview'],
+    founder: ['/overview', '/attention', '/workforce', ...depts, '/settings', '/audit'],
+    acct: ['/overview', '/finance', '/audit'], legal: ['/overview', '/compliance', '/knowledge'], view: ['/overview'],
   };
   for (const [who, links] of Object.entries(expected)) {
     const { cookie } = await signIn(who);
@@ -383,10 +385,10 @@ test('each role lands on a tab it may open: no rail entry leads to a 404', async
     assert.deepEqual(railLinks(page.body), links, who);
     for (const url of links) assert.equal((await app.inject({ method: 'GET', url, headers: { cookie } })).statusCode, 200, `${who} ${url}`);
   }
-  // Section tabs list only permitted siblings: legal sees Compliance and Knowledge, never Finance.
-  const legal = (await app.inject({ method: 'GET', url: '/compliance', headers: { cookie: (await signIn('legal')).cookie } })).body;
-  const tabs = legal.match(/<nav class="section-tabs".*?<\/nav>/s)![0];
-  assert.match(tabs, /href="\/knowledge"/); assert.doesNotMatch(tabs, /href="\/(finance|growth)"/);
+  // Department tabs: unknown slugs 404, every specified tab renders.
+  const { cookie: fc } = await signIn('founder');
+  assert.equal((await app.inject({ method: 'GET', url: '/departments/finance?tab=nope', headers: { cookie: fc } })).statusCode, 404);
+  for (const [d, tabs] of Object.entries(DEPT_TABS)) for (const t of tabs) assert.equal((await app.inject({ method: 'GET', url: `/departments/${d}?tab=${slug(t)}`, headers: { cookie: fc } })).statusCode, 200, `${d} ${t}`);
 });
 
 test('conversations is founder-only and posts to the existing department chat route', async () => {
@@ -434,5 +436,5 @@ test('the attention count and the Decisions and Incidents badges come from recor
   await sql.begin((tx) => openCase(tx, { kind: 'incident', source: 't', sourceExternalId: 'ui02-incident', department: 'reliability', owner: 'rel.incident_coord', title: 'Readiness failing', severity: 'P1', actor: 't' }));
   const page = (await app.inject({ method: 'GET', url: '/overview', headers: { cookie } })).body;
   assert.match(page, new RegExp(`aria-label="${n + 1} items? need you"`));
-  assert.match(page, /<a href="\/incidents" title="Incidents">.*?<span class="count" aria-label="\d+ waiting">/s, 'open incidents surface in the rail');
+  assert.match(page, /<a href="\/attention" title="Needs Your Attention">.*?<span class="count" aria-label="\d+ waiting">/s, 'open items surface on the attention entry');
 });

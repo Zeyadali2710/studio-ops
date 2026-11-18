@@ -17,6 +17,7 @@ import { DEPARTMENTS, SCHEDULES, SUBSCRIPTIONS, KIND_DEPARTMENT } from './org.ts
 import { budgetStatus } from './policy.ts';
 import { candidates } from './agents.ts';
 import { floor, departmentStates, spendByDay } from './office.ts';
+import { tabsOf, resolveTab } from './nav.ts';
 import { ASSUMPTION_FIELDS } from './finance.ts';
 
 export { departmentStates } from './office.ts';
@@ -124,10 +125,30 @@ async function chatPanel(sql: Sql, s: Session, d: { id: string; name: string; le
   </section>`;
 }
 
+/** Where each department tab's data lives today. Tabs without a real screen say so plainly instead of showing invented figures. */
+const REAL_SCREENS: Record<string, [string, string][]> = {
+  'executive/decisions': [['Decisions and approvals', '/attention?tab=decisions']],
+  'engineering/roadmap': [['Engineering work and pipeline', '/engineering']], 'engineering/work-board': [['Cases and work orders', '/work'], ['This department queue', '/departments/engineering?tab=queue']],
+  'engineering/reviews': [['Engineering reviews and approvals', '/engineering']], 'engineering/releases': [['Releases', '/releases']], 'engineering/runs': [['This department queue', '/departments/engineering?tab=queue']],
+  'reliability/services': [['Incidents and service state', '/incidents']], 'reliability/incidents': [['Incidents', '/incidents']],
+  'support/inbox': [['Support inbox', '/support']], 'support/tickets': [['Support inbox', '/support']],
+  'finance/cash-flow': [['Finance', '/finance']], 'finance/forecasts': [['Finance forecasts', '/finance']], 'finance/reconciliation': [['Finance reconciliation', '/finance']], 'finance/expenses': [['Finance expenses', '/finance']], 'finance/valuation': [['Finance valuation', '/finance']], 'finance/reports': [['Finance', '/finance']],
+  'compliance/obligations': [['Compliance register', '/compliance']], 'compliance/policies': [['Compliance', '/compliance']], 'compliance/reviews': [['Compliance reviews', '/compliance']], 'compliance/documents': [['Compliance', '/compliance']],
+  'growth/calendar': [['Growth and sales', '/growth']], 'growth/campaigns': [['Growth and sales', '/growth']], 'growth/analytics': [['Growth and sales', '/growth']],
+  'sales/pipeline': [['Growth and sales', '/growth']], 'sales/leads': [['Growth and sales', '/growth']],
+  'knowledge/knowledge-library': [['Knowledge', '/knowledge']], 'knowledge/documentation': [['Knowledge', '/knowledge']],
+};
+function workspaceAwaiting(dept: string, tab: string, name: string): Raw {
+  const label = tabsOf(dept).find((t) => t.slug === tab)?.label ?? tab;
+  const links = REAL_SCREENS[`${dept}/${tab}`] ?? [];
+  return html`<div data-region="awaiting" data-state="awaiting_backend">${section(`${name}: ${label}`, html`<div class="empty empty-page" data-state="awaiting_backend"><p><span class="pill t-muted">Awaiting backend</span></p><p>This workspace is specified but not yet built on live data, so it shows nothing rather than invented figures.</p>${links.length ? html`<p class="hint">What exists today:</p><ul class="plain">${links.map(([l, h]) => html`<li><a href="${h}">${l}</a></li>`)}</ul>` : html`<p class="hint">Nothing in the system records this yet.</p>`}</div>`)}</div>`;
+}
+
 export async function department(sql: Sql, s: Session, id: string, q: Q = {}): Promise<PageOut | null> {
   const d = DEPARTMENTS.find((x) => x.id === id);
   if (!d) return null;
-  const tab = pick(q.tab, ['overview', 'chat', 'queue', 'team', 'setup']);
+  const tab = resolveTab(id, q.tab);
+  if (!tab) return null;
   const st = (await departmentStates(sql)).get(id)!;
   const founder = s.role === 'founder';
   const queue = await sql<{ id: string; kind: string; status: string; wait_reason: string | null; last_error: string | null; created_at: Date; case_id: string | null; attempts: number; role: string; title: string | null }[]>`
@@ -150,6 +171,8 @@ export async function department(sql: Sql, s: Session, id: string, q: Q = {}): P
       ${section('Permissions', html`${table(policies, [['Policy', (p) => html`<a href="/policies/${p.id}/simulate" class="strong">${label(p.name)}</a> <span class="dim">v${p.version}</span>`], ['Status', (p) => badge(p.status)], ['Autonomy', (p) => humanize(p.autonomy)], ['Allows', (p) => `${plural(p.tools.length, 'tool')}${Object.keys(p.limits ?? {}).length ? `, ${plural(Object.keys(p.limits).length, 'limit')}` : ''}`]], 'No policies apply.')}
         ${policies.length ? html`<details class="source"><summary>${icon('chevronRight')}Tool names and limits</summary><dl class="facts">${policies.map((p) => html`<div><dt>${label(p.name)}</dt><dd class="tags">${p.tools.map((t) => html`<code class="tag">${t}</code>`)}${Object.entries(p.limits ?? {}).map(([k, v]) => html`<code class="tag">${k}: ${String(v)}</code>`)}</dd></div>`)}</dl></details>` : ''}`, 'Enforced in application code')}
       ${subs.length ? html`<details class="source panel-fold"><summary>${icon('chevronRight')}Event subscriptions (${subs.length})</summary><ul class="plain">${subs.map(([e, k]) => html`<li><code>${e}</code> ${icon('arrowRight')} <code>${k}</code></li>`)}</ul></details>` : ''}`;
+  } else if (tab !== 'overview' && tab !== 'advisor' && tab !== 'chat') {
+    content = workspaceAwaiting(id, tab, d.name);
   } else {
     const next = scheds.filter((x) => x.next_run_at).sort((a, b) => +a.next_run_at! - +b.next_run_at!)[0];
     content = html`<div data-region="dept-overview" class="stack-4">${stats(
@@ -170,9 +193,9 @@ export async function department(sql: Sql, s: Session, id: string, q: Q = {}): P
     subtitle: html`${statePill(st.state)} <span>${st.why}</span>`,
     actions: founder ? form(s, `/departments/${id}/${st.state === 'paused' ? 'resume' : 'pause'}`, '', st.state === 'paused' ? 'Resume department' : 'Pause department', st.state === 'paused' ? 'primary' : '',
       { icon: st.state === 'paused' ? 'play' : 'pause', confirm: st.state === 'paused' ? `Resume ${d.name}? It can claim work again.` : `Pause ${d.name}? It stops claiming new work and running work receives cancellation. Queued work is kept.` }) : undefined,
-    crumbs: [['Team', '/departments'], ['Departments', '/departments']],
-    body: html`<div class="workspace" data-tab="${tab}">
-      <div class="ws-main">${tabs(`/departments/${id}`, tab, [['overview', 'Overview'], ['queue', 'Work', queue.length], ['team', 'Team'], ['chat', 'Conversation'], ['setup', 'Setup']], `${d.name} views`)}<div class="ws-content">${content}</div></div>
+    crumbs: [['Departments', '/departments'], [d.name]],
+    body: html`<div class="workspace" data-tab="${tab === 'advisor' ? 'chat' : tab}">
+      <div class="ws-main">${tabs(`/departments/${id}`, tab, tabsOf(id).map((t) => [t.slug, t.label] as [string, string]), `${d.name} views`)}<div class="ws-content">${content}</div></div>
       <div class="ws-chat">${await chatPanel(sql, s, d, html`<a class="meta" href="/conversations?d=${id}">All conversations</a>`)}</div>
     </div>` };
 }
@@ -770,4 +793,38 @@ export async function search(sql: Sql, q: string): Promise<{ label: string; href
   const decisions = await sql<{ id: string; title: string }[]>`SELECT id, title FROM decisions WHERE status = 'pending' AND (${term} = '' OR title ILIKE ${'%' + term + '%'}) ORDER BY created_at DESC LIMIT 5`;
   const cases = term.length < 2 ? [] : await sql<{ id: string; title: string; status: string; department: string }[]>`SELECT id, title, status, department FROM cases WHERE title ILIKE ${'%' + term + '%'} OR id::text LIKE ${term.toLowerCase() + '%'} ORDER BY closed_at NULLS FIRST, created_at DESC LIMIT 8`;
   return [...decisions.map((d) => ({ label: d.title, href: `/decisions#${d.id}`, group: 'Decisions waiting' })), ...cases.map((c) => ({ label: c.title, href: `/work/${c.id}`, group: 'Cases', hint: `${deptName(c.department)} · ${humanize(c.status)}` }))];
+}
+
+// ---------------------------------------------------------------- command centre (redesign-03)
+
+const inner = (o: PageOut) => 'body' in o ? o.body : o;
+const subOf = (o: PageOut) => 'body' in o ? o.subtitle : undefined;
+
+/** One queue for everything the founder must act on. Each tab reuses the live screen that owns that record type. */
+export async function attention(sql: Sql, s: Session, q: Q = {}): Promise<PageOut> {
+  const items: [string, string][] = [['approvals', 'Approvals'], ['blocked-work', 'Blocked Work'], ['incidents', 'Incidents'], ['decisions', 'Decisions']];
+  const tab = pick(q.tab, items.map(([id]) => id));
+  const head = tabs('/attention', tab, items, 'Needs your attention views');
+  if (tab === 'blocked-work') { const o = await work(sql, { status: 'blocked' }, s); return { subtitle: subOf(o), body: html`${head}${inner(o)}` }; }
+  if (tab === 'incidents') { const o = await incidents(sql); return { subtitle: subOf(o), body: html`${head}${inner(o)}` }; }
+  if (tab === 'decisions') {
+    const rows = await sql<{ id: string; title: string; kind: string; status: string; decided_by: string | null; decided_at: Date | null; note: string | null }[]>`SELECT id, title, kind, status, decided_by, decided_at, note FROM decisions WHERE status <> 'pending' ORDER BY decided_at DESC NULLS LAST, created_at DESC LIMIT 100`;
+    return { subtitle: 'Past decisions: what was proposed, who decided and when.', body: html`${head}${section('Decision history', table(rows, [['Decision', (d) => html`<span class="strong">${d.title}</span><div class="dim">${humanize(d.kind)}</div>`], ['Outcome', (d) => badge(d.status)], ['Decided by', (d) => d.decided_by ?? '—'], ['When', (d) => time(d.decided_at)], ['Note', (d) => d.note ?? '—']], 'No decisions have been made yet.'))}` };
+  }
+  const o = await decisionsPage(sql, s);
+  return { subtitle: subOf(o), body: html`${head}${inner(o)}` };
+}
+
+/** The AI workforce: who exists, who is working, what capacity and which models and permissions apply. */
+export async function workforce(sql: Sql, s: Session, q: Q = {}): Promise<PageOut> {
+  const items: [string, string][] = [['organisation', 'Organisation'], ['employees', 'Employees'], ['live-activity', 'Live Activity'], ['capacity', 'Capacity'], ['models-and-permissions', 'Models & Permissions']];
+  const tab = pick(q.tab, items.map(([id]) => id));
+  const head = tabs('/workforce', tab, items, 'AI workforce views');
+  let o: PageOut;
+  if (tab === 'employees') o = await agents(sql, s, { ...q, tab: 'agents' });
+  else if (tab === 'capacity') o = await agents(sql, s, { tab: 'infra' });
+  else if (tab === 'live-activity') { const { officeView } = await import('./office.ts'); o = html`${section('Live activity', officeView(await floor(sql, s), s), 'Working only while a work order is leased')}`; }
+  else if (tab === 'models-and-permissions') o = await settings(sql, s, { tab: 'routing' });
+  else o = await departments(sql);
+  return { subtitle: subOf(o), body: html`${head}${inner(o)}` };
 }

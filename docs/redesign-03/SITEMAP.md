@@ -1,0 +1,111 @@
+# Sitemap (generated from src/nav.ts)
+
+Status per screen: `shell` = tab renders with the awaiting-backend state; `live` = backed by an existing real screen; `todo` = not started. Nothing is `demo` or fully `built` yet beyond the shell.
+
+## Command Centre
+- **Headquarters** `/overview`
+- **Needs Your Attention** `/attention`
+- **AI Workforce** `/workforce`
+## Departments
+- **Executive** `/departments/executive`
+  - Overview `?tab=overview` — live (existing overview and advisor chat; redesigned layout todo)
+  - Objectives `?tab=objectives` — shell
+  - Company Plan `?tab=company-plan` — shell
+  - Briefings `?tab=briefings` — shell
+  - Decisions `?tab=decisions` — shell
+  - Advisor `?tab=advisor` — live (existing overview and advisor chat; redesigned layout todo)
+- **Engineering** `/departments/engineering`
+  - Overview `?tab=overview` — live (existing overview and advisor chat; redesigned layout todo)
+  - Roadmap `?tab=roadmap` — shell
+  - Work Board `?tab=work-board` — shell
+  - Reviews `?tab=reviews` — shell
+  - Releases `?tab=releases` — shell
+  - Runs `?tab=runs` — shell
+  - Advisor `?tab=advisor` — live (existing overview and advisor chat; redesigned layout todo)
+- **Reliability** `/departments/reliability`
+  - Overview `?tab=overview` — live (existing overview and advisor chat; redesigned layout todo)
+  - Services `?tab=services` — shell
+  - Incidents `?tab=incidents` — shell
+  - Performance `?tab=performance` — shell
+  - Backups & Recovery `?tab=backups-and-recovery` — shell
+  - Runbooks `?tab=runbooks` — shell
+  - Advisor `?tab=advisor` — live (existing overview and advisor chat; redesigned layout todo)
+- **Security** `/departments/security`
+  - Overview `?tab=overview` — live (existing overview and advisor chat; redesigned layout todo)
+  - Findings `?tab=findings` — shell
+  - Investigations `?tab=investigations` — shell
+  - Access `?tab=access` — shell
+  - Dependencies `?tab=dependencies` — shell
+  - Policies `?tab=policies` — shell
+  - Advisor `?tab=advisor` — live (existing overview and advisor chat; redesigned layout todo)
+- **Customer Experience** `/departments/support`
+  - Overview `?tab=overview` — live (existing overview and advisor chat; redesigned layout todo)
+  - Inbox `?tab=inbox` — shell
+  - Tickets `?tab=tickets` — shell
+  - Service Quality `?tab=service-quality` — shell
+  - Help Content `?tab=help-content` — shell
+  - Advisor `?tab=advisor` — live (existing overview and advisor chat; redesigned layout todo)
+- **Complaints** `/departments/complaints`
+  - Overview `?tab=overview` — live (existing overview and advisor chat; redesigned layout todo)
+  - Active Cases `?tab=active-cases` — shell
+  - Resolutions `?tab=resolutions` — shell
+  - Disputes `?tab=disputes` — shell
+  - Trends `?tab=trends` — shell
+  - Advisor `?tab=advisor` — live (existing overview and advisor chat; redesigned layout todo)
+- **Finance** `/departments/finance`
+  - Overview `?tab=overview` — live (existing overview and advisor chat; redesigned layout todo)
+  - Cash Flow `?tab=cash-flow` — shell
+  - Forecasts `?tab=forecasts` — shell
+  - Reconciliation `?tab=reconciliation` — shell
+  - Expenses `?tab=expenses` — shell
+  - Valuation `?tab=valuation` — shell
+  - Reports `?tab=reports` — shell
+  - Advisor `?tab=advisor` — live (existing overview and advisor chat; redesigned layout todo)
+- **Legal & Compliance** `/departments/compliance`
+  - Overview `?tab=overview` — live (existing overview and advisor chat; redesigned layout todo)
+  - Obligations `?tab=obligations` — shell
+  - Policies `?tab=policies` — shell
+  - Reviews `?tab=reviews` — shell
+  - Privacy Cases `?tab=privacy-cases` — shell
+  - Documents `?tab=documents` — shell
+  - Advisor `?tab=advisor` — live (existing overview and advisor chat; redesigned layout todo)
+- **Marketing** `/departments/growth`
+  - Overview `?tab=overview` — live (existing overview and advisor chat; redesigned layout todo)
+  - Calendar `?tab=calendar` — shell
+  - Campaigns `?tab=campaigns` — shell
+  - Content Studio `?tab=content-studio` — shell
+  - Channels `?tab=channels` — shell
+  - Analytics `?tab=analytics` — shell
+  - Advisor `?tab=advisor` — live (existing overview and advisor chat; redesigned layout todo)
+- **Sales & Partnerships** `/departments/sales`
+  - Overview `?tab=overview` — live (existing overview and advisor chat; redesigned layout todo)
+  - Pipeline `?tab=pipeline` — shell
+  - Leads `?tab=leads` — shell
+  - Accounts `?tab=accounts` — shell
+  - Outreach `?tab=outreach` — shell
+  - Onboarding `?tab=onboarding` — shell
+  - Advisor `?tab=advisor` — live (existing overview and advisor chat; redesigned layout todo)
+- **Product & Design** `/departments/product`
+  - Overview `?tab=overview` — live (existing overview and advisor chat; redesigned layout todo)
+  - Feedback `?tab=feedback` — shell
+  - Opportunities `?tab=opportunities` — shell
+  - Roadmap `?tab=roadmap` — shell
+  - Experiments `?tab=experiments` — shell
+  - Design Library `?tab=design-library` — shell
+  - Advisor `?tab=advisor` — live (existing overview and advisor chat; redesigned layout todo)
+- **Knowledge & Quality** `/departments/knowledge`
+  - Overview `?tab=overview` — live (existing overview and advisor chat; redesigned layout todo)
+  - Knowledge Library `?tab=knowledge-library` — shell
+  - Evaluations `?tab=evaluations` — shell
+  - Quality Trends `?tab=quality-trends` — shell
+  - Documentation `?tab=documentation` — shell
+  - Change Review `?tab=change-review` — shell
+  - Advisor `?tab=advisor` — live (existing overview and advisor chat; redesigned layout todo)
+## System
+- **Settings** `/settings`
+- **Audit History** `/audit`
+
+## Command Centre tabs
+- Needs Your Attention `/attention`: Approvals, Blocked Work, Incidents, Decisions (live: reuse decisions, work, incidents screens)
+- AI Workforce `/workforce`: Organisation, Employees, Live Activity, Capacity, Models & Permissions (live: reuse departments, agents, office, workers, routing screens)
+- Headquarters `/overview`: existing HQ (Office/Organisation/Live Handoffs views todo)

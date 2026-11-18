@@ -149,6 +149,8 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   app.post('/logout', act(async (req) => { if (req.token) await logout(sql, req.token); return '/login'; }, ['founder', 'accountant', 'legal', 'viewer']));
 
   app.get('/overview', page('Headquarters', (req) => hq(sql, req.session!), true));
+  app.get('/attention', page('Needs your attention', (req) => P.attention(sql, req.session!, req.query as any), true));
+  app.get('/workforce', page('AI Workforce', (req) => P.workforce(sql, req.session!, req.query as any), true));
   app.get('/departments', page('Departments', () => P.departments(sql), true));
   app.get('/departments/:id', page((req) => DEPARTMENTS.find((d) => d.id === (req.params as any).id)?.name ?? 'Department', (req) => P.department(sql, req.session!, (req.params as any).id, req.query as any), true));
   app.get('/work', page('Work', (req) => P.work(sql, req.query as any, req.session!)));

@@ -22,9 +22,9 @@
   const themeBtn = $('[data-theme-toggle]');
   const themeLabel = () => { const t = root.dataset.theme || 'system'; themeBtn?.setAttribute('aria-label', `Theme: ${t}. Change theme`); themeBtn?.setAttribute('title', `Theme: ${t}`); };
   themeBtn?.addEventListener('click', () => {
-    const next = { undefined: 'light', light: 'dark', dark: undefined }[root.dataset.theme];
-    if (next) root.dataset.theme = next; else delete root.dataset.theme;
-    store.set('ops-theme', next ?? null); themeLabel(); toast(`Theme: ${next ?? 'match system'}`);
+    const next = { dark: 'light', light: 'system', system: 'dark' }[root.dataset.theme || 'system'];
+    if (next === 'system') delete root.dataset.theme; else root.dataset.theme = next;
+    store.set('ops-theme', next); themeLabel(); toast(`Theme: ${next === 'system' ? 'match system' : next}`);
   });
   themeLabel();
 
