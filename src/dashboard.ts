@@ -568,8 +568,9 @@ function cashChart(periods: { label: string; closingCents: number }[], reserveCe
 }
 
 export async function finance(sql: Sql, s: Session, q: Q = {}): Promise<PageOut> {
-  const tab = pick(q.tab, ['overview', 'forecast', 'reconciliation', 'expenses', 'valuation']);
+  const tab = pick(q.tab, ['overview', 'forecast', 'reconciliation', 'expenses', 'valuation', 'cash-flow', 'reports']);
   const canEdit = s.role === 'founder' || s.role === 'accountant';
+  const fl = (t: string) => q.embedded ? `/departments/finance?tab=${({ forecast: 'forecasts' } as Record<string, string>)[t] ?? t}` : `/finance?tab=${t}`;
   const [recon] = await sql<{ body: any; as_of: Date; source_period: string; recon_status: string; demo: boolean }[]>`SELECT body, as_of, source_period, recon_status, demo FROM financial_snapshots WHERE kind = 'reconciliation' ORDER BY as_of DESC LIMIT 1`;
   const exceptions = await sql<{ id: string; title: string; status: string; data: any; demo: boolean; closed_at: Date | null }[]>`SELECT id, title, status, data, demo, closed_at FROM cases WHERE kind = 'finance_exception' ORDER BY closed_at NULLS FIRST, created_at DESC LIMIT 30`;
   const [f13] = await sql<{ body: any; as_of: Date; assumption_version: number; source_period: string; demo: boolean }[]>`SELECT body, as_of, assumption_version, source_period, demo FROM financial_snapshots WHERE kind = 'forecast13w' ORDER BY as_of DESC LIMIT 1`;
@@ -582,7 +583,15 @@ export async function finance(sql: Sql, s: Session, q: Q = {}): Promise<PageOut>
   const exTable = (rows: typeof exceptions) => table(rows, [['Exception', (e) => html`${caseLink(e.id, e.title)} ${demo(e.demo)}`], ['Difference', (e) => money(e.data.differenceCents)], ['Age', (e) => e.data.ageDays == null ? '—' : `${e.data.ageDays} d`], ['Status', (e) => badge(e.status)]], 'No exceptions.', 'num');
   const assumptionList = (a: { body: any }) => html`<dl class="mini">${Object.entries(a.body).filter(([k]) => k !== 'note').map(([k, v]) => html`<div><dt>${humanize(k.replace(/(Cents|Bp)$/, '').replace(/([A-Z])/g, ' $1').toLowerCase())}</dt><dd>${/Cents$/.test(k) ? money(Number(v)) : /Bp$/.test(k) ? `${Number(v) / 100}%` : String(v)}</dd></div>`)}</dl>`;
   let content: Raw;
-  if (tab === 'forecast') {
+  if (tab === 'cash-flow') {
+    const periods: any[] = f13?.body.periods ?? [];
+    content = f13 ? html`${callout(html`<p>Forecast, not actual cash. Weeks come from assumptions v${f13.assumption_version}${f13.demo ? ' (demo data)' : ''}; inputs are placeholders until the pilot produces real figures.</p>`, 'warn', 'info')}
+      ${section('Closing cash by week', html`${cashChart(periods, used?.body.reserveCents ?? null)}<p class="chart-note">AUD, computed ${time(f13.as_of)}.</p>`, 'Rolling 13 weeks')}
+      ${section('Weekly movements', table(periods, periodCols('Week of'), '', 'num dense'), 'Opening, receipts and payments per week')}` : html`<section class="panel">${emptyState('No cash forecast yet.', 'It runs Mondays at 08:00 Sydney.')}</section>`;
+  } else if (tab === 'reports') {
+    const close = await sql<{ source_period: string; body: any }[]>`SELECT source_period, body FROM financial_snapshots WHERE kind = 'close' ORDER BY source_period DESC LIMIT 12`;
+    content = html`${section('Month close packages', table(close, [['Period', (c) => c.source_period], ['Open exceptions', (c) => c.body.openExceptions], ['Charges', (c) => money(c.body.charges)]], 'No month has been closed yet. The close runs monthly on the 3rd at 09:00 Sydney.'), 'Newest first')}`;
+  } else if (tab === 'forecast') {
     const [f12] = await sql<{ body: any; assumption_version: number; source_period: string }[]>`SELECT body, assumption_version, source_period FROM financial_snapshots WHERE kind = 'forecast12m' ORDER BY as_of DESC LIMIT 1`;
     const current = assumptions[0];
     const editAssumptions = current && canEdit ? html`<details class="source"><summary>${icon('chevronRight')}Edit assumptions</summary>
@@ -638,16 +647,16 @@ export async function finance(sql: Sql, s: Session, q: Q = {}): Promise<PageOut>
         kpi('AI spend this month', money(month), html`Actual · versus prior 7 days · budget ${dollars(total)}`, total && month / total >= 0.85 ? 'warn' : '', miniBars(daily, money, 'AI spend per day, last 14 days'), spendDelta),
         kpi('Open exceptions', openEx.length, openEx.length ? `${money(exTotal)} unreconciled` : 'Ledger, Stripe and bank agree', openEx.length ? 'warn' : ''))}
       <div class="finance-visuals">
-        ${section('Cash forecast, 13 weeks', f13 ? html`${cashChart(f13.body.periods, reserve)}<p class="chart-note">Closing cash per week, AUD. Forecast from assumptions v${f13.assumption_version}, computed ${time(f13.as_of)}. <a href="/finance?tab=forecast">Weekly figures and assumptions</a></p>` : emptyState('No forecast yet.', 'It runs Mondays at 08:00 Sydney.'),
+        ${section('Cash forecast, 13 weeks', f13 ? html`${cashChart(f13.body.periods, reserve)}<p class="chart-note">Closing cash per week, AUD. Forecast from assumptions v${f13.assumption_version}, computed ${time(f13.as_of)}. <a href="${fl('forecast')}">Weekly figures and assumptions</a></p>` : emptyState('No forecast yet.', 'It runs Mondays at 08:00 Sydney.'),
           f13 ? (f13.body.runwayWeek ? html`<span class="pill t-muted">Forecast on placeholder inputs</span> <span class="pill t-bad">${icon('alert')}Below reserve in week ${f13.body.runwayWeek}</span>` : html`<span class="pill t-muted">Forecast on placeholder inputs</span> <span class="pill t-good">Above reserve all 13 weeks</span>`) : '', { id: 'cash' })}
-        ${section('AI spend by department', byDept.length ? hbars(byDept.map((d) => ({ label: s.role === 'founder' ? html`${deptDot(d.department)}<a href="/departments/${d.department}?tab=queue">${deptName(d.department)}</a>` : html`${deptDot(d.department)}${deptName(d.department)}`, value: d.c, text: money(d.c), hue: DEPT_HUE[d.department] })), 'AI spend by department this month') : emptyState('No model spend recorded this month.'), s.role === 'founder' ? html`Actual this month · AUD · <a href="/agents">By agent</a>` : 'Actual this month · AUD', { id: 'spend' })}
+        ${section('Exceptions', html`<div class="exception-inner">${openEx.length ? html`<ul class="caselist" role="list">${openEx.slice(0, 4).map((e) => html`<li class="case-row"><div class="case-main">${caseLink(e.id, e.title)} ${demo(e.demo)}<p class="case-meta">${money(e.data.differenceCents)} · ${e.data.ageDays ?? '?'} days old</p></div><span class="case-status">${badge(e.status)}</span></li>`)}</ul>` : emptyState('Nothing to reconcile by hand.')}</div>
+        <div class="exception-foot"><p class="hint">${materiality == null ? html`No materiality threshold is approved, so <strong>every difference escalates</strong>.` : html`Differences under <strong>${money(materiality)}</strong> do not escalate.`}</p><div class="exception-actions"><a class="btn" href="${fl('reconciliation')}">Open reconciliation</a>${materialityForm(s, materiality)}</div></div>`, openEx.length ? `${openEx.length} open · ${money(exTotal)}` : '', { id: 'exceptions', cls: 'finance-exceptions' })}
       </div>
-      ${section('Exceptions', html`<div class="exception-inner">${openEx.length ? html`<ul class="caselist" role="list">${openEx.slice(0, 4).map((e) => html`<li class="case-row"><div class="case-main">${caseLink(e.id, e.title)} ${demo(e.demo)}<p class="case-meta">${money(e.data.differenceCents)} · ${e.data.ageDays ?? '?'} days old</p></div><span class="case-status">${badge(e.status)}</span></li>`)}</ul>` : emptyState('Nothing to reconcile by hand.')}</div>
-        <div class="exception-foot"><p class="hint">${materiality == null ? html`No materiality threshold is approved, so <strong>every difference escalates</strong>.` : html`Differences under <strong>${money(materiality)}</strong> do not escalate.`}</p><div class="exception-actions"><a class="btn" href="/finance?tab=reconciliation">Open reconciliation</a>${materialityForm(s, materiality)}</div></div>`, openEx.length ? `${openEx.length} open · ${money(exTotal)}` : '', { id: 'exceptions', cls: 'finance-exceptions' })}`;
+      ${section('AI spend by department', byDept.length ? hbars(byDept.map((d) => ({ label: s.role === 'founder' ? html`${deptDot(d.department)}<a href="/departments/${d.department}?tab=queue">${deptName(d.department)}</a>` : html`${deptDot(d.department)}${deptName(d.department)}`, value: d.c, text: money(d.c), hue: DEPT_HUE[d.department] })), 'AI spend by department this month') : emptyState('No model spend recorded this month.'), s.role === 'founder' ? html`Actual this month · AUD · <a href="/agents">By agent</a>` : 'Actual this month · AUD', { id: 'spend' })}`;
   }
   const lead = f13 ? (f13.body.runwayWeek ? `Forecast cash falls below the reserve in week ${f13.body.runwayWeek}.` : 'Forecast cash stays above the reserve for 13 weeks.') : 'No cash forecast yet.';
   return { subtitle: html`<span>${lead}${openEx.length ? ` · ${plural(openEx.length, 'exception')} open.` : ''}</span>`,
-    body: html`${tabs('/finance', tab, [['overview', 'Overview'], ['forecast', 'Forecast'], ['reconciliation', 'Reconciliation', openEx.length], ['expenses', 'Expenses'], ['valuation', 'Valuation']])}${content}` };
+    body: html`${q.embedded ? '' : tabs('/finance', tab, [['overview', 'Overview'], ['forecast', 'Forecast'], ['reconciliation', 'Reconciliation', openEx.length], ['expenses', 'Expenses'], ['valuation', 'Valuation']])}${content}` };
 }
 
 // ---------------------------------------------------------------- compliance, growth, knowledge

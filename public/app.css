@@ -365,7 +365,7 @@ html.js [data-autosubmit-hide] { display: none; }
 .chart .pt circle { fill: var(--surface); stroke: var(--accent); stroke-width: 2; transition: r var(--t-fast) var(--ease); } .chart .pt.below circle { stroke: var(--bad); fill: var(--bad); }
 .chart .pt .hit { fill: transparent; } .chart .pt:hover circle { r: 5.5; fill: var(--accent); }
 .chart-note { font-size: var(--fs-xs); color: var(--ink-3); }
-.finance-visuals { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(300px, .8fr); gap: var(--s4); align-items: stretch; }
+.finance-visuals { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(280px, 1fr); gap: var(--s4); align-items: stretch; }
 .finance-visuals > .panel { height: 100%; }
 .finance-exceptions { background: var(--warn-bg); border-color: color-mix(in srgb, var(--warn) 20%, var(--line)); }
 .exception-inner { padding: var(--s4); border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--sunken); }
