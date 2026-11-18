@@ -86,3 +86,16 @@ Context drawer rebuild (5 tabs), Headquarters Organisation/Live Handoffs views, 
 - Fixed during verification: records tests (date range over the endpoint limit; JSON routes legitimately return text 404), notification popover markup rendered for roles without /attention (now founder-only), Reliability "Backups & Recovery" slug mismatch (`backups-and-recovery`), added test/dept-tabs.test.ts so no specified tab can silently fall back to the placeholder.
 - Browser pass (Chrome-class pane): /attention at 1440, /departments/engineering at 375 (no page-level horizontal scroll). Not yet viewed: tablet width, every department overview with populated data, drawer wide mode, keyboard-only walkthrough, reduced motion. Dev DB is empty so populated states are covered only by tests.
 - Codex independent review of auth/CSRF/escaping/SQL/migrations: started; findings to be recorded here.
+
+## Codex independent review (recorded)
+No CSRF bypass, GET mutation, exploitable HTML injection or SQL injection found. Eight findings, all fixed and covered by tests (`test/security-fixes.test.ts`, `test/consistency-fixes.test.ts`):
+- P1 finance export leaked restricted case titles to accountants: restricted cases excluded for non-founders; founder exports containing them are classified restricted.
+- P1 support SLA/CSAT/article routes lacked a role gate: founder-only (matches ACCESS), same 404 as other refusals.
+- P1 privacy-log audit rows visible via /audit, /audit.csv and the event stream: `FOUNDER_ONLY_AUDIT` / `auditVisible()` in `src/dashboard.ts` filters all three.
+- P1 restricted worker role could SELECT privacy and other founder-only text tables: `WORKER_NO_READ` extended in `src/bootstrap.ts`.
+- P2 demo fixtures in the new finance view: migration `023_exclude_demo_money.sql` (020 untouched) plus `demoEnabled()` guards in svc reads.
+- P2 complaint acknowledgement race and similar check-then-insert commands: case-row locks and advisory locks.
+- P2 plan create vs move race: shared `pg_advisory_xact_lock` (one global key; per-plan key if plans multiply).
+- P2 document existence probe: a hidden-ref collision now answers like a fresh registration (audited founder-only). Trade-off: a legal user believes it succeeded. A scoped-uniqueness migration would be the full fix.
+Updated two `test/svc-b.test.ts` assertions that expected viewers to read support reports (now refused, by design).
+Final suite: 146 tests, 139 pass; the 7 failures are the pre-existing Windows engineering-scope/docker-sandbox tests.

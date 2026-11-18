@@ -7,6 +7,7 @@ import type { ExperimentCreate, ExperimentResultRecord, ExperimentConclude, Desi
 
 export async function createExperiment(sql: Sql, a: Actor, i: ExperimentCreate): Promise<Mutation> {
   return sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${'experiment:' + i.key}))`; // serialise first-write-wins so a racing create replays instead of hitting the unique key
     const [e] = await tx<{ id: string }[]>`SELECT id FROM experiments WHERE key = ${i.key}`;
     if (e) return { ok: true, changed: false, id: e.id } as const;
     const [x] = await tx<{ id: string }[]>`INSERT INTO experiments (key, title, hypothesis, primary_metric, min_effect, planned_sample_per_variant, owner)

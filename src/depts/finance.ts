@@ -20,12 +20,13 @@ interface Series { id: string; label: string; note: string; lines: Line[]; reser
 const n = (v: unknown) => Number(v ?? 0);
 const css = raw('<link rel="stylesheet" href="/assets/dept-finance.css"><script src="/assets/dept-finance.js" defer></script>');
 
-async function load(sql: Sql) {
+const RESTRICTED_EXCEPTION = 'Restricted finance exception case'; // same masked label as office.ts for non-founders
+async function load(sql: Sql, founder = false) {
   const [f13] = await sql<{ body: any; as_of: Date; assumption_version: number; demo: boolean }[]>`SELECT body, as_of, assumption_version, demo FROM financial_snapshots WHERE kind = 'forecast13w' ORDER BY as_of DESC LIMIT 1`;
   const [f12] = await sql<{ body: any; assumption_version: number; demo: boolean }[]>`SELECT body, assumption_version, demo FROM financial_snapshots WHERE kind = 'forecast12m' ORDER BY as_of DESC LIMIT 1`;
   const [recon] = await sql<{ body: any; as_of: Date; source_period: string; recon_status: string; demo: boolean }[]>`SELECT body, as_of, source_period, recon_status, demo FROM financial_snapshots WHERE kind = 'reconciliation' ORDER BY as_of DESC LIMIT 1`;
   const assumptions = await sql<{ version: number; body: any; note: string }[]>`SELECT version, body, note FROM forecast_assumptions ORDER BY version DESC LIMIT 1`;
-  const exceptions = await sql<{ id: string; title: string; status: string; data: any; demo: boolean }[]>`SELECT id, title, status, data, demo FROM cases WHERE kind = 'finance_exception' AND closed_at IS NULL ORDER BY created_at DESC LIMIT 20`;
+  const exceptions = await sql<{ id: string; title: string; status: string; data: any; demo: boolean }[]>`SELECT id, CASE WHEN ${founder} OR sensitivity <> 'restricted' THEN title ELSE ${RESTRICTED_EXCEPTION} END AS title, status, CASE WHEN ${founder} OR sensitivity <> 'restricted' THEN data ELSE '{}'::jsonb END AS data, demo FROM cases WHERE kind = 'finance_exception' AND closed_at IS NULL ORDER BY created_at DESC LIMIT 20`;
   const bank = await sql<{ d: string; i: string; o: string }[]>`SELECT occurred_on::text d, sum(CASE WHEN amount_cents > 0 THEN amount_cents ELSE 0 END)::text i, sum(CASE WHEN amount_cents < 0 THEN -amount_cents ELSE 0 END)::text o FROM fin_lines WHERE source = 'bank' AND occurred_on >= current_date - 365 GROUP BY 1 ORDER BY 1`;
   const exp = await sql<{ d: string; c: string }[]>`SELECT date_trunc('week', incurred_on)::date::text d, sum(amount_cents)::text c FROM expenses WHERE incurred_on >= current_date - 365 GROUP BY 1 ORDER BY 1`;
   const [spend] = await sql<{ exp30: string; ai30: string; bank30: string; bankRows: number; book30: string; demo: boolean }[]>`SELECT
@@ -100,7 +101,7 @@ function moneySplit(mo: Awaited<ReturnType<typeof moneyOverview>>): Raw {
 }
 
 async function overview(sql: Sql, s: Session): Promise<Raw> {
-  const d = await load(sql);
+  const d = await load(sql, s.role === 'founder');
   const [mo, up] = await Promise.all([moneyOverview(sql, actorOf(s)), upcomingExpenses(sql, actorOf(s), { days: 30 })]);
   const sp = d.spend; const w: any[] = d.f13?.body.periods ?? [];
   const reserve = d.a ? n(d.a.body.reserveCents) : null;
@@ -187,7 +188,7 @@ async function scenariosPanel(sql: Sql, s: Session): Promise<Raw> {
 }
 
 async function exceptionsPanel(sql: Sql, s: Session): Promise<Raw> {
-  const cases = await sql<{ id: string; title: string; status: string }[]>`SELECT id, title, status FROM cases WHERE kind = 'finance_exception' AND closed_at IS NULL ORDER BY created_at DESC LIMIT 15`;
+  const cases = await sql<{ id: string; title: string; status: string }[]>`SELECT id, CASE WHEN ${s.role === 'founder'} OR sensitivity <> 'restricted' THEN title ELSE ${RESTRICTED_EXCEPTION} END AS title, status FROM cases WHERE kind = 'finance_exception' AND closed_at IS NULL ORDER BY created_at DESC LIMIT 15`;
   const rows = await Promise.all(cases.map(async (c) => ({ c, d: await exceptionDetail(sql, { userId: s.userId, role: s.role }, c.id) })));
   return section('Evidence and assignment', rows.length ? html`<ul class="caselist" role="list">${rows.map(({ c, d }) => html`<li class="case-row"><div class="case-main">${inspectLink(`/work/${c.id}`, c.title)}
     <p class="case-meta">${d.assignment ? html`Owner <strong>${d.assignment.assignee}</strong>${d.assignment.due_on ? ` · due ${d.assignment.due_on}` : ''}` : 'Unassigned'} · ${d.evidence.length} evidence item${d.evidence.length === 1 ? '' : 's'}</p>

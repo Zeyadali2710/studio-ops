@@ -8,7 +8,7 @@
  */
 import type { Sql } from './db.ts';
 import { getSetting } from './db.ts';
-import type { Session } from './auth.ts';
+import type { Session, Role } from './auth.ts';
 import {
   html, raw, table, kpi, stats, plural, section, badge, money, dollars, time, short, form, json, sourceRecord, demo, icon, avatar, statePill, humanize, roleTitle, deptName, deptDot, emptyState, callout,
   idChip, inspectLink, sydney, ago, tabs, meter, miniBars, toneOf, DEPT_HUE, STATE_LABEL, SETTINGS_TABS, type Raw, type LayoutOpts, type AgentState,
@@ -739,11 +739,15 @@ export async function decisionsPage(sql: Sql, s: Session): Promise<PageOut> {
 
 // ---------------------------------------------------------------- audit, settings
 
-export async function audit(sql: Sql, q: Q): Promise<PageOut> {
+/** Audit action prefixes that concern restricted data: founder only on the audit page, the CSV export and the live stream. Extend here. */
+export const FOUNDER_ONLY_AUDIT = ['privacy.', 'compliance.privacy_log.', 'security.', 'support.csat'];
+export const auditVisible = (sql: Sql, role: Role) => role === 'founder' ? sql`true` : sql`NOT EXISTS (SELECT 1 FROM unnest(${FOUNDER_ONLY_AUDIT}::text[]) fp WHERE starts_with(audit.action, fp))`;
+
+export async function audit(sql: Sql, q: Q, role: Role = 'viewer'): Promise<PageOut> {
   const rows = await sql<{ id: string; at: Date; actor: string; action: string; result: string; policy: string | null; resource: string | null; case_id: string | null; evidence_digest: string | null }[]>`
     SELECT id, at, actor, action, result, policy, resource, case_id, evidence_digest FROM audit
      WHERE (${q.actor ?? null}::text IS NULL OR actor ILIKE ${'%' + (q.actor ?? '') + '%'}) AND (${q.action ?? null}::text IS NULL OR action ILIKE ${'%' + (q.action ?? '') + '%'})
-       AND (${q.result || null}::text IS NULL OR result = ${q.result || null}) ORDER BY id DESC LIMIT 300`;
+       AND (${q.result || null}::text IS NULL OR result = ${q.result || null}) AND ${auditVisible(sql, role)} ORDER BY id DESC LIMIT 300`;
   const qs = new URLSearchParams(Object.entries(q).filter(([k, v]) => v && ['actor', 'action', 'result'].includes(k)) as [string, string][]).toString();
   return { subtitle: `${rows.length === 300 ? 'Latest 300 entries' : plural(rows.length, 'entry', 'entries')}${qs ? ' matching your filters' : ''}. The log is append-only.`, actions: html`<a class="btn" href="/audit.csv?${qs}" download>${icon('arrowDown')}Export CSV</a>`, body: html`<form class="filters" method="get" role="search" aria-label="Search the audit log">
     <label class="field"><span>Actor</span><input name="actor" value="${q.actor ?? ''}" placeholder="e.g. founder"></label><label class="field"><span>Action</span><input name="action" value="${q.action ?? ''}" placeholder="e.g. decision"></label>

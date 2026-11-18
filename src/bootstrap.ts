@@ -32,7 +32,8 @@ const WORKER_WRITES: Record<string, string> = {
   file_reservations: 'INSERT, DELETE', provider_health: 'INSERT, UPDATE', heartbeats: 'INSERT, UPDATE',
   roles: 'UPDATE (last_heartbeat)',
 };
-const WORKER_NO_READ = ['users', 'sessions'];
+// Founder-only text (privacy log, security notes, access-review notes, customer CSAT comments, review notes, restricted document registers): no worker reads these.
+const WORKER_NO_READ = ['users', 'sessions', 'privacy_case_log', 'security_findings', 'access_reviews', 'csat_responses', 'compliance_review_decisions', 'document_register', 'document_versions'];
 const DECISION_INSERT_COLUMNS = 'kind, title, proposed_action, action_digest, impact, evidence, case_id, work_order_id, requested_by, expires_at';
 
 export async function grantWorker(tx: Tx): Promise<boolean> {

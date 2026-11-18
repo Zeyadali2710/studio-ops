@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Sql } from '../db.ts';
 import { audit } from '../db.ts';
 import type { Role } from '../auth.ts';
@@ -73,8 +74,15 @@ export async function registerDocument(sql: Sql, a: Actor, d: DocumentRegister):
   if (a.role !== 'founder' && a.role !== 'legal') throw forbidden();
   if (d.accessClass === 'founder_only' && a.role !== 'founder') throw forbidden();
   return sql.begin(async (tx) => {
-    const [e] = await tx<{ id: string }[]>`SELECT id FROM document_register WHERE ref = ${d.ref}`;
-    if (e) return { ok: true, changed: false, id: e.id } as const;
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${'document:' + d.ref}))`;
+    const [e] = await tx<{ id: string; access_class: string }[]>`SELECT id, access_class FROM document_register WHERE ref = ${d.ref}`;
+    if (e && DOC_VISIBLE[a.role].includes(e.access_class)) return { ok: true, changed: false, id: e.id } as const;
+    if (e) {
+      // A ref held by a document this actor cannot see answers exactly like a fresh registration (new random id, changed:true), so probing reveals nothing.
+      // Nothing is written; the founder sees the attempt in the audit log (founder-only action prefix).
+      await audit(tx, { actor: a.userId, action: 'security.document_ref_collision', result: 'hidden', resource: e.id });
+      return { ok: true, changed: true, id: randomUUID() } as const;
+    }
     const [r] = await tx<{ id: string }[]>`INSERT INTO document_register (ref, title, owner, access_class, created_by) VALUES (${d.ref}, ${d.title}, ${d.owner}, ${d.accessClass}, ${a.userId}) RETURNING id`;
     await audit(tx, { actor: a.userId, action: 'compliance.document.registered', result: 'ok', resource: r!.id, detail: { accessClass: d.accessClass } }); // id, not ref or title
     return { ok: true, changed: true, id: r!.id } as const;

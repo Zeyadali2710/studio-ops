@@ -8,7 +8,7 @@ import type { StripeFetcher } from '../stripe.ts';
 const FOUNDER: Actor['role'][] = ['founder'];
 
 async function complaintCase(tx: Tx, id: string) {
-  const [c] = await tx<{ id: string; kind: string }[]>`SELECT id, kind FROM cases WHERE id = ${id}`;
+  const [c] = await tx<{ id: string; kind: string }[]>`SELECT id, kind FROM cases WHERE id = ${id} FOR UPDATE`; // row lock serialises first-write commands on a case that has no complaint_state yet
   if (!c || c.kind !== 'complaint') throw new SvcError('not_found', 'not a complaint');
 }
 

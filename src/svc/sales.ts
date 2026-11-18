@@ -88,6 +88,7 @@ export const listInteractions = (sql: Sql, contactId: string) => sql<{ id: strin
 export async function createChecklist(sql: Sql, a: Actor, i: ChecklistCreate): Promise<Mutation> {
   return sql.begin(async (tx) => {
     await salon(tx, i.contactId);
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${'checklist:' + i.contactId}))`;
     const [e] = await tx<{ id: string }[]>`SELECT id FROM onboarding_checklists WHERE contact_id = ${i.contactId}`;
     if (e) return { ok: true, changed: false, id: e.id } as const;
     if (i.dealId) { const [d] = await tx`SELECT 1 FROM deals WHERE id = ${i.dealId} AND contact_id = ${i.contactId}`; if (!d) throw notFound('Deal for this salon'); }

@@ -1,4 +1,5 @@
 import type { Sql, Tx } from '../db.ts';
+import { demoEnabled } from '../demo-adapter/index.ts';
 import { audit } from '../db.ts';
 import { SvcError, notFound, type Actor, type Mutation } from './common.ts';
 import type { AssetCreate, AssetDecision, AudienceCreate, AttributionCreate, ChannelMetricRecord, ChannelView } from '../contracts/growth.ts';
@@ -112,6 +113,7 @@ export const attributionSummary = (sql: Sql) => sql<{ campaign_id: string; campa
 
 export async function createAudience(sql: Sql, a: Actor, i: AudienceCreate): Promise<Mutation> {
   return sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${'audience:' + i.name}))`;
     const [e] = await tx<{ id: string }[]>`SELECT id FROM audiences WHERE name = ${i.name}`;
     if (e) return { ok: true, changed: false, id: e.id } as const; // same name = same audience; edits are a new name
     const [r] = await tx<{ id: string }[]>`INSERT INTO audiences (name, description, channel, definition, created_by) VALUES (${i.name}, ${i.description}, ${i.channel}, ${tx.json(i.definition as never)}, ${a.userId}) RETURNING id`;
@@ -130,7 +132,7 @@ export async function listAudiences(sql: Sql) {
     if (r.channel !== 'email') return { ...r, reachable: null as number | null, matching: null as number | null };
     const d = r.definition ?? {};
     const [c] = await sql<{ matching: number; reachable: number }[]>`SELECT count(*)::int AS matching, count(*) FILTER (WHERE email IS NOT NULL AND NOT suppressed AND consent_basis IN ('express','inferred'))::int AS reachable
-      FROM contacts WHERE kind = 'salon' AND (${d.stages?.length ? sql`stage = ANY(${d.stages})` : sql`true`}) AND (${d.sources?.length ? sql`source = ANY(${d.sources})` : sql`true`}) AND (${d.minFit != null ? sql`coalesce(fit, -1) >= ${d.minFit}` : sql`true`})`;
+      FROM contacts WHERE kind = 'salon' AND (${demoEnabled()} OR NOT demo) AND (${d.stages?.length ? sql`stage = ANY(${d.stages})` : sql`true`}) AND (${d.sources?.length ? sql`source = ANY(${d.sources})` : sql`true`}) AND (${d.minFit != null ? sql`coalesce(fit, -1) >= ${d.minFit}` : sql`true`})`;
     return { ...r, reachable: c!.reachable as number | null, matching: c!.matching as number | null };
   }));
 }

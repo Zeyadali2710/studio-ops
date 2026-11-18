@@ -264,9 +264,9 @@ test('support: SLA policy, CSAT (one per case, comment masked), article stats', 
   await refused(sup.recordCsat(sql, founder, { caseId: other.id, score: 3 }), 'not_found');
   await refused(sup.recordCsat(sql, viewer, { caseId: t.id, score: 3 }), 'forbidden');
   assert.equal(await auditCount('support.csat_recorded'), 1);
-  const f = await sup.csatSummary(sql, founder); const v = await sup.csatSummary(sql, viewer);
+  const f = await sup.csatSummary(sql, founder);
   assert.deepEqual([f.responses, f.average, f.satisfiedShare, f.recent[0]!.comment], [1, 4, 1, 'Quick reply, thanks']);
-  assert.equal(v.recent[0]!.comment, null, 'customer text is masked for other roles'); assert.equal(v.average, 4);
+  await refused(sup.csatSummary(sql, viewer), 'forbidden'); // support data is founder-only (Codex review finding 2)
 
   const stats = { slug: 'support-ack', day: '2026-11-17', views: 40, helpful: 10, unhelpful: 5, deflections: 12 };
   assert.equal((await sup.recordArticleStats(sql, founder, stats)).changed, true);
@@ -275,7 +275,8 @@ test('support: SLA policy, CSAT (one per case, comment masked), article stats', 
   await refused(sup.recordArticleStats(sql, founder, { ...stats, helpful: 60 }), 'invalid');
   await refused(sup.recordArticleStats(sql, founder, { ...stats, slug: 'no-such-article' }), 'not_found');
   assert.equal(await auditCount('support.article_stats_recorded'), 2);
-  const [a] = await sup.articleStats(sql, viewer, 365);
+  await refused(sup.articleStats(sql, viewer, 365), 'forbidden'); // founder-only (Codex review finding 2)
+  const [a] = await sup.articleStats(sql, founder, 365);
   assert.deepEqual([a!.slug, a!.views, a!.helpfulShare], ['support-ack', 50, 10 / 15]);
 });
 

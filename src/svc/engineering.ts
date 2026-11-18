@@ -43,6 +43,7 @@ export async function movePlanItem(sql: Sql, actor: string, role: string, req: {
   return idempotent<MoveResult>(sql, 'plan.move', req.idempotencyKey, actor, async (tx) => {
     const refuse = async (r: MoveResult) => { await audit(tx, { actor, action: 'engineering.plan.move', result: 'denied', resource: req.id, detail: { error: r.error, start: req.start, end: req.end } }); return r; };
     if (!/^[0-9a-f-]{36}$/i.test(req.id)) return refuse(fail('unknown_task'));
+    await tx`SELECT pg_advisory_xact_lock(hashtext('plan_graph'))`; // one lock for graph creation and moves (ponytail: single plan, per-plan key if plans multiply). Idempotency replay returns before this runs.
     // Lock the item and its neighbours in id order so two concurrent moves of connected items cannot both pass the check.
     await tx`SELECT id FROM delivery_plan_items WHERE id = ${req.id} OR id IN (SELECT depends_on_id FROM plan_dependencies WHERE item_id = ${req.id}) OR id IN (SELECT item_id FROM plan_dependencies WHERE depends_on_id = ${req.id}) ORDER BY id FOR UPDATE`;
     const [t] = await ITEMS(tx, req.id);
@@ -69,6 +70,7 @@ export async function createPlanItem(sql: Sql, actor: string, role: string, inpu
     if (!valid(c.start) || !valid(c.end) || ms(c.end) < ms(c.start)) return refuse('invalid_range');
     if (c.agent && !(await tx`SELECT 1 FROM roles WHERE id = ${c.agent}`).length) return refuse('unknown_agent');
     if (c.caseId && !(await tx`SELECT 1 FROM cases WHERE id = ${c.caseId}`).length) return refuse('unknown_case');
+    await tx`SELECT pg_advisory_xact_lock(hashtext('plan_graph'))`; // one lock for graph creation and moves (ponytail: single plan, per-plan key if plans multiply). Idempotency replay returns before this runs.
     const deps = [...new Set(c.dependsOn)];
     const have = deps.length ? await ITEMS(tx).then((r) => r.filter((x) => deps.includes(x.id))) : [];
     if (have.length !== deps.length) return refuse('unknown_dependency');

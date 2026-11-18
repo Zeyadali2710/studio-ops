@@ -1,4 +1,5 @@
 import type { Sql } from '../db.ts';
+import { demoEnabled } from '../demo-adapter/index.ts';
 import { audit } from '../db.ts';
 import { SlaPolicyInput, CsatInput, ArticleStatsInput, type SlaState } from '../contracts/support.ts';
 import { type Actor, SvcError, need, parse, mapPg } from './shared-b.ts';
@@ -36,11 +37,12 @@ export async function setSlaPolicy(sql: Sql, a: Actor, raw: unknown) {
 }
 
 /** SLA position of every support ticket against the stored policy. First response comes from the first recorded staff reply event. */
-export async function slaReport(sql: Sql, _a: Actor, now = new Date()) {
+export async function slaReport(sql: Sql, a: Actor, now = new Date()) {
+  need(a, FOUNDER); // the Support page is founder only; so are its reports
   const policies = await sql<Policy[]>`SELECT severity, first_response_minutes, resolution_minutes FROM ticket_sla_policies ORDER BY severity`;
   const byProfile = new Map(policies.map((p) => [p.severity, p]));
   const cases = await sql<{ id: string; severity: string; created_at: Date; closed_at: Date | null; first_reply: Date | null }[]>`SELECT c.id, c.severity, c.created_at, c.closed_at, (SELECT min(at) FROM case_events e WHERE e.case_id = c.id AND e.kind = 'reply') first_reply
-    FROM cases c WHERE c.kind = 'support' ORDER BY c.created_at DESC LIMIT 500`;
+    FROM cases c WHERE c.kind = 'support' AND (${demoEnabled()} OR NOT c.demo) ORDER BY c.created_at DESC LIMIT 500`;
   const rows = cases.map((c) => ({ id: c.id, severity: c.severity, firstResponse: slaState(byProfile.get(c.severity), c, 'first_response', c.first_reply, now), resolution: slaState(byProfile.get(c.severity), c, 'resolution', c.closed_at, now) }));
   const tally = (pick: (r: typeof rows[number]) => SlaState) => { const t: Record<SlaState, number> = { no_policy: 0, on_track: 0, at_risk: 0, breached: 0, met: 0 }; for (const r of rows) t[pick(r)]++; return t; };
   return { policies, rows, firstResponse: tally((r) => r.firstResponse.state), resolution: tally((r) => r.resolution.state) };
@@ -52,7 +54,7 @@ export async function recordCsat(sql: Sql, a: Actor, raw: unknown) {
   need(a, FOUNDER); const i = parse(CsatInput, raw);
   try {
     return await sql.begin(async (tx) => {
-      const [c] = await tx<{ kind: string }[]>`SELECT kind FROM cases WHERE id = ${i.caseId}`;
+      const [c] = await tx<{ kind: string }[]>`SELECT kind FROM cases WHERE id = ${i.caseId} FOR UPDATE`;
       if (!c || c.kind !== 'support') throw new SvcError('not_found', 'not a support case');
       const [ex] = await tx<{ id: string; score: number }[]>`SELECT id, score FROM csat_responses WHERE case_id = ${i.caseId}`;
       if (ex) { if (ex.score === i.score) return { id: ex.id, changed: false }; throw new SvcError('conflict', 'this case already has a different rating'); }
@@ -64,6 +66,7 @@ export async function recordCsat(sql: Sql, a: Actor, raw: unknown) {
 }
 
 export async function csatSummary(sql: Sql, a: Actor) {
+  need(a, FOUNDER);
   const rows = await sql<{ case_id: string; score: number; comment: string; created_at: Date }[]>`SELECT case_id, score, comment, created_at FROM csat_responses ORDER BY created_at DESC LIMIT 500`;
   const dist = [1, 2, 3, 4, 5].map((s) => ({ score: s, count: rows.filter((r) => r.score === s).length }));
   return {
@@ -90,7 +93,8 @@ export async function recordArticleStats(sql: Sql, a: Actor, raw: unknown) {
   } catch (e) { return mapPg(e); }
 }
 
-export async function articleStats(sql: Sql, _a: Actor, days = 30) {
+export async function articleStats(sql: Sql, a: Actor, days = 30) {
+  need(a, FOUNDER);
   const rows = await sql<{ slug: string; views: string; helpful: string; unhelpful: string; deflections: string }[]>`SELECT slug, sum(views)::text views, sum(helpful)::text helpful, sum(unhelpful)::text unhelpful, sum(deflections)::text deflections
     FROM help_article_stats WHERE day >= current_date - ${days}::int GROUP BY slug ORDER BY sum(views) DESC`;
   return rows.map((r) => { const h = Number(r.helpful), u = Number(r.unhelpful); return { slug: r.slug, views: Number(r.views), helpful: h, unhelpful: u, deflections: Number(r.deflections), helpfulShare: h + u ? h / (h + u) : null }; });

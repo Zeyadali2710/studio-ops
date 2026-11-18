@@ -186,7 +186,7 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   app.get('/records/policy/:id', page('Policy', (req) => R.policyRecord(sql, req.session!, (req.params as any).id), true));
   app.get('/records/chart', page('Chart record', (req) => R.chartRecord(sql, req.session!, req.query as any), true));
   app.get('/decisions', page('Decisions', (req) => P.decisionsPage(sql, req.session!), true));
-  app.get('/audit', page('Audit', (req) => P.audit(sql, req.query as any)));
+  app.get('/audit', page('Audit', (req) => P.audit(sql, req.query as any, req.session!.role)));
   app.get('/settings', page('Settings', (req) => P.settings(sql, req.session!, req.query as any)));
   app.get('/policies/:id/simulate', page('Policy simulation', async (req) => {
     const r = await simulatePolicy(sql, (req.params as any).id);
@@ -207,7 +207,7 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     const q = req.query as Record<string, string>;
     const rows = await sql<Record<string, unknown>[]>`SELECT id, at, actor, action, result, policy, resource, case_id, work_order_id, evidence_digest FROM audit
       WHERE (${q.actor ?? null}::text IS NULL OR actor ILIKE ${'%' + (q.actor ?? '') + '%'}) AND (${q.action ?? null}::text IS NULL OR action ILIKE ${'%' + (q.action ?? '') + '%'})
-        AND (${q.result || null}::text IS NULL OR result = ${q.result || null}) ORDER BY id DESC LIMIT 50000`;
+        AND (${q.result || null}::text IS NULL OR result = ${q.result || null}) AND ${P.auditVisible(sql, s.role)} ORDER BY id DESC LIMIT 50000`;
     await audit(sql, { actor: s.userId, action: 'audit.exported', result: 'ok', detail: { rows: rows.length } });
     const cols = ['id', 'at', 'actor', 'action', 'result', 'policy', 'resource', 'case_id', 'work_order_id', 'evidence_digest'];
     const cell = (v: unknown) => { const t = v instanceof Date ? v.toISOString() : String(v ?? ''); return /[",\n]|^[=+\-@]/.test(t) ? `"${t.replace(/"/g, '""').replace(/^([=+\-@])/, "'$1")}"` : t; };
@@ -263,7 +263,7 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     reply.raw.write('retry: 3000\n\n');
     const timer = setInterval(async () => {
       try {
-        const rows = await sql<{ id: string; at: Date; actor: string; action: string; result: string; case_id: string | null }[]>`SELECT id, at, actor, action, result, case_id FROM audit WHERE id > ${last} ORDER BY id LIMIT 50`;
+        const rows = await sql<{ id: string; at: Date; actor: string; action: string; result: string; case_id: string | null }[]>`SELECT id, at, actor, action, result, case_id FROM audit WHERE id > ${last} AND ${P.auditVisible(sql, s.role)} ORDER BY id LIMIT 50`;
         for (const r of rows) { last = Number(r.id); reply.raw.write(`id: ${r.id}\nevent: activity\ndata: ${JSON.stringify({ at: r.at, actor: r.action.startsWith('auth.') ? 'auth' : r.actor, action: r.action, result: r.result, case: s.role === 'founder' ? r.case_id : null })}\n\n`); }
         const [{ w }] = await sql<{ w: number }[]>`SELECT count(*)::int w FROM workers WHERE last_heartbeat > now() - interval '2 minutes' AND status <> 'gone'`;
         reply.raw.write(`event: ping

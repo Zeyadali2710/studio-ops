@@ -1,4 +1,5 @@
 import type { Sql, Tx } from '../db.ts';
+import { demoEnabled } from '../demo-adapter/index.ts';
 import { audit, digest, sha256 } from '../db.ts';
 import { forecast12m, valuation, type Assumptions, type Period as FcPeriod } from '../finance.ts';
 import { saveArtifact } from '../engineering.ts';
@@ -221,16 +222,16 @@ export async function listValuations(sql: Sql, a: Actor) {
 }
 
 // ------------------------------------------------------------------ reconciliation exceptions: owner and evidence
-async function exceptionCase(tx: Tx, id: string) {
-  const [c] = await tx<{ id: string; kind: string }[]>`SELECT id, kind FROM cases WHERE id = ${id}`;
-  if (!c || c.kind !== 'finance_exception') throw new SvcError('not_found', 'not a finance exception');
+async function exceptionCase(tx: Tx, id: string, role: Actor['role']) {
+  const [c] = await tx<{ id: string; kind: string; sensitivity: string }[]>`SELECT id, kind, sensitivity FROM cases WHERE id = ${id} FOR UPDATE`;
+  if (!c || c.kind !== 'finance_exception' || (c.sensitivity === 'restricted' && role !== 'founder')) throw new SvcError('not_found', 'not a finance exception');
 }
 
 /** Assigning replaces the current owner and keeps the earlier rows as history. */
 export async function assignException(sql: Sql, a: Actor, raw: unknown) {
   need(a, FIN); const i = parse(AssignExceptionInput, raw);
   return idempotent(sql, 'exception_assignments', i.idempotencyKey, async (tx) => {
-    await exceptionCase(tx, i.caseId);
+    await exceptionCase(tx, i.caseId, a.role);
     await tx`SELECT pg_advisory_xact_lock(hashtext(${'exc:' + i.caseId}))`;
     await tx`UPDATE exception_assignments SET is_current = false WHERE case_id = ${i.caseId} AND is_current`;
     const [row] = await tx<{ id: string }[]>`INSERT INTO exception_assignments (case_id, assignee, due_on, note, assigned_by, idem_key)
@@ -247,7 +248,7 @@ export async function addExceptionEvidence(sql: Sql, a: Actor, raw: unknown) {
   try {
     return await sql.begin(async (tx) => {
       await tx`SELECT pg_advisory_xact_lock(hashtext(${`evidence:${i.caseId}:${dg}`}))`;
-      await exceptionCase(tx, i.caseId);
+      await exceptionCase(tx, i.caseId, a.role);
       const [ex] = await tx<{ id: string }[]>`SELECT id FROM exception_evidence WHERE case_id = ${i.caseId} AND digest = ${dg}`;
       if (ex) return { row: ex, created: false };
       const artifactId = i.content ? await saveArtifact(tx, { caseId: i.caseId, kind: 'finance.evidence', body: i.content }) : null;
@@ -261,6 +262,8 @@ export async function addExceptionEvidence(sql: Sql, a: Actor, raw: unknown) {
 
 export async function exceptionDetail(sql: Sql, a: Actor, caseId: string) {
   need(a, FIN);
+  const [hid] = await sql`SELECT 1 FROM cases WHERE id = ${caseId} AND sensitivity = 'restricted' AND ${a.role !== 'founder'}`;
+  if (hid) return { assignment: null, history: [], evidence: [] }; // restricted case: no owner or evidence leaks to non-founders
   const [assignment] = await sql<{ id: string; assignee: string; due_on: string | null; note: string; assigned_by: string; created_at: Date }[]>`SELECT id, assignee, due_on::text, note, assigned_by, created_at FROM exception_assignments WHERE case_id = ${caseId} AND is_current`;
   const history = await sql<{ assignee: string; assigned_by: string; created_at: Date }[]>`SELECT assignee, assigned_by, created_at FROM exception_assignments WHERE case_id = ${caseId} ORDER BY created_at DESC`;
   const evidence = await sql<{ id: string; kind: string; description: string; ref: string | null; artifact_id: string | null; added_by: string; created_at: Date }[]>`SELECT id, kind, description, ref, artifact_id, added_by, created_at FROM exception_evidence WHERE case_id = ${caseId} ORDER BY created_at`;
@@ -268,7 +271,7 @@ export async function exceptionDetail(sql: Sql, a: Actor, caseId: string) {
 }
 
 // ------------------------------------------------------------------ report exports
-async function reportRows(tx: Tx, report: string, from?: string, to?: string): Promise<{ cols: string[]; rows: Record<string, unknown>[] }> {
+async function reportRows(tx: Tx, report: string, role: Actor['role'], from?: string, to?: string): Promise<{ cols: string[]; rows: Record<string, unknown>[] }> {
   const lo = from ?? '0001-01-01', hi = to ?? '9999-12-31';
   switch (report) {
     case 'money_monthly': {
@@ -278,9 +281,9 @@ async function reportRows(tx: Tx, report: string, from?: string, to?: string): P
     }
     case 'bank_balances': return { cols: ['account_label', 'source', 'as_of', 'amount_cents', 'verified', 'verified_by', 'recorded_by'], rows: await tx`SELECT account_label, source, as_of::text, amount_cents::int8 AS amount_cents, verified, verified_by, recorded_by FROM bank_balances WHERE as_of BETWEEN ${lo} AND ${hi} ORDER BY as_of` as never };
     case 'scheduled_expenses': return { cols: ['vendor', 'category', 'amount_cents', 'due_on', 'recurrence', 'status'], rows: await tx`SELECT vendor, category, amount_cents, due_on::text, recurrence, status FROM scheduled_expenses WHERE due_on BETWEEN ${lo} AND ${hi} ORDER BY due_on` as never };
-    case 'expenses': return { cols: ['vendor', 'category', 'amount_cents', 'incurred_on', 'source'], rows: await tx`SELECT vendor, category, amount_cents, incurred_on::text, source FROM expenses WHERE incurred_on BETWEEN ${lo} AND ${hi} ORDER BY incurred_on` as never };
-    case 'reconciliation_exceptions': return { cols: ['case_id', 'title', 'status', 'type', 'difference_cents', 'assignee', 'created_at'], rows: await tx`SELECT c.id AS case_id, c.title, c.status, c.data->>'type' AS type, c.data->>'differenceCents' AS difference_cents, a.assignee, c.created_at
-      FROM cases c LEFT JOIN exception_assignments a ON a.case_id = c.id AND a.is_current WHERE c.kind = 'finance_exception' AND c.created_at::date BETWEEN ${lo} AND ${hi} ORDER BY c.created_at` as never };
+    case 'expenses': return { cols: ['vendor', 'category', 'amount_cents', 'incurred_on', 'source'], rows: await tx`SELECT vendor, category, amount_cents, incurred_on::text, source FROM expenses WHERE incurred_on BETWEEN ${lo} AND ${hi} AND (${demoEnabled()} OR NOT demo) ORDER BY incurred_on` as never };
+    case 'reconciliation_exceptions': return { cols: ['case_id', 'title', 'status', 'type', 'difference_cents', 'assignee', 'created_at'], rows: await tx`SELECT c.id AS case_id, c.title, c.status, c.data->>'type' AS type, c.data->>'differenceCents' AS difference_cents, a.assignee, c.created_at, c.sensitivity
+      FROM cases c LEFT JOIN exception_assignments a ON a.case_id = c.id AND a.is_current WHERE c.kind = 'finance_exception' AND (${role === 'founder'} OR c.sensitivity <> 'restricted') AND (${demoEnabled()} OR NOT c.demo) AND c.created_at::date BETWEEN ${lo} AND ${hi} ORDER BY c.created_at` as never };
     default: return { cols: ['name', 'version', 'assumption_version', 'start_month', 'basis', 'annual_revenue_cents', 'result_digest', 'created_by', 'created_at'], rows: (await tx<{ name: string; version: number; assumption_version: number; start_month: string; result: { periods: FcPeriod[] }; result_digest: string; created_by: string; created_at: Date }[]>`SELECT name, version, assumption_version, start_month, result, result_digest, created_by, created_at FROM forecast_scenarios WHERE created_at::date BETWEEN ${lo} AND ${hi} ORDER BY name, version`)
       .map((r) => ({ name: r.name, version: r.version, assumption_version: r.assumption_version, start_month: r.start_month, basis: 'estimate', annual_revenue_cents: r.result.periods.reduce((s, p) => s + p.revenueCents, 0), result_digest: r.result_digest, created_by: r.created_by, created_at: r.created_at })) };
   }
@@ -291,9 +294,10 @@ export async function exportReport(sql: Sql, a: Actor, raw: unknown) {
   need(a, FIN); const i = parse(ExportInput, raw);
   if (i.from && i.to && i.from > i.to) throw new SvcError('invalid', 'from is after to');
   return idempotent(sql, 'report_exports', i.idempotencyKey, async (tx) => {
-    const { cols, rows } = await reportRows(tx, i.report, i.from, i.to);
+    const { cols, rows } = await reportRows(tx, i.report, a.role, i.from, i.to);
     const body = toCsv(cols, rows);
-    const artifactId = await saveArtifact(tx, { kind: 'report.csv', body, classification: 'internal' });
+    const classification = rows.some((r) => r.sensitivity === 'restricted') ? 'restricted' : 'internal'; // a founder export holding restricted titles stays founder-only
+    const artifactId = await saveArtifact(tx, { kind: 'report.csv', body, classification });
     const [row] = await tx<{ id: string; artifact_id: string }[]>`INSERT INTO report_exports (report, params, status, artifact_id, row_count, sha256, requested_by, idem_key, completed_at)
       VALUES (${i.report}, ${tx.json({ from: i.from ?? null, to: i.to ?? null } as never)}, 'done', ${artifactId}, ${rows.length}, ${sha256(body)}, ${a.userId}, ${i.idempotencyKey}, now()) RETURNING id, artifact_id`;
     await audit(tx, { actor: a.userId, action: 'finance.report_exported', result: 'ok', resource: row!.id, detail: { report: i.report, rows: rows.length, artifactId, role: a.role } });

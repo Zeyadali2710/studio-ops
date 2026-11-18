@@ -1,4 +1,5 @@
 import type { Sql, Tx } from '../db.ts';
+import { demoEnabled } from '../demo-adapter/index.ts';
 import { audit, digest } from '../db.ts';
 import { SetObjectivePlanInput, AddMilestoneInput, SetMilestoneStatusInput, DependencyInput, BriefingInput, type BriefingBody } from '../contracts/executive.ts';
 import { type Actor, SvcError, need, parse, idempotent, mapPg } from './shared-b.ts';
@@ -109,8 +110,8 @@ export async function objectivePlan(sql: Sql, a: Actor, today = sydneyToday()) {
 export async function briefingBody(sql: Sql | Tx, kind: 'daily' | 'weekly', today: string): Promise<BriefingBody> {
   const win = kind === 'daily' ? 1 : 7; const soon = addDays(today, win === 1 ? 7 : 14);
   const [dec] = await sql<{ k: number; oldest: Date | null }[]>`SELECT count(*)::int k, min(expires_at) oldest FROM decisions WHERE status = 'pending'`;
-  const [inc] = await sql<{ k: number }[]>`SELECT count(*)::int k FROM cases WHERE kind = 'incident' AND closed_at IS NULL`;
-  const late = await sql<{ department: string; k: number }[]>`SELECT department, count(*)::int k FROM cases WHERE closed_at IS NULL AND deadline < now() GROUP BY 1 ORDER BY 1`;
+  const [inc] = await sql<{ k: number }[]>`SELECT count(*)::int k FROM cases WHERE kind = 'incident' AND closed_at IS NULL AND (${demoEnabled()} OR NOT demo)`;
+  const late = await sql<{ department: string; k: number }[]>`SELECT department, count(*)::int k FROM cases WHERE closed_at IS NULL AND deadline < now() AND (${demoEnabled()} OR NOT demo) GROUP BY 1 ORDER BY 1`;
   const [ob] = await sql<{ proposed: number; approved: number; overdue: number; soon: number }[]>`SELECT count(*) FILTER (WHERE status = 'proposed')::int proposed, count(*) FILTER (WHERE status = 'approved')::int approved,
     count(*) FILTER (WHERE target_date < ${today}::date AND status IN ('proposed','approved'))::int overdue, count(*) FILTER (WHERE target_date BETWEEN ${today}::date AND ${soon}::date AND status IN ('proposed','approved'))::int soon FROM objectives`;
   const [ms] = await sql<{ overdue: number; soon: number }[]>`SELECT count(*) FILTER (WHERE due_on < ${today}::date AND status IN ('planned','in_progress'))::int overdue, count(*) FILTER (WHERE due_on BETWEEN ${today}::date AND ${soon}::date AND status IN ('planned','in_progress'))::int soon FROM objective_milestones`;
