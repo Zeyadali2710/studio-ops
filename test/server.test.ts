@@ -438,3 +438,30 @@ test('the attention count and the Decisions and Incidents badges come from recor
   assert.match(page, new RegExp(`aria-label="${n + 1} items? need you"`));
   assert.match(page, /<a href="\/attention"\s+title="Needs Your Attention">.*?<span class="count" aria-label="\d+ waiting">/s, 'open items surface on the attention entry');
 });
+
+// ---------------------------------------------------------------- redesign-03: delivery timeline API and demo isolation
+
+test('timeline: production reports awaiting_backend and refuses moves; demo mode is flagged and simulated', async () => {
+  const { cookie, csrf } = await signIn('founder');
+  delete process.env.OPS_DEMO_UI;
+  const g = (await app.inject({ method: 'GET', url: '/api/v1/engineering/gantt', headers: { cookie } })).json();
+  assert.equal(g.state, 'awaiting_backend'); assert.equal(g.tasks.length, 0);
+  const page = (await app.inject({ method: 'GET', url: '/departments/engineering', headers: { cookie } })).body;
+  assert.match(page, /Awaiting backend/); assert.doesNotMatch(page, /data-gantt/);
+  const mv = { id: 'd4', start: '2026-01-01', end: '2026-01-05', idempotencyKey: 'abcdefgh1' };
+  const refused = await app.inject({ method: 'POST', url: '/api/v1/engineering/gantt/move', headers: { cookie, 'content-type': 'application/json' }, payload: JSON.stringify({ ...mv, csrf }) });
+  assert.equal(refused.statusCode, 409); assert.equal(refused.json().simulated, false);
+  assert.equal((await app.inject({ method: 'POST', url: '/api/v1/engineering/gantt/move', headers: { cookie, 'content-type': 'application/json' }, payload: JSON.stringify(mv) })).statusCode, 403, 'csrf required');
+  process.env.OPS_DEMO_UI = '1';
+  try {
+    const demo = (await app.inject({ method: 'GET', url: '/departments/engineering', headers: { cookie } })).body;
+    assert.match(demo, /Demonstration data/); assert.match(demo, /data-gantt/);
+    const tasks = (await app.inject({ method: 'GET', url: '/api/v1/engineering/gantt', headers: { cookie } })).json().tasks;
+    const t = tasks.find((x: any) => x.id === 'd4');
+    const ok = (await app.inject({ method: 'POST', url: '/api/v1/engineering/gantt/move', headers: { cookie, 'content-type': 'application/json' }, payload: JSON.stringify({ id: 'd4', start: t.start, end: t.end, idempotencyKey: 'abcdefgh2', csrf }) })).json();
+    assert.ok(ok.ok && ok.simulated);
+    const [{ n }] = await sql<{ n: number }[]>`SELECT count(*)::int n FROM audit WHERE action LIKE 'gantt%'`; assert.equal(n, 0, 'demo moves never write audit rows');
+  } finally { delete process.env.OPS_DEMO_UI; }
+  const acct = await signIn('acct');
+  assert.equal((await app.inject({ method: 'GET', url: '/api/v1/engineering/gantt', headers: { cookie: acct.cookie } })).statusCode, 404, 'non-founder roles learn nothing');
+});

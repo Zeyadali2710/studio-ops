@@ -20,3 +20,14 @@ Everything in REQUIREMENTS.md still marked todo: tokens/component doc, 12 distin
 - The top-bar "Live" dot is green while every department shows Unavailable (no worker running). Spec requires Live only when connected and fresh: todo.
 - Remaining work is unchanged from "Not done" above. Next: tokens + DESIGN-SYSTEM.md, then Headquarters, Engineering, Finance overviews with typed contracts and the demo adapter, then Codex review.
 - Impeccable/Taste skills still not installed (G-ENV-2).
+
+## Checkpoint 3
+- `DESIGN-SYSTEM.md` written (tokens, reference extraction, state vocabulary).
+- Live indicator is truthful: SSE ping carries live worker count; `Live` only with workers, else `Connected · no workers running`.
+- First typed contract + demo adapter: `src/contracts/gantt.ts`, `src/demo-adapter/index.ts` (`OPS_DEMO_UI=1`, default off), `GET /api/v1/engineering/gantt`, `POST .../move` (CSRF, idempotency key, dependency validation, 409 in production, never audits).
+- Engineering Overview now leads with the delivery timeline (`src/gantt.ts`, `public/gantt.js`): demo-badged in demo mode, "Awaiting backend" otherwise. Verified in browser: keyboard move works, dependency violation refused with explanation.
+- Tests: `test/server.test.ts` 27/27, `test/nav.test.ts` and `test/demo-adapter.test.ts` pass.
+- To run demo mode locally: `OPS_DEMO_UI=1` before starting the server.
+
+## Next
+Context drawer rebuild (5 tabs), Headquarters Organisation/Live Handoffs views, Finance overview chart + exceptions rail, then Codex review of what exists.

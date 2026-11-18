@@ -247,13 +247,17 @@
 
   // ---------------------------------------------------------------- live: status, targeted region refresh, desk pings
   const live = $('#live'); const liveText = $('.live-text', live);
+  let liveBase = null;
   const setLive = (state, text) => { if (!live) return; live.dataset.state = state; liveText.textContent = text; live.title = text; };
   let lastBeat = Date.now(); let pending = false; let lastRefresh = 0; let refreshTimer; let skipped = false;
   if (live && window.EventSource) {
     const es = new EventSource('/events/stream');
-    es.onopen = () => { lastBeat = Date.now(); setLive('live', 'Live'); };
+    let workers = null;
+    const base = () => workers === null ? setLive('connecting', 'Connecting') : workers > 0 ? setLive('live', 'Live') : setLive('connected', 'Connected · no workers running, data may not change');
+    liveBase = base;
+    es.onopen = () => { lastBeat = Date.now(); base(); };
     es.onerror = () => setLive('reconnecting', 'Reconnecting…');
-    es.addEventListener('ping', () => { lastBeat = Date.now(); if (live.dataset.state !== 'live' && live.dataset.state !== 'updates') setLive('live', 'Live'); });
+    es.addEventListener('ping', (e) => { lastBeat = Date.now(); try { workers = JSON.parse(e.data).workers; } catch { workers = null; } if (live.dataset.state !== 'updates') base(); });
     es.addEventListener('activity', (e) => {
       lastBeat = Date.now();
       let a; try { a = JSON.parse(e.data); } catch { return; }
@@ -300,7 +304,7 @@
     const sub = $('.page-sub'); const nsub = $('.page-sub', doc); if (sub && nsub && !busyRegion(sub)) sub.innerHTML = nsub.innerHTML;
     applyOffice();
     if (held) { skipped = true; setLive('updates', 'Updates paused while you work · click to refresh'); }
-    else if (live?.dataset.state === 'updates' || skipped) { skipped = false; setLive('live', 'Live'); }
+    else if (live?.dataset.state === 'updates' || skipped) { skipped = false; liveBase ? liveBase() : setLive('live', 'Live'); }
   }
 
   // ---------------------------------------------------------------- relative times stay fresh without a refetch

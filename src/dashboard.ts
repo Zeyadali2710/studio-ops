@@ -18,6 +18,8 @@ import { budgetStatus } from './policy.ts';
 import { candidates } from './agents.ts';
 import { floor, departmentStates, spendByDay } from './office.ts';
 import { tabsOf, resolveTab } from './nav.ts';
+import { ganttView } from './gantt.ts';
+import { demoEnabled, demoGantt, unavailableGantt } from './demo-adapter/index.ts';
 import { ASSUMPTION_FIELDS } from './finance.ts';
 
 export { departmentStates } from './office.ts';
@@ -175,7 +177,7 @@ export async function department(sql: Sql, s: Session, id: string, q: Q = {}): P
     content = workspaceAwaiting(id, tab, d.name);
   } else {
     const next = scheds.filter((x) => x.next_run_at).sort((a, b) => +a.next_run_at! - +b.next_run_at!)[0];
-    content = html`<div data-region="dept-overview" class="stack-4">${stats(
+    content = html`<div data-region="dept-overview" class="stack-4">${id === 'engineering' ? ganttView(demoEnabled() ? demoGantt(s.userId) : unavailableGantt(), s.csrf) : ''}${stats(
       kpi('Ready', st.counts.queued, 'Queued now'), kpi('Waiting or blocked', st.counts.waiting + st.counts.blocked, 'On a decision, budget or dependency', st.counts.blocked ? 'bad' : st.counts.waiting ? 'warn' : ''),
       kpi('Failed', st.counts.failed, 'Out of retries, last 7 days', st.counts.failed ? 'bad' : ''),
       kpi('Spend this month', money(st.costMonth), html`${meter(st.budget.ratio, `${d.name} budget used`)} ${Math.round(st.budget.ratio * 100)}% of ${dollars(st.budget.capCents)} incl. reserved`))}

@@ -6,6 +6,8 @@
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
+import { demoEnabled, demoGantt, demoMove, unavailableGantt } from './demo-adapter/index.ts';
+import { MoveRequest } from './contracts/gantt.ts';
 import { join, normalize, sep } from 'node:path';
 import type { Sql } from './db.ts';
 import { audit, getSetting, setSetting, sha256 } from './db.ts';
@@ -201,6 +203,21 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     return reply.type('text/csv').header('Content-Disposition', 'attachment; filename="audit.csv"').send([cols.join(','), ...rows.map((r) => cols.map((c) => cell(r[c])).join(','))].join('\n'));
   });
 
+  // Typed delivery-timeline API (redesign-03). Founder only. Without OPS_DEMO_UI the service reports awaiting_backend and refuses moves; nothing is simulated in production.
+  app.get('/api/v1/engineering/gantt', async (req, reply) => {
+    const s = req.session; if (!s || s.role !== 'founder') return reply.code(404).send('Not found');
+    return reply.header('Cache-Control', 'no-store').send(demoEnabled() ? demoGantt(s.userId) : unavailableGantt());
+  });
+  app.post('/api/v1/engineering/gantt/move', async (req, reply) => {
+    const s = req.session; if (!s || s.role !== 'founder') return reply.code(404).send('Not found');
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (!body.csrf || body.csrf !== s.csrf) return reply.code(403).send({ ok: false, error: 'csrf' });
+    if (!demoEnabled()) return reply.code(409).send({ ok: false, simulated: false, error: 'demo_disabled', detail: 'Timeline editing is not connected to a live planning service yet.' });
+    const parsed = MoveRequest.safeParse(body); if (!parsed.success) return reply.code(400).send({ ok: false, simulated: true, error: 'invalid_range', detail: 'Malformed request.' });
+    const r = demoMove(s.userId, parsed.data);
+    return reply.code(r.ok ? 200 : 422).send(r);
+  });
+
   // Live stream: redacted audit events, resumable with Last-Event-ID.
   app.get('/events/stream', async (req, reply) => {
     const s = req.session;
@@ -214,7 +231,11 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
       try {
         const rows = await sql<{ id: string; at: Date; actor: string; action: string; result: string; case_id: string | null }[]>`SELECT id, at, actor, action, result, case_id FROM audit WHERE id > ${last} ORDER BY id LIMIT 50`;
         for (const r of rows) { last = Number(r.id); reply.raw.write(`id: ${r.id}\nevent: activity\ndata: ${JSON.stringify({ at: r.at, actor: r.action.startsWith('auth.') ? 'auth' : r.actor, action: r.action, result: r.result, case: s.role === 'founder' ? r.case_id : null })}\n\n`); }
-        reply.raw.write('event: ping\ndata: {}\n\n'); // lets the page tell "connected but quiet" from "stale"
+        const [{ w }] = await sql<{ w: number }[]>`SELECT count(*)::int w FROM workers WHERE last_heartbeat > now() - interval '2 minutes' AND status <> 'gone'`;
+        reply.raw.write(`event: ping
+data: ${JSON.stringify({ workers: w })}
+
+`); // lets the page tell "connected but quiet" from "stale"; workers=0 means data cannot be changing
       } catch { /* the next tick retries */ }
     }, 2000);
     req.raw.on('close', () => clearInterval(timer));
