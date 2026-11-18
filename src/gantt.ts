@@ -11,10 +11,11 @@ export function ganttView(g: GanttResponse, csrf: string): Raw {
   const min = Math.min(...all) - 2 * DAY; const max = Math.max(...all) + 2 * DAY; const span = max - min;
   const pct = (d: string) => ((ms(d) - min) / span * 100).toFixed(2);
   const days = Math.round(span / DAY);
-  const ticks = Array.from({ length: days + 1 }, (_, i) => min + i * DAY).filter((_, i) => i % 2 === 0);
+  const step = Math.max(1, Math.ceil(days / 8));
+  const ticks = Array.from({ length: days + 1 }, (_, i) => min + i * DAY).filter((_, i) => i % step === 0);
   const groups = [...new Set(g.tasks.map((t) => t.group))];
   const demo = g.source === 'demo';
-  const body = html`<div class="gantt" data-gantt data-csrf="${csrf}" data-demo="${demo ? 1 : 0}" style="--min:${min};--span:${span}">
+  const body = html`<div class="gantt" data-gantt data-csrf="${csrf}" data-demo="${demo ? 1 : 0}" style="--min:${min};--span:${span};--gw:${Math.max(520, days * 22)}px">
     <div class="gantt-axis" aria-hidden="true">${ticks.map((t) => html`<span style="left:${((t - min) / span * 100).toFixed(2)}%">${new Date(t).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', timeZone: 'UTC' })}</span>`)}</div>
     <div class="gantt-body"><div class="gantt-today" style="left:${pct(g.today)}%" title="Today"><span>Today</span></div>
     ${g.milestones.map((m) => html`<div class="gantt-milestone" style="left:${pct(m.date)}%" title="${m.title}, ${m.date}"><span>${m.title}</span></div>`)}

@@ -791,7 +791,7 @@ html[data-rail="mini"] .nav-group + .nav-group { border-top: 1px solid var(--lin
 
 /* delivery timeline */
 .gantt { display: grid; gap: var(--s3); min-width: 0; overflow-x: auto; }
-.gantt-axis, .gantt-body { position: relative; min-width: 520px; margin-left: 168px; }
+.gantt-axis, .gantt-body { position: relative; min-width: var(--gw, 520px); margin-left: 168px; }
 .gantt-axis { height: 20px; color: var(--ink-3); font-size: var(--fs-xs); }
 .gantt-axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
 .gantt-today { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px dashed var(--accent); z-index: 2; pointer-events: none; }
@@ -909,3 +909,4 @@ td, th, .pill, .chip, .meta, .tile-meta, .tile-delta, .case-meta, .sla, .att-why
   .drawer-body .loading { background: var(--line-2); }
   * { scroll-behavior: auto !important; }
 }
+.tile-text { font-size: var(--fs-xl); font-weight: 600; line-height: 1.3; letter-spacing: -.01em; }

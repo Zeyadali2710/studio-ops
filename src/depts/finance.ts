@@ -105,7 +105,7 @@ async function overview(sql: Sql, s: Session): Promise<Raw> {
   const [mo, up] = await Promise.all([moneyOverview(sql, actorOf(s)), upcomingExpenses(sql, actorOf(s), { days: 30 })]);
   const sp = d.spend; const w: any[] = d.f13?.body.periods ?? [];
   const reserve = d.a ? n(d.a.body.reserveCents) : null;
-  const runway = d.f13 ? (d.f13.body.runwayWeek ? `Below reserve in week ${d.f13.body.runwayWeek}` : 'Above reserve for all 13 weeks') : '—';
+  const runway = d.f13 ? html`<span class="tile-text">${d.f13.body.runwayWeek ? `Below reserve in week ${d.f13.body.runwayWeek}` : 'Above reserve for 13 weeks'}</span>` : '—';
   const burn = n(sp.exp30) + n(sp.ai30);
   const fcRev = w.reduce((a, p) => a + n(p.revenueCents), 0);
   const exTotal = d.exceptions.reduce((a, e) => a + Math.abs(n(e.data.differenceCents)), 0);
