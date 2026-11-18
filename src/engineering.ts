@@ -123,7 +123,19 @@ async function importReviewed(repo: RepoConfig, i: { repo: string; bundle: strin
   return dir;
 }
 
-async function addStudioLedgerCommit(relRepo: string, branch: string, family: string, input: StudioLedgerInput): Promise<string> {
+/** Newest upstream base inside the Ops-owned release repo: remote repos keep it at refs/src-remotes/origin/<base>, local ones at refs/src/<base>. */
+async function fetchLatestBase(dir: string, relRepo: string, base: string): Promise<string | null> {
+  for (const ref of [`refs/src-remotes/origin/${base}`, `refs/src/${base}`]) {
+    if ((await sh(`git fetch -q ${JSON.stringify(relRepo)} ${ref}`, dir)).code === 0) return git(dir, 'rev-parse FETCH_HEAD');
+  }
+  return null;
+}
+
+/**
+ * Adds the Studio ledger commit on top of the task's commits. First rebases them onto the latest base: every Ops PR edits ai/TASKS.md and
+ * ai/CHANGELOG.md, so a PR opened before another one merged would otherwise conflict. Code conflicts still fail loudly.
+ */
+export async function addStudioLedgerCommit(relRepo: string, branch: string, family: string, input: StudioLedgerInput, base = 'main'): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), 'studio-ledger-'));
   try {
     await git(dir, 'init -q');
@@ -131,6 +143,11 @@ async function addStudioLedgerCommit(relRepo: string, branch: string, family: st
     await git(dir, 'checkout -q -b ledger FETCH_HEAD');
     await git(dir, 'config user.email ops@studio.local');
     await git(dir, 'config user.name "Studio Ops (Claude worker)"');
+    const latest = await fetchLatestBase(dir, relRepo, base);
+    if (latest) {
+      const r = await sh(`git rebase ${latest}`, dir);
+      if (r.code !== 0) { await sh('git rebase --abort', dir); throw new Error(`rebase onto latest ${base} failed: ${r.out.slice(0, 400)}`); }
+    }
     const taskPath = join(dir, 'ai', 'TASKS.md');
     const changePath = join(dir, 'ai', 'CHANGELOG.md');
     const next = studioLedgerUpdates(family, input, readFileSync(taskPath, 'utf8'), readFileSync(changePath, 'utf8'));
@@ -140,8 +157,9 @@ async function addStudioLedgerCommit(relRepo: string, branch: string, family: st
       const stamp = `${input.date}T00:00:00Z`;
       const committed = await sh(`GIT_AUTHOR_DATE=${JSON.stringify(stamp)} GIT_COMMITTER_DATE=${JSON.stringify(stamp)} git commit -q -m ${JSON.stringify(`Record Studio Ops case ${input.id.slice(0, 8)}`)}`, dir);
       if (committed.code !== 0) throw new Error(`git commit Studio ledger: ${committed.out.slice(0, 400)}`);
-      await git(dir, `push -q ${JSON.stringify(relRepo)} HEAD:refs/ops/${branch}`);
     }
+    // '+': the rebase rewrote the task commits; relRepo is Ops-owned and refs/ops/<branch> is reset from the reviewed bundle on every release.
+    await git(dir, `push -q ${JSON.stringify(relRepo)} +HEAD:refs/ops/${branch}`);
     return await git(dir, 'rev-parse HEAD'); // await: the finally below deletes dir before an un-awaited git runs
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
@@ -785,7 +803,7 @@ async function releaseTask(ctx: Ctx): Promise<Record<string, unknown>> {
       releaseCommit = await addStudioLedgerCommit(relRepo, i.branch, 'anthropic', {
         id: i.caseId, title: c!.title, outcome: implementation?.outcome ?? 'verified and approved for merge', reviewVerdict: String(review.verdict ?? 'approved'),
         checks: implementation?.checks ?? [], date: (implementation?.finished_at ?? c!.created_at).toISOString().slice(0, 10),
-      });
+      }, repo.base ?? 'main');
       releaseFiles = [...new Set([...releaseFiles, 'ai/TASKS.md', 'ai/CHANGELOG.md'])];
     }
     const pr = await ctx.tool('pr.open', { env: repo.env, resource: { repo: i.repo, paths: releaseFiles, implementerFamily: i.implementerFamily }, action: { branch: i.branch, commit: releaseCommit }, impact: `Open a pull request for ${i.branch}` }, async () => {

@@ -4,7 +4,7 @@ import { execSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { changedFiles, outOfScope, parseStudioTasks, prepareWorkspace } from '../src/engineering.ts';
+import { addStudioLedgerCommit, changedFiles, outOfScope, parseStudioTasks, prepareWorkspace } from '../src/engineering.ts';
 
 function repo(files: Record<string, string>) {
   const dir = mkdtempSync(join(tmpdir(), 'scope-'));
@@ -45,4 +45,35 @@ test('a Studio task scope written as dir/** becomes a directory prefix that matc
   const [t] = parseStudioTasks('- **QA-002** `READY` · MEDIUM · VERIFY-001 — Audit `apps/api/test/**` and `docs/a.md`. Accept: suite passes.');
   assert.deepEqual(t!.scope, ['apps/api/test/', 'docs/a.md']);
   assert.deepEqual(outOfScope(['apps/api/test/x.test.ts', 'apps/api/src/y.ts'], t!.scope), ['apps/api/src/y.ts']);
+});
+
+test('release rebases the task onto the latest base, so two PRs that both edit the Studio ledger do not conflict', async () => {
+  const sh = (cmd: string, cwd: string) => execSync(cmd, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const root = mkdtempSync(join(tmpdir(), 'ledger-'));
+  const src = join(root, 'src'); const rel = join(root, 'rel.git');
+  mkdirSync(join(src, 'ai'), { recursive: true });
+  sh('git init -q -b main && git config user.email t@t && git config user.name t', src);
+  writeFileSync(join(src, 'ai', 'TASKS.md'), '# Open\n\n# Done (compact)\n');
+  writeFileSync(join(src, 'ai', 'CHANGELOG.md'), '| Date | Change | Reason | Impact |\n|---|---|---|---|\n');
+  sh('git add -A && git commit -q -m base', src);
+  sh('git checkout -q -b ops/task', src);
+  writeFileSync(join(src, 'code.ts'), 'export const x = 1;\n');
+  sh('git add -A && git commit -q -m task', src);
+  const reviewed = sh('git rev-parse HEAD', src);
+  sh('git checkout -q main', src);
+  // another PR merges first and edits the same ledger spot
+  writeFileSync(join(src, 'ai', 'TASKS.md'), '# Open\n\n# Done (compact)\n\n## 2026-11-18 — Studio Ops\n\n- OPS-OTHER — earlier PR <!-- studio-ops:other -->\n');
+  sh('git commit -q -am other', src);
+  const main = sh('git rev-parse HEAD', src);
+  sh(`git init -q --bare ${rel}`, root);
+  sh(`git fetch -q ${src} '+refs/heads/*:refs/src/*'`, rel);
+  assert.equal(sh('git rev-parse refs/src/ops/task', rel), reviewed);
+  sh('git update-ref refs/ops/task refs/src/ops/task', rel);
+  const head = await addStudioLedgerCommit(rel, 'task', 'anthropic', { id: 'abcdef1234', title: 'T', outcome: 'done.', reviewVerdict: 'approved', checks: ['pnpm lint'], date: '2026-11-18' });
+  sh(`git merge-base --is-ancestor ${main} ${head}`, rel); // throws if the latest base is not under the task
+  const tasks = sh(`git show ${head}:ai/TASKS.md`, rel);
+  assert.match(tasks, /studio-ops:other/);
+  assert.match(tasks, /studio-ops:abcdef12/);
+  assert.equal(sh(`git show ${head}:code.ts`, rel), 'export const x = 1;');
+  assert.equal(sh('git rev-parse refs/ops/task', rel), head);
 });
