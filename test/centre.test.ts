@@ -99,7 +99,7 @@ test('workforce: every tab renders from live state with explicit empty and gap s
     if (tab === 'organisation') { assert.match(r.body, /data-ctr-org/); assert.match(r.body, /data-inspect/); }
     if (tab === 'live-activity') assert.match(r.body, /Nothing is running|Nothing is leased/);
     if (tab === 'capacity') assert.match(r.body, /idle is not spare capacity|No worker running|Spare capacity/);
-    if (tab === 'models-and-permissions') { assert.match(r.body, /Gap: no founder route/); assert.match(r.body, /name="csrf"/); }
+    if (tab === 'models-and-permissions') { assert.match(r.body, /Change routing|Change tools/); assert.match(r.body, /name="csrf"/); }
   }
   const emp = await app.inject({ method: 'GET', url: '/workforce?tab=employees&state=unavailable', headers: { cookie } });
   assert.match(emp.body, /Configured role/); assert.match(emp.body, /Active process/);

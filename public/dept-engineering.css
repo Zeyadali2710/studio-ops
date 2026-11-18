@@ -9,9 +9,6 @@
 .eng-agents a { display: inline-flex; align-items: center; gap: var(--s2); color: var(--ink); min-width: 0; }
 .eng-agent-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); }
 .eng-filters { display: flex; flex-wrap: wrap; gap: var(--s1); }
-.chip-link { display: inline-flex; align-items: center; height: 28px; padding: 0 12px; border-radius: var(--r-pill); border: 1px solid var(--line); color: var(--ink-2); font-size: var(--fs-xs); background: var(--surface); }
-.chip-link[aria-current="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
-.chip-link[aria-current="true"]::before { content: "\2713"; margin-right: 4px; }
 .eng-board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(240px, 1fr); gap: var(--s3); overflow-x: auto; padding-bottom: var(--s2); }
 .eng-col { background: var(--sunken); border: 1px solid var(--line); border-radius: var(--r-lg); padding: var(--s3); display: grid; gap: var(--s2); align-content: start; }
 .eng-col h3 { margin: 0; font-size: var(--fs-sm); display: flex; justify-content: space-between; }

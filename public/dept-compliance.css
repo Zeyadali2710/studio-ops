@@ -1,5 +1,4 @@
 .cmp { display: grid; gap: var(--s4); }
-.cmp .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .cmp-split { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: var(--s4); align-items: start; }
 .cmp-main, .cmp-rail { display: grid; gap: var(--s4); min-width: 0; }
 @media (max-width: 1100px) { .cmp-split { grid-template-columns: minmax(0, 1fr); } }

@@ -8,6 +8,7 @@ import type { Sql } from './db.ts';
 import type { Session } from './auth.ts';
 import { canOpen } from './auth.ts';
 import { DEPARTMENTS, ROLES } from './org.ts';
+import { lifecycleView, loadExecutions, approvalsCss } from './approvals.ts';
 import {
   html, raw, icon, avatar, badge, humanize, time, idChip, callout, table, emptyState, section, plural, inspectLink, short, roleTitle, deptName, form, kpi, stats, sourceRecord, money,
   type Raw, type LayoutOpts,
@@ -47,10 +48,10 @@ export async function advisorConversation(sql: Sql, s: Session, dept: string | u
   const { chatThread } = await import('./dashboard.ts');
   const thread = await chatThread(sql, s, d.id);
   return html`<section class="panel chat-panel rec-chat" aria-labelledby="h-rc">
-    <header class="panel-head"><h2 id="h-rc">${avatar(d.lead, 24)}${d.name} advisor</h2><span class="meta"><a href="/departments/${d.id}?tab=advisor">Open in department</a></span></header>
+    <header class="panel-head"><h2 id="h-rc">${avatar(d.lead, 24)}${d.name} advisor</h2><span class="meta"><a href="/departments/${d.id}?tab=advisor${/^(case|decision):/.test(recordKey) ? `&ref=${recordKey}` : ''}">Ask the advisor about this</a></span></header>
     <div class="thread-scroll" data-thread data-drawer-thread>${thread}</div>
     <button type="button" class="new-msgs" data-new-msgs hidden>${icon('arrowDown')}New messages</button>
-    ${s.role === 'founder' ? html`<form method="post" action="/departments/${d.id}/chat" class="composer" data-chat="${d.id}" data-draft="rec:${recordKey}"><input type="hidden" name="csrf" value="${s.csrf}">
+    ${s.role === 'founder' ? html`<form method="post" action="/departments/${d.id}/chat" class="composer" data-chat="${d.id}" data-draft="rec:${recordKey}"><input type="hidden" name="csrf" value="${s.csrf}">${/^(case|decision):/.test(recordKey) ? html`<input type="hidden" name="ref" value="${recordKey}">` : ''}
       <label for="rc-q" class="sr-only">Ask the ${d.name} advisor about ${about}</label>
       <textarea id="rc-q" name="body" required maxlength="4000" rows="2" placeholder="Follow up about ${about}"></textarea>
       <div class="composer-bar"><span class="hint" data-chat-status role="status">Enter to send · Shift+Enter for a new line</span><button class="btn btn-primary" type="submit">${icon('send')}Send</button></div></form>`
@@ -69,13 +70,15 @@ export async function decisionRecord(sql: Sql, s: Session, id: string): Promise<
     SELECT id, kind, title, proposed_action, action_digest, impact, evidence, case_id, work_order_id, requested_by, status, expires_at, decided_by, decided_at, note, created_at FROM decisions WHERE id = ${id}`;
   if (!d) return null;
   const [c] = d.case_id ? await sql<{ id: string; title: string; status: string; kind: string; sensitivity: string; department: string }[]>`SELECT id, title, status, kind, sensitivity, department FROM cases WHERE id = ${d.case_id}` : [];
-  const events = await sql<{ at: Date; actor: string; action: string; result: string; case_id: string | null }[]>`SELECT at, actor, action, result, case_id FROM audit WHERE resource = ${d.id} ORDER BY id DESC LIMIT 20`;
+  const events = await sql<{ at: Date; actor: string; action: string; result: string; case_id: string | null }[]>`SELECT at, actor, action, result, case_id FROM audit WHERE resource = ${d.id} OR detail->>'decision' = ${d.id} OR (${d.work_order_id}::uuid IS NOT NULL AND work_order_id = ${d.work_order_id}::uuid) ORDER BY id DESC LIMIT 20`;
+  const exec = (await loadExecutions(sql, [d])).get(d.id)!;
   const dept = c?.department ?? deptOfRole(d.requested_by) ?? 'executive';
   const founder = s.role === 'founder';
   const pending = d.status === 'pending';
   const summary = html`${pending ? callout(html`<p><strong>Waiting for you.</strong> ${d.impact}</p><p class="dim">Expires ${time(d.expires_at)}</p>`, 'warn', 'decisions') : callout(html`<p><strong>${humanize(d.status)}</strong>${d.decided_by ? html` by ${d.decided_by}` : ''} ${time(d.decided_at)}</p>${d.note ? html`<p>${d.note}</p>` : ''}`, d.status === 'approved' ? 'good' : 'info', d.status === 'approved' ? 'check' : 'info')}
     <dl class="facts"><div><dt>Asked by</dt><dd><span class="who-inline">${avatar(d.requested_by, 20)}${roleTitle(d.requested_by)}</span> ${time(d.created_at)}</dd></div><div><dt>Kind</dt><dd>${humanize(d.kind)}</dd></div>
       <div><dt>Impact</dt><dd>${d.impact}</dd></div>${c ? html`<div><dt>Case</dt><dd>${caseRef(s, c)} ${badge(c.status)}</dd></div>` : ''}</dl>
+    ${section('Lifecycle: proposal, authorisation, execution, completion', html`${approvalsCss}${lifecycleView(s, d, exec)}`)}
     ${pending && founder ? section('Decide', html`<div class="decision-actions">${form(s, `/decisions/${d.id}/approve`, html`<label class="field grow"><span>Note (optional)</span><input name="note" placeholder="Recorded with your approval"></label>`, 'Approve', 'primary', { icon: 'check', confirm: `Approve “${d.title}”? ${d.impact}` })}
       ${form(s, `/decisions/${d.id}/reject`, html`<label class="field grow"><span>Reason</span><input name="note" placeholder="Required to reject" required></label>`, 'Reject', '', { danger: true, confirm: `Reject “${d.title}”? Waiting work is cancelled.` })}</div>`) : pending ? html`<p class="hint">Only the founder decides.</p>` : ''}`;
   const activity = html`${section('History', html`<ol class="timeline"><li><span class="tl-dot" aria-hidden="true"></span><div><p><strong>Requested</strong> <span class="dim">${roleTitle(d.requested_by)} · ${time(d.created_at)}</span></p></div></li>

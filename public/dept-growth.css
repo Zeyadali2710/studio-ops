@@ -46,7 +46,6 @@
 .mk-dl { display: grid; grid-template-columns: auto 1fr; gap: 4px var(--s3); margin: 0; font-size: var(--fs-sm); }
 .mk-dl dt { color: var(--ink-3); } .mk-dl dd { margin: 0; overflow-wrap: anywhere; }
 .mk-lim { margin: 0; padding-left: 1.2em; color: var(--ink-2); display: grid; gap: var(--s1); }
-.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (max-width: 1100px) { .mk-layout, .mk-two { grid-template-columns: 1fr; } }
 @media (max-width: 760px) {
   .mk-cal { grid-template-columns: 1fr; }

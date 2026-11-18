@@ -15,6 +15,8 @@ import {
 } from './ui.ts';
 import { DEPARTMENTS, SCHEDULES, SUBSCRIPTIONS, KIND_DEPARTMENT } from './org.ts';
 import { budgetStatus } from './policy.ts';
+import { COMMAND_TTL_MINUTES, commandExpired } from './advisor.ts';
+import { lifecycleView, loadExecutions, lifecycleOf, scopeLabel, approvalsCss } from './approvals.ts';
 import { candidates } from './agents.ts';
 import { floor, departmentStates, spendByDay } from './office.ts';
 import { tabsOf, resolveTab } from './nav.ts';
@@ -105,7 +107,9 @@ export async function chatThread(sql: Sql, s: Session, id: string): Promise<Raw>
         <div class="bubble-wrap"><p class="msg-meta"><strong>${who === 'advisor' ? roleTitle(m.author) : who === 'system' ? 'Studio Ops' : m.author === s.userId ? 'You' : m.author}</strong> ${time(m.at)}</p>
         <div class="msg-bubble">${fmt(m.body)}
           ${m.command ? html`<div class="cmd ${m.command.state}"><p class="cmd-effect">${icon(m.command.op === 'pause' ? 'pause' : m.command.op === 'resume' ? 'play' : m.command.op === 'retry' ? 'retry' : 'engineering')}<span><strong>${humanize(m.command.op)} ${m.command.target}</strong> · ${m.command.effect}</span></p>
-            ${m.command.state === 'proposed' && founder ? form(s, `/chat/${m.id}/confirm`, '', 'Confirm and run', 'primary', { icon: 'check' }) : badge(m.command.state)}</div>` : ''}
+            ${m.command.state === 'proposed' && commandExpired(m.at) ? html`${badge('expired')} <p class="dim">Proposal expired ${COMMAND_TTL_MINUTES} minutes after it was made. Ask again for a fresh one.</p>`
+              : m.command.state === 'proposed' && founder ? html`${form(s, `/chat/${m.id}/confirm`, html`<input type="hidden" name="digest" value="${m.command.digest}">`, 'Confirm and run', 'primary', { icon: 'check' })}<p class="dim">Valid for ${COMMAND_TTL_MINUTES} minutes from ${time(m.at)}; checked against current state when you confirm.</p>`
+              : html`${badge(m.command.state)}${m.command.state === 'running' ? html` <span class="dim">Running; not reported done until it is verified.</span>` : ''}${m.command.reason ? html` <span class="dim">${m.command.reason}</span>` : ''}${m.command.evidence ? html` <span class="dim">Evidence: ${m.command.evidence}</span>` : ''}`}</div>` : ''}
         </div></div></li>`;
     })}
     ${waitingFor ? html`<li class="msg msg-advisor msg-pending" aria-live="polite"><div class="bubble-wrap"><div class="msg-bubble">${waitingFor.status === 'failed'
@@ -115,14 +119,14 @@ export async function chatThread(sql: Sql, s: Session, id: string): Promise<Raw>
 }
 
 /** The advisor conversation for one department: thread, new-message jump and the founder-only composer. */
-async function chatPanel(sql: Sql, s: Session, d: { id: string; name: string; lead: string }, head: unknown): Promise<Raw> {
+export async function chatPanel(sql: Sql, s: Session, d: { id: string; name: string; lead: string }, head: unknown, o: { ref?: string; prefill?: string } = {}): Promise<Raw> {
   return html`<section class="panel chat-panel" id="chat" aria-labelledby="h-chat">
     <header class="panel-head"><h2 id="h-chat">${avatar(d.lead, 24)}${d.name} advisor</h2>${head}</header>
     <div class="thread-scroll" data-region="chat" data-thread>${await chatThread(sql, s, d.id)}</div>
     <button type="button" class="new-msgs" data-new-msgs hidden>${icon('arrowDown')}New messages</button>
-    ${s.role === 'founder' ? html`<form method="post" action="/departments/${d.id}/chat" class="composer" id="composer" data-chat="${d.id}"><input type="hidden" name="csrf" value="${s.csrf}">
+    ${s.role === 'founder' ? html`<form method="post" action="/departments/${d.id}/chat" class="composer" id="composer" data-chat="${d.id}"><input type="hidden" name="csrf" value="${s.csrf}">${o.ref ? html`<input type="hidden" name="ref" value="${o.ref}">` : ''}
       <label for="q" class="sr-only">Message the ${d.name} advisor</label>
-      <textarea id="q" name="body" required maxlength="4000" rows="2" placeholder="Ask about ${d.name.toLowerCase()}, or type a command like “pause ${d.id}”"></textarea>
+      <textarea id="q" name="body" required maxlength="4000" rows="2" placeholder="Ask about ${d.name.toLowerCase()}, or type a command like “pause ${d.id}”">${o.prefill ?? ''}</textarea>
       <div class="composer-bar"><span class="hint" data-chat-status>Enter to send · Shift+Enter for a new line</span><button class="btn btn-primary" type="submit">${icon('send')}Send</button></div></form>`
       : html`<p class="hint composer-off">Only the founder can message advisors.</p>`}
   </section>`;
@@ -174,7 +178,9 @@ export async function department(sql: Sql, s: Session, id: string, q: Q = {}): P
       ${section('Permissions', html`${table(policies, [['Policy', (p) => html`<a href="/policies/${p.id}/simulate" class="strong">${label(p.name)}</a> <span class="dim">v${p.version}</span>`], ['Status', (p) => badge(p.status)], ['Autonomy', (p) => humanize(p.autonomy)], ['Allows', (p) => `${plural(p.tools.length, 'tool')}${Object.keys(p.limits ?? {}).length ? `, ${plural(Object.keys(p.limits).length, 'limit')}` : ''}`]], 'No policies apply.')}
         ${policies.length ? html`<details class="source"><summary>${icon('chevronRight')}Tool names and limits</summary><dl class="facts">${policies.map((p) => html`<div><dt>${label(p.name)}</dt><dd class="tags">${p.tools.map((t) => html`<code class="tag">${t}</code>`)}${Object.entries(p.limits ?? {}).map(([k, v]) => html`<code class="tag">${k}: ${String(v)}</code>`)}</dd></div>`)}</dl></details>` : ''}`, 'Enforced in application code')}
       ${subs.length ? html`<details class="source panel-fold"><summary>${icon('chevronRight')}Event subscriptions (${subs.length})</summary><ul class="plain">${subs.map(([e, k]) => html`<li><code>${e}</code> ${icon('arrowRight')} <code>${k}</code></li>`)}</ul></details>` : ''}`;
-  } else if (tab !== 'overview' && tab !== 'advisor' && tab !== 'chat') {
+  } else if (tab === 'advisor' || tab === 'chat') {
+    content = await (await import('./depts/advisor.ts')).renderAdvisor(sql, s, id, q);
+  } else if (tab !== 'overview') {
     content = (await DEPT_MODULES[id]?.tab?.(sql, s, tab, q)) ?? workspaceAwaiting(id, tab, d.name);
   } else if (tab === 'overview' && DEPT_MODULES[id]?.overview && (content = (await DEPT_MODULES[id]!.overview!(sql, s)) as Raw)) {
     // department-specific overview (src/depts)
@@ -199,9 +205,9 @@ export async function department(sql: Sql, s: Session, id: string, q: Q = {}): P
     actions: founder ? form(s, `/departments/${id}/${st.state === 'paused' ? 'resume' : 'pause'}`, '', st.state === 'paused' ? 'Resume department' : 'Pause department', st.state === 'paused' ? 'primary' : '',
       { icon: st.state === 'paused' ? 'play' : 'pause', confirm: st.state === 'paused' ? `Resume ${d.name}? It can claim work again.` : `Pause ${d.name}? It stops claiming new work and running work receives cancellation. Queued work is kept.` }) : undefined,
     crumbs: [['Departments', '/departments'], [d.name]],
-    body: html`<div class="workspace" data-tab="${tab === 'advisor' ? 'chat' : tab}">
+    body: html`<div class="workspace" data-tab="${tab === 'chat' ? 'advisor' : tab}">
       <div class="ws-main">${tabs(`/departments/${id}`, tab, tabsOf(id).map((t) => [t.slug, t.label] as [string, string]), `${d.name} views`)}<div class="ws-content">${content}</div></div>
-      <div class="ws-chat">${await chatPanel(sql, s, d, html`<a class="meta" href="/conversations?d=${id}">All conversations</a>`)}</div>
+      ${tab === 'advisor' || tab === 'chat' ? '' : html`<div class="ws-chat">${await chatPanel(sql, s, d, html`<a class="meta" href="/conversations?d=${id}">All conversations</a>`)}</div>`}
     </div>` };
 }
 
@@ -539,7 +545,7 @@ export async function support(sql: Sql, s: Session, q: Q = {}): Promise<PageOut>
 
 /** Founder and accountant set the reconciliation materiality threshold (dollars in, cents stored). */
 const materialityForm = (s: Session, cents: number | null) => s.role === 'founder' || s.role === 'accountant'
-  ? form(s, '/finance/materiality', html`<label class="field"><span>Materiality threshold, AUD (blank escalates every difference)</span><input id="materiality" name="dollars" type="number" min="0" step="0.01" value="${cents == null ? '' : (cents / 100).toFixed(2)}"></label>`, 'Save threshold')
+  ? form(s, '/finance/materiality', html`<label class="field"><span>Materiality threshold, AUD (blank escalates every difference)</span><input name="dollars" type="number" min="0" step="0.01" value="${cents == null ? '' : (cents / 100).toFixed(2)}"></label>`, 'Save threshold')
   : '';
 
 /**
@@ -712,19 +718,21 @@ export async function knowledge(sql: Sql): Promise<PageOut> {
 // ---------------------------------------------------------------- decisions
 
 export async function decisionsPage(sql: Sql, s: Session): Promise<PageOut> {
-  const rows = await sql<{ id: string; kind: string; title: string; proposed_action: any; impact: string; evidence: any; status: string; expires_at: Date; created_at: Date; requested_by: string; case_id: string | null; decided_by: string | null; decided_at: Date | null; note: string | null }[]>`
+  const rows = await sql<{ id: string; kind: string; title: string; proposed_action: any; impact: string; evidence: any; status: string; expires_at: Date; created_at: Date; requested_by: string; case_id: string | null; work_order_id: string | null; decided_by: string | null; decided_at: Date | null; note: string | null }[]>`
     SELECT * FROM decisions ORDER BY (status = 'pending') DESC, created_at DESC LIMIT 100`;
   const proposed = await sql<{ id: string; name: string; version: number; rationale: string; tools: string[]; departments: string[]; limits: any }[]>`SELECT id, name, version, rationale, tools, departments, limits FROM policies WHERE status = 'proposed' ORDER BY name`;
   const caseTitles = new Map((await sql<{ id: string; title: string; status: string }[]>`SELECT id, title, status FROM cases WHERE id = ANY(${rows.map((r) => r.case_id).filter(Boolean) as string[]})`).map((c) => [c.id, c]));
   const founder = s.role === 'founder';
   const pending = rows.filter((d) => d.status === 'pending');
+  const exec = await loadExecutions(sql, rows.filter((d) => d.status !== 'pending'));
   return {
     subtitle: pending.length ? `${plural(pending.length, 'decision')} ${pending.length === 1 ? 'waits' : 'wait'} for you. Approving resumes the waiting work.` : 'Nothing is waiting for you.',
-    body: html`
+    body: html`${approvalsCss}
   <div data-region="decisions">${pending.length ? html`<ul class="decisions" role="list">${pending.map((d) => { const c = d.case_id ? caseTitles.get(d.case_id) : undefined; const hrs = (new Date(d.expires_at).getTime() - Date.now()) / 3_600_000; return html`<li><article id="${d.id}" class="decision" aria-labelledby="d-${d.id}">
     <header class="decision-head">${avatar(d.requested_by, 36)}<div><h2 id="d-${d.id}">${d.title}</h2><p class="dim">${humanize(d.kind)} · asked by ${roleTitle(d.requested_by)} ${time(d.created_at)}</p></div>
       <span class="pill ${hrs < 24 ? 't-warn' : 't-muted'}">${icon('clock')}Expires ${time(d.expires_at)}</span></header>
     <p class="impact">${d.impact}</p>
+    <p class="dim"><span class="pill ${scopeLabel(d.kind).startsWith('Standing') ? 't-warn' : 't-muted'}">${scopeLabel(d.kind)}</span> ${d.kind === 'policy_activation' ? 'Approving makes the policy active for future matching work.' : 'Approving authorises this exact action once; the authorisation then lasts 24 hours.'}</p>
     ${c ? html`<p class="decision-case">${icon('work')}${caseLink(d.case_id!, c.title)} ${badge(c.status)}</p>` : ''}
     <details class="source"><summary>${icon('chevronRight')}Exact action and evidence</summary><p>${idChip(d.id)}</p>${json({ action: d.proposed_action, evidence: d.evidence })}</details>
     ${founder ? html`<div class="decision-actions">${form(s, `/decisions/${d.id}/approve`, html`<label class="field grow"><span>Note (optional)</span><input name="note" placeholder="Recorded with your approval"></label>`, 'Approve', 'primary', { icon: 'check', confirm: `Approve “${d.title}”? ${d.impact}` })}
@@ -733,8 +741,11 @@ export async function decisionsPage(sql: Sql, s: Session): Promise<PageOut> {
   ${section('Proposed standing policies', proposed.length ? html`<ul class="plain policies">${proposed.map((p) => html`<li class="policy"><div><p><span class="strong">${label(p.name)}</span> <span class="dim">v${p.version}</span></p><p>${p.rationale}</p>
       <p class="dim">Applies to ${p.departments.map((d) => d === '*' ? 'every department' : deptName(d)).join(', ')} · ${plural(p.tools.length, 'tool')}${Object.keys(p.limits ?? {}).length ? ` · ${plural(Object.keys(p.limits).length, 'limit')}` : ''}</p>
       <details class="source"><summary>${icon('chevronRight')}Tools and limits</summary><p class="tags">${p.tools.map((t) => html`<code class="tag">${t}</code>`)}${Object.entries(p.limits ?? {}).map(([k, v]) => html`<code class="tag">${k}: ${String(v)}</code>`)}</p></details></div>
-      <div class="row-actions"><a class="btn btn-ghost" href="/policies/${p.id}/simulate">Simulate</a>${founder ? form(s, `/policies/${p.id}/activate`, '', 'Approve policy', 'primary', { confirm: `Approve the standing policy ${p.name}? Matching routine work then runs without asking again.` }) : ''}</div></li>`)}</ul>` : emptyState('No policies are proposed.', 'Agents propose a standing policy when the same approval keeps recurring.'), 'Approving one lets that routine work run without asking again', { id: 'policies' })}
-  ${section('History', table(rows.filter((d) => d.status !== 'pending'), [['Decision', (d) => html`<span id="${d.id}" class="anchor">${d.title}</span>`], ['Outcome', (d) => badge(d.status)], ['By', (d) => d.decided_by ?? '—'], ['When', (d) => time(d.decided_at)], ['Note', (d) => d.note ?? '']], 'No decisions yet.'), '', { id: 'history' })}` };
+      <div class="row-actions"><a class="btn btn-ghost" href="/policies/${p.id}/simulate">Simulate</a>${founder ? form(s, `/policies/${p.id}/activate`, '', 'Approve standing policy', 'primary', { confirm: `Approve the standing policy ${p.name}? Matching routine work then runs without asking again.` }) : ''}</div></li>`)}</ul>` : emptyState('No policies are proposed.', 'Agents propose a standing policy when the same approval keeps recurring.'), 'Standing: applies to future work. Approving one lets that routine work run without asking again', { id: 'policies' })}
+  ${section('History', table(rows.filter((d) => d.status !== 'pending'), [['Decision', (d) => html`<span id="${d.id}" class="anchor">${d.title}</span><br><span class="pill t-muted">${scopeLabel(d.kind)}</span>`], ['Outcome', (d) => badge(d.status)],
+    ['Execution', (d) => { const L = lifecycleOf(d, exec.get(d.id)!); return L.approved ? html`${badge(L.completed ? 'succeeded' : L.stage === 'failed' || L.stage === 'unverified' || L.stage === 'cancelled' ? 'failed' : 'pending')} <span class="dim">${L.completed ? 'Completed, with evidence' : humanize(L.stage)}</span>${L.lapse ? html`<br><span class="dim">${L.lapse.state === 'lapsed' ? 'Authorisation lapsed' : 'Authorisation lapses'} ${time(L.lapse.at)}</span>` : ''}` : html`<span class="dim">Not run</span>`; }],
+    ['By', (d) => d.decided_by ?? '—'], ['When', (d) => time(d.decided_at)], ['Note', (d) => d.note ?? ''],
+    ['Lifecycle', (d) => html`<details class="source"><summary>${icon('chevronRight')}Show</summary>${lifecycleView(s, d, exec.get(d.id)!)}</details>`]], 'No decisions yet.'), '', { id: 'history' })}` };
 }
 
 // ---------------------------------------------------------------- audit, settings

@@ -1,7 +1,7 @@
 import type { DeptModule } from './types.ts';
 import type { Sql } from '../db.ts';
 import { listDeals, pipelineSummary, checklists } from '../svc/sales.ts';
-import { html, raw, section, kpi, stats, table, badge, emptyState, callout, humanize, time, plural, icon, roleTitle, money, ASSET_VERSION } from '../ui.ts';
+import { html, raw, section, kpi, stats, table, badge, emptyState, callout, humanize, time, plural, icon, roleTitle, money, ASSET_VERSION , inlineState } from '../ui.ts';
 
 /**
  * Sales and Partnerships workspace. Real data: contacts (salon CRM: stage, fit, consent, suppression, owner, next action) and
@@ -10,7 +10,7 @@ import { html, raw, section, kpi, stats, table, badge, emptyState, callout, huma
  */
 const BASE = '/departments/sales';
 const assets = html`<link rel="stylesheet" href="/assets/dept-sales.css?v=${ASSET_VERSION}">`;
-const awaiting = (what: string) => html`<span class="pill t-muted">Awaiting backend</span> <span class="dim">${what}</span>`;
+const awaiting = (what: string) => inlineState('awaiting_backend', what);
 
 const STAGES = ['lead', 'contacted', 'qualified', 'onboarding', 'live', 'lost'] as const;
 interface C { id: string; name: string; stage: string; fit: number | null; owner: string; last_touch_at: Date | null; next_action: string | null; source: string; consent_basis: string | null; consent_source: string | null; suppressed: boolean; suppressed_reason: string | null; demo: boolean }

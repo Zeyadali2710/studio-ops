@@ -59,7 +59,9 @@ export async function authorize(tx: Tx, q: AuthzRequest): Promise<AuthzResult> {
   const [role] = await tx<{ tools: string[]; seniority: string; paused: boolean }[]>`SELECT tools, seniority, paused FROM roles WHERE id = ${q.role}`;
   if (!role) return { ok: false, reason: `unknown role ${q.role}` };
   if (role.paused) return { ok: false, reason: `role ${q.role} is paused` };
-  if (!role.tools.some((t) => matches(t, q.tool))) return { ok: false, reason: `role ${q.role} does not hold tool ${q.tool}` };
+  // Founder restrictions (Workforce > Models & Permissions) can only remove tools the role already holds; they never add any.
+  const removed = (await getSetting<Record<string, string[]>>(tx, 'role_tool_restrictions', {}))[q.role] ?? [];
+  if (!role.tools.filter((t) => !removed.includes(t)).some((t) => matches(t, q.tool))) return { ok: false, reason: `role ${q.role} does not hold tool ${q.tool}${removed.length ? ' (a founder restriction may apply)' : ''}` };
 
   const candidates = await tx<PolicyRow[]>`SELECT * FROM policies WHERE status IN ('active','proposed')
     AND (effective_from IS NULL OR effective_from <= now()) AND (expires_at IS NULL OR expires_at > now())

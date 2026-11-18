@@ -16,7 +16,7 @@ Founder only (`POST /decisions/:id/approve|reject`, CSRF, role check returns 404
 - writes a `decision.approved|rejected` case event and a `decision.decided` audit row.
 
 ### Execution (built, with a display gap)
-After approval the worker leases the work order and the tool call is checked again against policy at execution time (`policy.ts`), recorded in audit as `tool.<name>`. The case Evidence and Technical Details panes show decisions, model runs and permission checks. Spec gap: the Approvals screen itself does not yet show the post-approval stages (queued, running, succeeded, failed) of the parked work order; it must (G-APR-1).
+After approval the worker leases the work order and the tool call is checked again against policy at execution time (`policy.ts`), recorded in audit as `tool.<name>`. The case Evidence and Technical Details panes show decisions, model runs and permission checks. Built (G-APR-1): `src/approvals.ts` (`loadExecutions`, `lifecycleOf`, `lifecycleView`) renders Proposed, Authorised (who, when, note), Execution (bound work order status, attempts, last error) and Completion on `/attention` (Approvals and Decisions tabs), the decision record and `/decisions`. Completion is shown only when the work order's `<kind>.completed` audit row exists; a `succeeded` work order without it is shown as unverified, and a decision with no work order is complete only with its `decision.decided` audit row. Failed or blocked work shows its cause and a Retry button (`POST /work-orders/:id/retry`).
 
 ### Display states the UI must distinguish (spec; `built` where noted)
 | State | Meaning | Source | UI |
@@ -65,3 +65,19 @@ Only the founder authorises; accountant and legal can open their own legacy scre
 
 ## 6. Acceptance hooks
 F9 (approval shows proposal, authorisation, execution): see ACCEPTANCE.md. Contract: `approvals.decision`, `approvals.history`, `approvals.execution` in CONTRACTS.md.
+
+## 7. Expiry and lapse (decision, reviewed in code)
+
+What `decide()` does: on approve it sets `expires_at = now() + 24h`. Who reads it afterwards: only `useTool` in `policy.ts`, which accepts an approved decision when `status='approved' AND expires_at > now()` and `approvalMatchesRequest` holds (`kind='policy_exception'`, same digest, same work order, same tool). Nothing else checks `expires_at` after approval; the worker does not requeue or cancel on lapse.
+
+So if the approved work order has not made its tool call within 24h (paused department, budget hold, long queue), the call finds no valid approval, audits `needs_decision`, files a new pending decision (idempotent per digest and work order) and parks the work order again. This fails safe: authority is bounded, never silently widened. Decision: semantics unchanged. It is not a clear bug, because a stale authorisation for a side-effecting tool is the risk the window exists to cap, and removing the lapse while the work waits would let an old yes cover changed circumstances. What was dishonest was the display, now fixed: an authorised but unexecuted `policy_exception` decision shows "Authorisation lapses at ... (Sydney)", or "lapsed" with the consequence, and other kinds (whose expiry is not checked after approval) say the window does not gate them.
+
+Single use: an approval is bound to digest, tool and work order, so a different action or work order cannot reuse it. Within its window the same work order repeating the identical call reuses the same approval (it is the same action); it is not consumed on first use. Making it single use needs a consumed marker (new migration) and a retry policy for transient failures; left as a gap.
+
+## 8. Advisor commands (chat panel)
+
+A proposal is a `chat_messages.command` with a digest of the exact preview. `runCommand` (`src/advisor.ts`): refuses a changed or mismatched digest (the confirm form posts the digest; `/chat/:id/confirm` passes it); refuses after `COMMAND_TTL_MINUTES` (30) from the message time and marks it `expired`; re-checks current state (department already paused or not paused, work order missing, ambiguous or not retryable) and refuses a stale proposal with a system message explaining why; claims `proposed -> running` atomically so only one confirmation executes; executes; reads the result back (department flag, work order status, case row) and only then writes `executed` with the evidence, audits it and posts "Done ... Evidence: ...". A throw or failed read-back writes `failed` with the reason, a `failed` audit row and a "Failed" message. States: proposed, running, executed, failed, expired.
+
+## 9. One-time versus standing labels
+
+Every decision surface carries a label: "One-time: this exact action only" or "Standing: applies to future work" (`policy_activation` decisions and proposed policies, whose button reads "Approve standing policy"). An approved standing decision shows the policy's current status and a link to the policy record. G-APR-2 remains: there is no retire endpoint; a policy ends by a new version superseding it.

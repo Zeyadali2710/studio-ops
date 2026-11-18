@@ -67,6 +67,25 @@ export async function advisorContext(sql: Sql, dept: string) {
   return { snapshot, decisions, complaints, blocked, deptCases, priorities, launchBlockers: await launchBlockers(sql), costs: await costComparison(sql) };
 }
 
+export interface RecordRef { kind: 'case' | 'decision'; id: string }
+/** Parses `case:<uuid>` / `decision:<uuid>`; anything else is no context. */
+export function parseRef(v: unknown): RecordRef | null {
+  const m = String(v ?? '').match(/^(case|decision):([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i);
+  return m ? { kind: m[1] as RecordRef['kind'], id: m[2]!.toLowerCase() } : null;
+}
+
+/** Current facts of the referenced record, masked for the asker's role (restricted case text is founder-only). */
+export async function recordFacts(sql: Sql, ref: RecordRef, role: string): Promise<string | null> {
+  if (ref.kind === 'case') {
+    const [c] = await sql<{ id: string; title: string; status: string; severity: string; kind: string; department: string; sensitivity: string; next_action: string | null; summary: string | null }[]>`SELECT id, title, status, severity, kind, department, sensitivity, next_action, summary FROM cases WHERE id = ${ref.id}`;
+    if (!c) return null;
+    if (c.sensitivity === 'restricted' && role !== 'founder') return `Case [case:${c.id.slice(0, 8)}] is restricted; its details are not available to this role.`;
+    return `Referenced case [case:${c.id.slice(0, 8)}]: ${c.title}. Status ${c.status}, severity ${c.severity}, kind ${c.kind}, department ${c.department}. Next action: ${c.next_action ?? 'none'}.${c.summary ? ` Summary: ${c.summary.slice(0, 400)}` : ''}`;
+  }
+  const [d] = await sql<{ id: string; title: string; status: string; impact: string; kind: string }[]>`SELECT id, title, status, impact, kind FROM decisions WHERE id = ${ref.id}`;
+  return d ? `Referenced decision [decision:${d.id.slice(0, 8)}]: ${d.title}. Status ${d.status}, kind ${d.kind}. Impact: ${d.impact}` : null;
+}
+
 const money = (c: number) => `A$${(c / 100).toFixed(2)}`;
 
 /** Deterministic answers to the founder's standard questions; used when no model is available and as the model's grounding. */
@@ -91,7 +110,12 @@ async function answer(ctx: Ctx): Promise<Record<string, unknown>> {
     return { summary: `command preview: ${cmd.op} ${cmd.target}` };
   }
   const c = await advisorContext(sql, wo.department);
-  let body = groundedAnswer(q, c);
+  const cx = wo.input.context as { kind?: string; id?: string } | undefined;
+  const ref = cx ? parseRef(`${cx.kind}:${cx.id}`) : null;
+  const [u] = ref ? await sql<{ role: string }[]>`SELECT role FROM users WHERE id = ${String(wo.input.asker ?? '')}` : [];
+  const asker = u?.role ?? 'viewer';
+  const facts = ref ? await recordFacts(sql, ref, asker) : null;
+  let body = groundedAnswer(q, c) ?? facts;
   let by = 'records';
   try {
     const r = await ctx.model({ label: 'advisor', tier: wo.department === 'executive' ? 'strong' : 'fast', allowedTools: [], permissionMode: 'plan',
@@ -107,23 +131,91 @@ async function answer(ctx: Ctx): Promise<Record<string, unknown>> {
   return { summary: `answered (${by})`, refs: refs.length };
 }
 
-/** Runs a confirmed command. Called from the dashboard with the founder's identity. */
-export async function runCommand(sql: Sql, messageId: string, by: string): Promise<string> {
-  const [m] = await sql<{ id: string; department: string; command: (Command & { digest: string; state: string }) | null }[]>`SELECT id, department, command FROM chat_messages WHERE id = ${messageId}`;
+/** A proposed command stops being confirmable this long after it was proposed (chat_messages.at). */
+export const COMMAND_TTL_MINUTES = 30;
+export const commandExpired = (at: Date | string, now = new Date()) => now.getTime() - new Date(at).getTime() > COMMAND_TTL_MINUTES * 60_000;
+
+type Stored = Command & { digest: string; state: string; reason?: string };
+const previewOf = (c: Stored): Command => { const { digest: _d, state: _s, reason: _r, ...p } = c; return p as Command; };
+const workOrderMatches = (sql: Sql, prefix: string) => sql<{ id: string; status: string }[]>`SELECT id, status FROM work_orders WHERE id::text LIKE ${prefix.toLowerCase() + '%'} LIMIT 2`;
+
+/** Re-checks the proposal against the current records. Returns why it no longer applies, or null. */
+async function staleReason(sql: Sql, c: Command): Promise<string | null> {
+  if (c.op === 'pause' || c.op === 'resume') {
+    const [d] = await sql<{ paused: boolean }[]>`SELECT paused FROM departments WHERE id = ${c.target}`;
+    if (!d) return `department ${c.target} no longer exists`;
+    if (c.op === 'pause' && d.paused) return `${c.target} is already paused`;
+    if (c.op === 'resume' && !d.paused) return `${c.target} is not paused`;
+  }
+  if (c.op === 'retry') {
+    const w = await workOrderMatches(sql, c.target);
+    if (!w.length) return `no work order matches ${c.target}`;
+    if (w.length > 1) return `${c.target} matches more than one work order`;
+    if (!['failed', 'blocked', 'waiting'].includes(w[0]!.status)) return `work order ${c.target} is ${w[0]!.status}, which cannot be retried`;
+  }
+  return null;
+}
+
+/** Applies the command and returns the evidence read back from the records afterwards. Throws if the read-back disagrees. */
+async function execute(sql: Sql, c: Command, messageId: number | string, by: string): Promise<string> {
+  if (c.op === 'pause' || c.op === 'resume') {
+    await sql`UPDATE departments SET paused = ${c.op === 'pause'}, pause_reason = ${c.op === 'pause' ? `chat command by ${by}` : null} WHERE id = ${c.target}`;
+    const [d] = await sql<{ paused: boolean }[]>`SELECT paused FROM departments WHERE id = ${c.target}`;
+    if (d?.paused !== (c.op === 'pause')) throw new Error(`department ${c.target} did not change state`);
+    return `${c.target} is now ${d.paused ? 'paused' : 'running'}`;
+  }
+  if (c.op === 'retry') {
+    const [w] = await workOrderMatches(sql, c.target);
+    await resume(sql, w!.id, by);
+    const [after] = await sql<{ status: string }[]>`SELECT status FROM work_orders WHERE id = ${w!.id}`;
+    if (!['queued', 'leased', 'succeeded'].includes(after?.status ?? '')) throw new Error(`work order ${w!.id.slice(0, 8)} is ${after?.status ?? 'missing'} after requeue`);
+    return `work order ${w!.id.slice(0, 8)} is now ${after!.status}`;
+  }
+  const { openCase } = await import('./cases.ts');
+  const r = await sql.begin((tx) => openCase(tx, { kind: 'engineering', source: 'chat', sourceExternalId: `chat:${messageId}`, department: 'engineering', owner: 'eng.cto', title: c.text!.slice(0, 140), summary: c.text!,
+    data: { repo: 'studio', evidence: `Founder request via chat: ${c.text}`, acceptance: ['As described by the founder'], risk: 'low', source: 'department_request' }, event: 'engineering.request.accepted', actor: by }));
+  const [seen] = await sql<{ id: string }[]>`SELECT id FROM cases WHERE id = ${r.case.id}`;
+  if (!seen) throw new Error('the engineering case was not found after opening it');
+  return `case ${seen.id.slice(0, 8)} ${r.created ? 'opened' : 'already existed'}`;
+}
+
+const say = (sql: Sql, department: string, body: string) => sql`INSERT INTO chat_messages (department, author, body) VALUES (${department}, 'system', ${body})`;
+
+/**
+ * Runs a confirmed command. Called from the dashboard with the founder's identity. Confirmation binds to the stored digest
+ * (and to `expectedDigest` when the form supplied one), expires after COMMAND_TTL_MINUTES, is re-checked against current
+ * state, and success is reported only with evidence read back from the records. Returns the final state or a refusal.
+ */
+export async function runCommand(sql: Sql, messageId: string, by: string, expectedDigest?: string): Promise<string> {
+  const [m] = await sql<{ id: string; department: string; at: Date; command: Stored | null }[]>`SELECT id, department, at, command FROM chat_messages WHERE id = ${messageId}`;
   if (!m?.command || m.command.state !== 'proposed') return 'no pending command';
   const c = m.command;
-  const { digest: stored, state: _state, ...preview } = c;
-  if (digest(preview) !== stored) return 'command changed since preview';
-  if (c.op === 'pause' || c.op === 'resume') await sql`UPDATE departments SET paused = ${c.op === 'pause'}, pause_reason = ${c.op === 'pause' ? `chat command by ${by}` : null} WHERE id = ${c.target}`;
-  if (c.op === 'retry') { const [w] = await sql<{ id: string }[]>`SELECT id FROM work_orders WHERE id::text LIKE ${c.target + '%'} LIMIT 1`; if (w) await resume(sql, w.id, by); }
-  if (c.op === 'task') {
-    const { openCase } = await import('./cases.ts');
-    await sql.begin((tx) => openCase(tx, { kind: 'engineering', source: 'chat', sourceExternalId: `chat:${m.id}`, department: 'engineering', owner: 'eng.cto', title: c.text!.slice(0, 140), summary: c.text!,
-      data: { repo: 'studio', evidence: `Founder request via chat: ${c.text}`, acceptance: ['As described by the founder'], risk: 'low', source: 'department_request' }, event: 'engineering.request.accepted', actor: by }));
+  const refuse = async (state: 'expired' | 'failed', reason: string, result: string) => {
+    await sql`UPDATE chat_messages SET command = command || ${sql.json({ state, reason } as never)} WHERE id = ${m.id} AND command->>'state' = 'proposed'`;
+    await audit(sql, { actor: by, action: `chat.command.${c.op}`, result, resource: c.target, detail: { reason, message: m.id } });
+    await say(sql, m.department, `Not run: ${reason}. Nothing was changed. Ask again for a fresh proposal.`);
+    return state === 'expired' ? 'expired' : 'failed';
+  };
+  if (digest(previewOf(c)) !== c.digest) return 'command changed since preview';
+  if (expectedDigest && expectedDigest !== c.digest) return 'command changed since preview';
+  if (commandExpired(m.at)) return refuse('expired', `this proposal was made more than ${COMMAND_TTL_MINUTES} minutes ago`, 'expired');
+  const stale = await staleReason(sql, previewOf(c));
+  if (stale) return refuse('expired', `the proposal is stale: ${stale}`, 'refused');
+  // One confirmation wins: only the request that moves proposed -> running may execute.
+  const [claimed] = await sql`UPDATE chat_messages SET command = command || '{"state":"running"}' WHERE id = ${m.id} AND command->>'state' = 'proposed' RETURNING id`;
+  if (!claimed) return 'no pending command';
+  let evidence: string;
+  try { evidence = await execute(sql, previewOf(c), m.id, by); }
+  catch (e) {
+    const reason = (e as Error).message.slice(0, 300);
+    await sql`UPDATE chat_messages SET command = command || ${sql.json({ state: 'failed', reason } as never)} WHERE id = ${m.id}`;
+    await audit(sql, { actor: by, action: `chat.command.${c.op}`, result: 'failed', resource: c.target, detail: { reason, message: m.id } });
+    await say(sql, m.department, `Failed: ${c.effect} It did not complete: ${reason}.`);
+    return 'failed';
   }
-  await sql`UPDATE chat_messages SET command = command || '{"state":"executed"}' WHERE id = ${m.id}`;
-  await audit(sql, { actor: by, action: `chat.command.${c.op}`, result: 'ok', resource: c.target });
-  await sql`INSERT INTO chat_messages (department, author, body) VALUES (${m.department}, 'system', ${`Done: ${c.effect}`})`;
+  await sql`UPDATE chat_messages SET command = command || ${sql.json({ state: 'executed', evidence } as never)} WHERE id = ${m.id}`;
+  await audit(sql, { actor: by, action: `chat.command.${c.op}`, result: 'ok', resource: c.target, detail: { evidence, message: m.id } });
+  await say(sql, m.department, `Done: ${c.effect} Evidence: ${evidence}.`);
   return 'executed';
 }
 

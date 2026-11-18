@@ -5,7 +5,7 @@ import { getSetting } from '../db.ts';
 import { moneyOverview, upcomingExpenses, listScenarios, listValuations, listExports, exceptionDetail } from '../svc/finance.ts';
 import type { Actor } from '../svc/shared-b.ts';
 import { notice, bform, field, hidden, sel } from '../svc/b-ui.ts';
-import { html, raw, section, kpi, stats, table, badge, icon, emptyState, callout, inspectLink, money, dollars, humanize, time, form, deptDot, deptName, DEPT_HUE, type Raw } from '../ui.ts';
+import { html, raw, section, kpi, stats, table, badge, icon, emptyState, callout, inspectLink, money, dollars, humanize, time, form, deptDot, deptName, DEPT_HUE, type Raw, inlineState, staleNote } from '../ui.ts';
 
 /**
  * Finance workspace. Overview = financial analytics (interactive cash chart + exceptions rail). Cash Flow is the 13-week view; the
@@ -78,7 +78,7 @@ function chartPanel(d: Awaited<ReturnType<typeof load>>): Raw {
 }
 
 const materialityForm = (s: Session, cents: number | null) => s.role === 'founder' || s.role === 'accountant'
-  ? form(s, '/finance/materiality', html`<label class="field"><span>Materiality threshold, AUD (blank escalates every difference)</span><input id="materiality" name="dollars" type="number" min="0" step="0.01" value="${cents == null ? '' : (cents / 100).toFixed(2)}"></label>`, 'Save threshold') : '';
+  ? form(s, '/finance/materiality', html`<label class="field"><span>Materiality threshold, AUD (blank escalates every difference)</span><input name="dollars" type="number" min="0" step="0.01" value="${cents == null ? '' : (cents / 100).toFixed(2)}"></label>`, 'Save threshold') : '';
 
 const actorOf = (s: Session): Actor => ({ userId: s.userId, role: s.role });
 const est0 = html`<span class="pill t-warn">Estimate</span>`;
@@ -116,7 +116,7 @@ async function overview(sql: Sql, s: Session): Promise<Raw> {
     revKpi(mo, fcRev, !!d.f13),
     kpi('Operating spend', dollars(burn), html`<span class="pill t-good">Actual</span> Last 30 days: recorded expenses ${dollars(n(sp.exp30))} plus AI run cost ${dollars(n(sp.ai30))}.`),
     kpi('Runway', runway, d.f13 ? html`${est} 13-week forecast against a ${reserve != null ? dollars(reserve) : 'unset'} reserve.` : 'No forecast has run yet.', d.f13?.body.runwayWeek ? 'bad' : ''),
-    kpi('Net movement', sp.bankRows ? dollars(n(sp.bank30)) : html`<span class="pill t-muted">Awaiting backend</span>`, sp.bankRows ? html`<span class="pill t-good">Actual</span> Bank deposits minus withdrawals, last 30 days, from imported files.` : 'Import a bank file to see real movement.'));
+    kpi('Net movement', sp.bankRows ? dollars(n(sp.bank30)) : inlineState('awaiting_backend'), sp.bankRows ? html`<span class="pill t-good">Actual</span> Bank deposits minus withdrawals, last 30 days, from imported files.` : 'Import a bank file to see real movement.'));
 
   const alerts: Raw[] = [];
   if (d.materiality == null) alerts.push(html`<li>${icon('alert')}<span>No materiality threshold is approved, so <strong>every difference escalates</strong>.</span></li>`);
@@ -126,7 +126,7 @@ async function overview(sql: Sql, s: Session): Promise<Raw> {
   const upcoming = d.a ? [['Hosting', d.a.body.hostingPerMonthCents], ['AI', d.a.body.aiPerMonthCents], ['Other fixed costs', d.a.body.fixedPerMonthCents]] as [string, unknown][] : [];
 
   const rail = html`<aside class="fo-rail" aria-label="Finance exceptions and alerts">
-    ${section('Reconciliation exceptions', html`${d.exceptions.length ? html`<ul class="caselist" role="list">${d.exceptions.slice(0, 5).map((e) => html`<li class="case-row"><div class="case-main">${inspectLink(`/work/${e.id}`, e.title)}<p class="case-meta">${money(e.data.differenceCents)} · ${e.data.ageDays ?? '?'} days old</p></div><span class="case-status">${badge(e.status)}</span></li>`)}</ul>` : emptyState(d.recon ? 'Ledger, Stripe and bank agree.' : 'Nothing to reconcile by hand.', d.recon ? '' : 'No reconciliation has run yet.')}
+    ${section('Reconciliation exceptions', html`${staleNote(d.recon?.as_of, 48 * 60)}${d.exceptions.length ? html`<ul class="caselist" role="list">${d.exceptions.slice(0, 5).map((e) => html`<li class="case-row"><div class="case-main">${inspectLink(`/work/${e.id}`, e.title)}<p class="case-meta">${money(e.data.differenceCents)} · ${e.data.ageDays ?? '?'} days old</p></div><span class="case-status">${badge(e.status)}</span></li>`)}</ul>` : emptyState(d.recon ? 'Ledger, Stripe and bank agree.' : 'Nothing to reconcile by hand.', d.recon ? '' : 'No reconciliation has run yet.')}
       <p><a class="btn btn-sm" href="/departments/finance?tab=reconciliation">Open reconciliation</a></p>`, d.exceptions.length ? `${d.exceptions.length} open · ${money(exTotal)}` : '', { id: 'fo-exceptions' })}
     ${section('Alerts', alerts.length ? html`<ul class="fo-alerts">${alerts}</ul>` : html`<p class="dim">No finance alerts.</p>`, '', { id: 'fo-alerts' })}
     ${section('Upcoming expenses', html`${up.items.length ? html`<ul class="plain">${up.items.slice(0, 8).map((x) => html`<li>${x.date} · ${x.vendor} <strong>${money(x.amountCents)}</strong> <span class="dim">${x.recurrence === 'once' ? '' : x.recurrence}</span></li>`)}</ul><p class="hint">Next 30 days, ${up.items.length} scheduled, total ${money(up.totalCents)}.</p>` : emptyState('No scheduled expenses in the next 30 days.', 'Add them under Expenses.')}${upcoming.length ? html`<p class="hint">Monthly cost assumptions in the forecast (${est}, not commitments):</p><dl class="fo-dl">${upcoming.map(([k, v]) => html`<div><dt>${k}</dt><dd>${money(n(v))}</dd></div>`)}</dl>` : ''}`, '', { id: 'fo-upcoming' })}
@@ -141,7 +141,7 @@ async function overview(sql: Sql, s: Session): Promise<Raw> {
     ${section('Money by type, last 90 days', kinds.length ? html`<ul class="hbars" aria-label="Verified money lines by source and type">${kinds.map((k) => bar(`${humanize(k.source)} ${k.kind}`, n(k.c), money(n(k.c))))}</ul><p class="chart-note">Booking value (ledger charges) is what customers paid salons, not Studio revenue; payouts and bank lines are cash. Platform revenue itself is not recorded as an actual.</p>` : emptyState('No ledger, Stripe or bank lines in the last 90 days.'), 'Verified imported lines · AUD', { id: 'fo-kinds' })}</div>`;
 
   const a = d.a?.body;
-  const forecast = section('Forecast and assumptions', d.f13 ? html`<p class="lede">${est} <span>13-week closing cash ranges from ${dollars(Math.min(...w.map((p) => n(p.closingCents))))} to ${dollars(Math.max(...w.map((p) => n(p.closingCents))))}.</span></p>
+  const forecast = section('Forecast and assumptions', d.f13 ? html`${staleNote(d.f13.as_of, 8 * 24 * 60)}<p class="lede">${est} <span>13-week closing cash ranges from ${dollars(Math.min(...w.map((p) => n(p.closingCents))))} to ${dollars(Math.max(...w.map((p) => n(p.closingCents))))}.</span></p>
       <p class="hint">Stated assumptions (v${d.f13.assumption_version}): ${a ? `${n(a.activeSalons)} active salons, +${n(a.salonsOnboardedPerWeek)} per week, ${n(a.effectiveCommissionBp) / 100}% effective commission, ${Math.round(n(a.completionRate) * 100)}% completion, ${dollars(n(a.openingCashCents))} opening cash.` : 'not available.'} These are placeholders, not measured results. <a href="/departments/finance?tab=forecasts">Versions and edit</a></p>` : emptyState('No forecast yet.', 'It runs Mondays at 08:00 Sydney.'), d.f13 ? `Computed ${time(d.f13.as_of)}` : '', { id: 'fo-forecast' });
   const tx = section('Recent transactions', table(d.recent, [['Date', (r) => r.occurred_on], ['Source', (r) => r.source], ['Type', (r) => humanize(r.kind)], ['Reference', (r) => html`<code>${r.ref}</code>${r.demo ? html` <span class="pill t-warn demo-badge">Demonstration data</span>` : ''}`], ['Amount', (r) => money(n(r.amount_cents))]], 'No transactions imported yet.', 'num dense'), 'Latest 5 imported lines · AUD', { id: 'fo-tx' });
 
@@ -152,7 +152,7 @@ async function overview(sql: Sql, s: Session): Promise<Raw> {
 async function cashFlow(sql: Sql): Promise<Raw> {
   const d = await load(sql); const w: any[] = d.f13?.body.periods ?? [];
   return html`${css}<div class="fo">${callout(html`<p>Closing cash here is a forecast on placeholder assumptions${d.f13 ? ` (v${d.f13.assumption_version})` : ''}, not a bank balance.</p>`, 'warn', 'info')}${chartPanel(d)}
-    ${section('13-week view', w.length ? table(w, [['Week of', (p) => p.label], ['Opening', (p) => money(p.openingCents)], ['Receipts', (p) => money(p.receiptsCents)], ['Payments', (p) => money(p.paymentsCents)], ['Net', (p) => money(p.receiptsCents - p.paymentsCents)], ['Closing', (p) => money(p.closingCents)]], '', 'num dense') : emptyState('No cash forecast yet.', 'It runs Mondays at 08:00 Sydney.'), d.f13 ? html`Forecast · computed ${time(d.f13.as_of)}` : '', { id: 'cf-13' })}</div>`;
+    ${section('13-week view', w.length ? html`${staleNote(d.f13?.as_of, 8 * 24 * 60)}${table(w, [['Week of', (p) => p.label], ['Opening', (p) => money(p.openingCents)], ['Receipts', (p) => money(p.receiptsCents)], ['Payments', (p) => money(p.paymentsCents)], ['Net', (p) => money(p.receiptsCents - p.paymentsCents)], ['Closing', (p) => money(p.closingCents)]], '', 'num dense')}` : emptyState('No cash forecast yet.', 'It runs Mondays at 08:00 Sydney.'), d.f13 ? html`Forecast · computed ${time(d.f13.as_of)}` : '', { id: 'cf-13' })}</div>`;
 }
 
 async function embed(sql: Sql, s: Session, tab: string, before: Raw | string = '', after: Raw | string = '') {

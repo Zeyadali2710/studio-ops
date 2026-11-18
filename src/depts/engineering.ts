@@ -1,13 +1,13 @@
 import type { DeptModule } from './types.ts';
 import type { Sql } from '../db.ts';
-import { html, raw, section, kpi, stats, table, badge, emptyState, inspectLink, humanize, time, icon, avatar, roleTitle, plural, short, idChip, type Raw } from '../ui.ts';
+import { html, raw, section, kpi, stats, table, badge, emptyState, inspectLink, humanize, time, icon, avatar, roleTitle, plural, short, idChip, type Raw, panelState } from '../ui.ts';
 import { ganttView } from '../gantt.ts';
 import { demoEnabled, demoGantt, unavailableGantt } from '../demo-adapter/index.ts';
 import { getPlan, listMilestones, listBuildRuns, listCodeChanges } from '../svc/engineering.ts';
 
 type Q = Record<string, string | undefined>;
 const ASSETS = raw('<link rel="stylesheet" href="/assets/dept-engineering.css">');
-const awaiting = (what: string) => html`<div class="empty" data-state="awaiting_backend"><p><span class="pill t-muted">Awaiting backend</span></p><p>${what}</p></div>`;
+const awaiting = (what: string) => panelState('awaiting_backend', { detail: what });
 const caseLink = (id: string | null, title?: string | null) => id ? inspectLink(`/work/${id}`, title ?? short(id)) : html`<span class="dim">—</span>`;
 const chips = (base: string, key: string, cur: string | undefined, opts: [string, string][], label: string) => html`<nav class="eng-filters" aria-label="${label}">${opts.map(([v, l]) => html`<a class="chip-link" href="${base}${v ? `&${key}=${encodeURIComponent(v)}` : ''}" ${(cur ?? '') === v ? raw('aria-current="true"') : ''}>${l}</a>`)}</nav>`;
 const wrap = (body: unknown) => html`${ASSETS}<div class="eng stack-4">${body}</div>`;

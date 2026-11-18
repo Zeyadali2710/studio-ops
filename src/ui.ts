@@ -20,7 +20,7 @@ export function html(strings: TemplateStringsArray, ...vals: unknown[]): Raw {
 }
 
 /** Bump when public/ assets change so browsers refetch them. */
-export const ASSET_VERSION = '20261118h';
+export const ASSET_VERSION = '20261118i';
 
 export const money = (cents: number | null | undefined) => cents == null ? '—' : `A$${(Number(cents) / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 export function ago(d: Date | string | null | undefined): string {
@@ -148,6 +148,58 @@ export const idChip = (id: string, label?: string) => html`<span class="idchip">
 export const callout = (body: unknown, tone: 'info' | 'warn' | 'bad' | 'good' = 'info', ic = 'info') => html`<div class="callout t-${tone}" role="${tone === 'bad' ? 'alert' : 'status'}">${icon(ic)}<div>${body}</div></div>`;
 export const inspectLink = (href: string, label: unknown, cls = '') => html`<a href="${href}" data-inspect class="${cls}">${label}</a>`;
 
+// ---------------------------------------------------------------- state matrix (E21)
+export type PanelStateKind = 'loading' | 'empty' | 'clear' | 'partial' | 'error' | 'stale' | 'disconnected' | 'restricted' | 'demo' | 'awaiting_backend' | 'not_connected';
+/** Every state has its own label, icon and tone: never colour alone, and no two states share a label. */
+export const PANEL_STATES: Record<PanelStateKind, { label: string; ic: string; tone: string; role: 'status' | 'alert' }> = {
+  loading: { label: 'Loading', ic: 'hourglass', tone: 'info', role: 'status' },
+  empty: { label: 'No activity recorded', ic: 'list', tone: 'muted', role: 'status' },
+  clear: { label: 'Nothing needs you', ic: 'check', tone: 'good', role: 'status' },
+  partial: { label: 'Partial data', ic: 'filter', tone: 'warn', role: 'status' },
+  error: { label: 'Could not load this panel', ic: 'alert', tone: 'bad', role: 'alert' },
+  stale: { label: 'Stale data', ic: 'clock', tone: 'warn', role: 'status' },
+  disconnected: { label: 'Disconnected', ic: 'plug', tone: 'bad', role: 'alert' },
+  restricted: { label: 'Restricted', ic: 'ban', tone: 'muted', role: 'status' },
+  demo: { label: 'Demonstration data', ic: 'info', tone: 'info', role: 'status' },
+  awaiting_backend: { label: 'Awaiting backend', ic: 'hourglass', tone: 'muted', role: 'status' },
+  not_connected: { label: 'Not connected', ic: 'plug', tone: 'muted', role: 'status' },
+};
+/** Block state for a panel body. `detail` says what happened in plain words; `action` is an optional link or button. */
+export const panelState = (kind: PanelStateKind, o: { title?: string; detail?: unknown; action?: unknown } = {}): Raw => {
+  const st = PANEL_STATES[kind];
+  return html`<div class="state state-${kind.replace(/_/g, '-')} t-${st.tone}" data-state="${kind}" role="${st.role}">${icon(st.ic)}<div class="state-text"><p class="state-title"><span class="state-label">${st.label}</span>${o.title ? html` <span class="state-sub">${o.title}</span>` : ''}</p>${o.detail ? html`<p class="state-detail">${o.detail}</p>` : ''}${o.action ? html`<p class="state-action">${o.action}</p>` : ''}</div></div>`;
+};
+/** The same state inline, for a tile value or table cell. Pill with icon and text, then the detail. */
+export const inlineState = (kind: PanelStateKind, detail?: unknown): Raw => {
+  const st = PANEL_STATES[kind];
+  return html`<span class="pill t-${st.tone} state-pill" data-state="${kind}">${icon(st.ic)}${st.label}</span>${detail ? html` <span class="dim">${detail}</span>` : ''}`;
+};
+/** Plain, non-leaking reason for a failed load; the real error only goes to the server log. */
+const reasonFor = (e: any): string => {
+  const c = String(e?.code ?? '');
+  if (/^(08|57|53)/.test(c) || /^(ECONN|ETIMEDOUT|EPIPE)/.test(c) || /timeout/i.test(String(e?.message))) return 'The data source did not respond in time.';
+  return 'Something went wrong while reading this panel.';
+};
+/**
+ * Runs one panel's async loader so a failure shows a labelled error inside the panel and the rest of the page still renders.
+ * `loader` returns the finished panel (usually a section). On failure the panel keeps its title and id, logs `opts.id` and the error to the
+ * server only, and offers a Retry link (an empty href reloads the same URL).
+ */
+export async function safePanel(title: string, loader: () => Promise<unknown> | unknown, opts: { id?: string; meta?: unknown; region?: string } = {}): Promise<Raw> {
+  try { const v = await loader(); return v instanceof Raw ? v : html`${v}`; }
+  catch (e: any) {
+    console.error(`[panel] ${opts.id ?? slug(title)} failed:`, e?.code ?? '', e?.message);
+    return section(title, panelState('error', { detail: reasonFor(e), action: raw('<a class="btn btn-sm" href="" data-retry>Retry</a>') }), opts.meta, { id: opts.id, region: opts.region });
+  }
+}
+/** Empty string while data is inside its freshness window; otherwise a stale state to place above the panel body. */
+export function staleNote(asOf: Date | string | null | undefined, maxAgeMinutes: number): Raw | '' {
+  if (!asOf) return '';
+  const age = (Date.now() - new Date(asOf).getTime()) / 60000;
+  if (!(age > maxAgeMinutes)) return '';
+  return panelState('stale', { detail: html`Data from ${time(asOf)}. Expected to refresh within ${maxAgeMinutes >= 120 ? `${Math.round(maxAgeMinutes / 60)} hours` : `${maxAgeMinutes} minutes`}.` });
+}
+
 // ---------------------------------------------------------------- navigation
 
 /** Roles other than the founder reach a department's data through its existing screen; the rail links there instead of a 404. */
@@ -201,7 +253,7 @@ export function layout(title: string, s: Session | null, path: string, body: unk
   <div class="rail-top"><a class="brand" href="/overview"><span class="brand-mark" aria-hidden="true"></span><span class="rail-text">Studio Ops</span></a>
     <button type="button" class="icon-btn rail-toggle" data-rail-toggle aria-pressed="false" aria-label="Collapse navigation" title="Collapse navigation">${icon('panelLeft')}</button></div>
   <button type="button" class="cmdk-btn" data-cmdk aria-haspopup="dialog" aria-label="Search or jump to">${icon('search')}<span class="rail-text">Search</span><kbd class="rail-text">⌘K</kbd></button>
-  ${groups.map((g) => html`<div class="nav-group"><h2 class="nav-label rail-text" id="nav-${g.id}">${g.label}</h2><ul class="nav" aria-labelledby="nav-${g.id}">${g.items.map((it) => html`<li><a href="${it.href}" ${active?.id === it.id ? raw('aria-current="page"') : ''} title="${it.label}">${icon(it.icon)}<span class="rail-text">${it.label}</span>${it.id === 'attention' && o.attention ? html`<span class="count" aria-label="${o.attention} waiting">${o.attention}</span>` : ''}</a></li>`)}</ul></div>`)}
+  ${groups.map((g) => html`<div class="nav-group"><h2 class="nav-label rail-text" id="nav-${g.id}">${g.label}</h2><ul class="nav" aria-labelledby="nav-${g.id}">${g.items.map((it) => html`<li><a href="${it.href}" ${active?.id === it.id ? raw('aria-current="page"') : ''} title="${it.label}">${icon(it.icon)}<span class="rail-text">${it.label}</span>${it.id === 'attention' && o.attention ? html`<span class="count" aria-hidden="true">${o.attention}</span><span class="sr-only"> ${o.attention} waiting</span>` : ''}</a></li>`)}</ul></div>`)}
   <div class="who">${avatar('founder:' + s.userId, 28)}<div class="rail-text"><div class="who-name">${s.userId}</div><div class="who-role">${humanize(s.role)}</div></div>
     <form method="post" action="/logout" class="rail-text"><input type="hidden" name="csrf" value="${s.csrf}"><button class="icon-btn" aria-label="Sign out" title="Sign out">${icon('logout')}</button></form></div>
 </nav>
@@ -222,7 +274,7 @@ export function layout(title: string, s: Session | null, path: string, body: unk
 </div></div>
 <aside id="inspector" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden><div class="drawer-head"><span id="drawer-title" class="drawer-title">Details</span><button type="button" class="icon-btn drawer-wide-btn" data-drawer-wide aria-pressed="false" aria-label="Expand to reading width" title="Expand to reading width"><svg class="i" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button><a class="btn btn-ghost btn-sm" data-drawer-full href="#">${icon('external')}Open full page</a><button type="button" class="icon-btn" data-drawer-close aria-label="Close details">${icon('x')}</button></div><div class="drawer-body" tabindex="-1"></div></aside>
 <dialog id="confirm" class="dialog" aria-labelledby="confirm-title"><form method="dialog"><h2 id="confirm-title">Confirm</h2><p id="confirm-text"></p><div class="dialog-actions"><button value="cancel" class="btn">Cancel</button><button value="ok" class="btn btn-primary" id="confirm-ok">Confirm</button></div></form></dialog>
-<dialog id="cmdk" class="dialog cmdk" aria-label="Command menu"><div class="cmdk-input">${icon('search')}<input type="text" role="combobox" aria-expanded="true" aria-controls="cmdk-list" aria-autocomplete="list" placeholder="Search pages, agents, cases, decisions" autocomplete="off" spellcheck="false"><kbd>esc</kbd></div><ul id="cmdk-list" role="listbox"></ul><p class="cmdk-foot"><kbd>↑</kbd><kbd>↓</kbd> to move · <kbd>↵</kbd> to open · menu actions only navigate</p></dialog>
+<dialog id="cmdk" class="dialog cmdk" aria-label="Command menu"><div class="cmdk-input">${icon('search')}<input type="text" role="combobox" aria-expanded="true" aria-controls="cmdk-list" aria-autocomplete="list" aria-label="Search pages, agents, cases and decisions" placeholder="Search pages, agents, cases, decisions" autocomplete="off" spellcheck="false"><kbd>esc</kbd></div><ul id="cmdk-list" role="listbox"></ul><p class="cmdk-foot"><kbd>↑</kbd><kbd>↓</kbd> to move · <kbd>↵</kbd> to open · menu actions only navigate</p></dialog>
 <div id="toasts" class="toasts" role="status" aria-live="polite">${o.flash ? html`<div class="toast">${icon('check')}<span>${o.flash}</span></div>` : ''}</div>
 <script type="application/json" id="cmdk-data">${raw(JSON.stringify(commands(s)).replace(/</g, '\\u003c'))}</script>
 <script type="application/json" id="session-data">${raw(JSON.stringify({ role: s.role, search: canOpen(s.role, '/work') }))}</script>

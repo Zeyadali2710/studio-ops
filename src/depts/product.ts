@@ -1,14 +1,14 @@
 import type { DeptModule } from './types.ts';
 import type { Sql } from '../db.ts';
 import { listExperiments, listDesignAssets, listDesignReviews } from '../svc/product.ts';
-import { html, raw, section, kpi, stats, table, badge, time, humanize, emptyState, callout, plural, ASSET_VERSION, type Raw } from '../ui.ts';
+import { html, raw, section, kpi, stats, table, badge, time, humanize, emptyState, callout, plural, ASSET_VERSION, type Raw, inlineState } from '../ui.ts';
 
 /**
  * Product & Design workspace. Real data: support feedback/bug cases (frequency, recurrence), engineering cases linked by parent_id, releases,
  * objectives, pending decisions, artifacts, experiments (with a sample-sufficiency rule), design assets and design reviews. Effort and revenue
  * impact are not recorded anywhere: shown as "Awaiting backend", never estimated.
  */
-const awaiting = (what?: string) => html`<span class="pill t-muted">Awaiting backend</span>${what ? html` <span class="hint">${what}</span>` : ''}`;
+const awaiting = (what?: string) => inlineState('awaiting_backend', what);
 const css = raw(`<link rel="stylesheet" href="/assets/dept-product.css?v=${ASSET_VERSION}">`);
 const DAYS = 90;
 

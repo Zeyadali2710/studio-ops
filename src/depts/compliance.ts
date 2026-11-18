@@ -2,14 +2,14 @@ import type { DeptModule } from './types.ts';
 import type { Sql } from '../db.ts';
 import type { Session } from '../auth.ts';
 import { listReviews, listDocuments, privacyLog } from '../svc/compliance.ts';
-import { html, raw, section, kpi, stats, table, badge, humanize, time, emptyState, callout, inspectLink, icon, plural, form, ago, sourceRecord } from '../ui.ts';
+import { html, raw, section, kpi, stats, table, badge, humanize, time, emptyState, callout, inspectLink, icon, plural, form, ago, sourceRecord , inlineState } from '../ui.ts';
 
 /**
  * Legal & Compliance workspace. Real data: obligations, source_snapshots, knowledge (policies/documents), decisions, compliance cases.
  * AI-prepared items are never shown as professionally confirmed; legal determinations stay with the named human.
  */
 const CSS = html`<link rel="stylesheet" href="/assets/dept-compliance.css"><script src="/assets/dept-compliance.js" defer></script>`;
-const awaiting = (what: string) => html`<span class="pill t-muted">Awaiting backend</span> <span class="dim">${what}</span>`;
+const awaiting = (what: string) => inlineState('awaiting_backend', what);
 const iso = (d: Date | string | null) => d ? new Date(d).toISOString().slice(0, 10) : null;
 const dateOnly = (d: Date | string | null) => iso(d) ?? '—';
 const dayDiff = (d: Date | string | null) => d ? Math.round((+new Date(iso(d)!) - Date.parse(iso(new Date())!)) / 86_400_000) : null;

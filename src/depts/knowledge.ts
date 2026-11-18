@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DeptModule } from './types.ts';
 import type { Sql } from '../db.ts';
-import { html, raw, section, kpi, stats, table, badge, time, humanize, emptyState, callout, plural, form, miniBars, deptName, ASSET_VERSION, type Raw } from '../ui.ts';
+import { html, raw, section, kpi, stats, table, badge, time, humanize, emptyState, callout, plural, form, miniBars, deptName, ASSET_VERSION, type Raw, inlineState, staleNote } from '../ui.ts';
 import { DEPARTMENTS } from '../org.ts';
 import { knowledgeTags, evaluationHistory } from '../svc/knowledge.ts';
 import { runEvaluation, type EvalCase, type EvalPrediction, type EvalScores } from '../eval.ts';
@@ -12,7 +12,7 @@ import { runEvaluation, type EvalCase, type EvalPrediction, type EvalScores } fr
  * scorecards, run outcomes, policy proposals, explicit department tags (knowledge_department_tags) and the stored evaluation run history.
  * Review assignments are not recorded: shown as "Awaiting backend" rather than invented values.
  */
-const awaiting = (what?: string) => html`<span class="pill t-muted">Awaiting backend</span>${what ? html` <span class="hint">${what}</span>` : ''}`;
+const awaiting = (what?: string) => inlineState('awaiting_backend', what);
 const css = raw(`<link rel="stylesheet" href="/assets/dept-knowledge.css?v=${ASSET_VERSION}">`);
 const KINDS = ['article', 'policy', 'template', 'source'] as const;
 
@@ -106,8 +106,8 @@ export const dept: DeptModule = {
       return html`${css}${stats(kpi('Cases', ev.scores.total, 'Dataset: test/eval/cases.json'), kpi('Routing accuracy', pct(ev.scores.routingAccuracy), 'Department and severity band'), kpi('Failed', bad.length, 'Differ from expected', bad.length ? 'bad' : ''), kpi('Missed escalation', pct(ev.scores.missedEscalationRate), 'Founder escalations missed'))}
       ${section('Datasets and outcomes', table(cats, [['Category', (c) => c], ['Cases', (c) => ev.cases.filter((x) => x.category === c).length], ['Failed', (c) => ev.cases.filter((x) => x.category === c && bad.includes(x)).length]]), 'Evaluated just now with the real triage rules')}
       ${section('Case results', table(ev.cases, [['Case', (c) => c.id], ['Input', (c) => c.input.message], ['Expected', (c) => `${c.expected.department} ${c.expected.severityBand}`], ['Got', (c) => { const p = ev.preds.get(c.id); return p ? `${p.department} ${p.severityBand}` : '—'; }], ['Outcome', (c) => bad.includes(c) ? badge('fail') : badge('pass')]]), plural(ev.cases.length, 'case'))}
-      ${section('Last stored scorecard', card?.value?.evaluation ? html`<p>Weekly run ${time(card.value.evaluation.asOf)}: routing ${pct(card.value.evaluation.routingAccuracy)} over ${card.value.evaluation.total} cases.</p>` : html`<p class="hint">No weekly scorecard has been stored yet.</p>`)}
-      ${section('Run history', hist.length ? table(hist, [['Run', (r) => time(r.ranAt)], ['Trigger', (r) => humanize(r.trigger)], ['Cases', (r) => r.total], ['Routing accuracy', (r) => pct(r.routingAccuracy)], ['Missed escalation', (r) => pct(r.missedEscalationRate)], ['Failed', (r) => r.failedCaseIds.length]]) : emptyState('No evaluation run has been recorded.', 'Runs are stored when started through the knowledge API; the figures above are computed fresh on each view and are not stored.'), plural(hist.length, 'run'))}`;
+      ${section('Last stored scorecard', card?.value?.evaluation ? html`${staleNote(card.value.evaluation.asOf, 8 * 24 * 60)}<p>Weekly run ${time(card.value.evaluation.asOf)}: routing ${pct(card.value.evaluation.routingAccuracy)} over ${card.value.evaluation.total} cases.</p>` : html`<p class="hint">No weekly scorecard has been stored yet.</p>`)}
+      ${section('Run history', hist.length ? html`${staleNote(hist[0]!.ranAt, 8 * 24 * 60)}${table(hist, [['Run', (r) => time(r.ranAt)], ['Trigger', (r) => humanize(r.trigger)], ['Cases', (r) => r.total], ['Routing accuracy', (r) => pct(r.routingAccuracy)], ['Missed escalation', (r) => pct(r.missedEscalationRate)], ['Failed', (r) => r.failedCaseIds.length]])}` : emptyState('No evaluation run has been recorded.', 'Runs are stored when started through the knowledge API; the figures above are computed fresh on each view and are not stored.'), plural(hist.length, 'run'))}`;
     }
     if (slug === 'quality-trends') {
       const weeks = await sql<{ wk: Date; n: number; ok: number; invalid: number }[]>`SELECT date_trunc('week', started_at) wk, count(*)::int n, count(*) FILTER (WHERE outcome = 'succeeded')::int ok, count(*) FILTER (WHERE outcome = 'invalid_output')::int invalid FROM runs WHERE started_at > now() - interval '56 days' GROUP BY 1 ORDER BY 1`;

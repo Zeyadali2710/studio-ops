@@ -33,7 +33,7 @@
   const scrim = document.createElement('div'); scrim.className = 'scrim'; document.body.append(scrim);
   const closeMenu = () => { rail?.classList.remove('open'); menuBtn?.setAttribute('aria-expanded', 'false'); if (!drawerOpen() && !$('[data-context-rail].open')) scrim.classList.remove('on'); };
   menuBtn?.addEventListener('click', () => { const open = !rail.classList.contains('open'); rail.classList.toggle('open', open); menuBtn.setAttribute('aria-expanded', String(open)); scrim.classList.toggle('on', open); if (open) $('a', rail)?.focus(); });
-  scrim.addEventListener('click', () => { closeMenu(); closeContextRails(); if (drawerOpen()) closeDrawer(); });
+  scrim.addEventListener('click', () => { const hadMenu = rail?.classList.contains('open'); closeMenu(); if (hadMenu) menuBtn?.focus(); closeContextRails(); if (drawerOpen()) closeDrawer(); });
 
   // ---------------------------------------------------------------- collapsible rail (the preference is applied before paint by theme.js)
   const railBtn = $('[data-rail-toggle]');
@@ -42,6 +42,7 @@
   railLabel();
   // On narrow screens the section tabs scroll sideways; keep the current one in view.
   $('.section-tabs [aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  $$('.tabs [aria-current]').forEach((t) => { const bar = t.closest('.tabs'); if (bar.scrollWidth > bar.clientWidth) bar.scrollLeft = Math.max(0, t.offsetLeft - (bar.clientWidth - t.offsetWidth) / 2); }); // current view stays visible without moving the page
 
   // ---------------------------------------------------------------- filters: apply on change, remember the last view per page
   $$('form[data-autosubmit]').forEach((form) => {
@@ -275,6 +276,17 @@
     }
   });
 
+  // ---------------------------------------------------------------- focus trap: the mobile navigation and context side sheets behave like dialogs (the drawer makes the page inert instead)
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab') return;
+    const box = $('[data-context-rail].open') || (rail?.classList.contains('open') ? rail : null); if (!box) return;
+    const f = $$('a[href], button:not([disabled]), input:not([type=hidden]), select, textarea, summary, [tabindex]:not([tabindex="-1"])', box).filter((x) => x.getClientRects().length);
+    if (!f.length) return; const first = f[0]; const last = f[f.length - 1];
+    if (!box.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+    else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
+
   // ---------------------------------------------------------------- office: view, filter, keyboard
   let filter = sess.get('ops-filter') || 'all';
   function applyOffice() {
@@ -413,6 +425,9 @@
     $$('.dtabs', scope).forEach((nav) => {
       if (nav.dataset.ready) return; nav.dataset.ready = '1';
       const root = nav.parentElement; const tabs = $$('[data-pane-tab]', nav); const sections = $$('[data-pane]', root);
+      // Tabs and panels point at each other (ids are unique even when the drawer and the page both show a record).
+      const uid = Math.random().toString(36).slice(2, 7);
+      tabs.forEach((t) => { const p = sections.find((x) => x.dataset.pane === t.dataset.paneTab); t.id ||= `ptab-${uid}-${t.dataset.paneTab}`; if (p) { if (p.id) t.setAttribute('aria-controls', p.id); p.setAttribute('aria-labelledby', t.id); } });
       const show = (k, focus) => {
         tabs.forEach((t) => { const on = t.dataset.paneTab === k; t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1; if (on && focus) t.focus(); });
         sections.forEach((p) => { p.hidden = p.dataset.pane !== k; });
@@ -428,6 +443,14 @@
       });
     });
   }
-  function enhance(scope) { chat(scope); panes(scope); contextRails(scope); }
+  // A region that scrolls sideways must be reachable and operable from the keyboard.
+  const sized = 'ResizeObserver' in window ? new ResizeObserver((es) => es.forEach((x) => fit(x.target))) : null;
+  function fit(el) {
+    const over = el.scrollWidth > el.clientWidth + 1;
+    if (over && !el.hasAttribute('tabindex')) { el.tabIndex = 0; el.dataset.sc = '1'; el.setAttribute('role', 'region'); if (!el.hasAttribute('aria-label')) { el.dataset.scLabel = '1'; el.setAttribute('aria-label', `${(el.closest('section')?.querySelector('h2')?.textContent || 'Content').trim()}, scrolls sideways`); } }
+    else if (!over && el.dataset.sc) { el.removeAttribute('tabindex'); el.removeAttribute('role'); if (el.dataset.scLabel) el.removeAttribute('aria-label'); el.removeAttribute('data-sc'); el.removeAttribute('data-sc-label'); }
+  }
+  function scrollers(scope) { $$('.tablewrap, .board, .gantt, .chart, .cx-chart', scope).forEach((el) => { if (el.dataset.fit) return; el.dataset.fit = '1'; fit(el); sized?.observe(el); }); }
+  function enhance(scope) { chat(scope); panes(scope); contextRails(scope); scrollers(scope); }
   enhance(document); applyOffice();
 })();

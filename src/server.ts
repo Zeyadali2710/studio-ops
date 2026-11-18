@@ -15,7 +15,7 @@ import { join, normalize, sep } from 'node:path';
 import type { Sql } from './db.ts';
 import { audit, getSetting, setSetting, sha256 } from './db.ts';
 import { login, logout, sessionFor, canOpen, type Session } from './auth.ts';
-import { layout, html, pageHead, icon, type LayoutOpts } from './ui.ts';
+import { layout, html, pageHead, icon, panelState, raw, type LayoutOpts } from './ui.ts';
 import { hq, agentPage } from './office.ts';
 import * as R from './records.ts';
 import * as P from './dashboard.ts';
@@ -31,6 +31,7 @@ import { syncStripe } from './stripe.ts';
 import { purgeCustomerContent } from './retention.ts';
 import { registerBackendC } from './svc/c-routes.ts';
 import { registerBackendB } from './svc/routes-b.ts';
+import { registerWorkforce } from './centre/workforce-routes.ts';
 
 /** Confirmations shown once after a founder action (see act()). Keys only; the text never comes from the request. */
 const FLASH: Record<string, string> = {
@@ -72,9 +73,14 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     req.token = cookies(req.headers.cookie).ops_sid;
     req.session = await sessionFor(sql, req.token);
   });
-  app.setErrorHandler((err: any, _req, reply) => {
+  app.setErrorHandler((err: any, req, reply) => {
     if (err?.code === '22P02') return reply.code(404).send('Not found');
     console.error('[http]', err?.message);
+    // Authenticated page loads get the shell with a labelled error state (no stack or SQL); JSON, partials and forms keep the plain text.
+    if (req.session && req.method === 'GET' && (!err?.statusCode || err.statusCode >= 500) && req.headers['x-partial'] !== '1' && String(req.headers.accept ?? '').includes('text/html')) {
+      const path = req.url.split('?')[0]!;
+      return reply.code(500).type('text/html').send(layout('Could not load this page', req.session, path, panelState('error', { title: 'Page', detail: 'Something went wrong while building this page. Nothing was changed.', action: raw('<a class="btn btn-sm" href="" data-retry>Retry</a> <a class="btn btn-sm" href="/overview">Back to headquarters</a>') })));
+    }
     return reply.code(err?.statusCode ?? 500).send(err?.statusCode && err.statusCode < 500 ? err.message : 'Internal error');
   });
   app.addHook('onSend', async (_req, reply) => {
@@ -251,6 +257,8 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   registerBackendC(app, sql);
   // Backend B typed APIs: finance, executive, support, complaints (src/svc/routes-b.ts).
   registerBackendB(app, sql);
+  // AI Workforce management writes: routing, role tool restrictions, reassignment, revert (src/centre/workforce-routes.ts).
+  registerWorkforce(app, sql);
 
   // Live stream: redacted audit events, resumable with Last-Event-ID.
   app.get('/events/stream', async (req, reply) => {
@@ -295,12 +303,14 @@ data: ${JSON.stringify({ workers: w })}
     } else if (op === 'chat') {
       const body = String((req.body as any).body ?? '').slice(0, 4000);
       if (!body.trim()) return;
-      const [m] = await sql<{ id: string }[]>`INSERT INTO chat_messages (department, author, body) VALUES (${id}, ${s.userId}, ${body}) RETURNING id`;
+      const { parseRef } = await import('./advisor.ts');
+      const ref = parseRef((req.body as any).ref);
+      const [m] = await sql<{ id: string }[]>`INSERT INTO chat_messages (department, author, body, context) VALUES (${id}, ${s.userId}, ${body}, ${ref ? sql.json(ref as never) : null}) RETURNING id`;
       const lead = DEPARTMENTS.find((d) => d.id === id)!.lead;
-      await enqueue(sql, { idemKey: `advisor:${m!.id}`, department: id, kind: 'advisor.answer', role: lead, priority: 5, input: { messageId: m!.id, question: body, asker: s.userId } });
+      await enqueue(sql, { idemKey: `advisor:${m!.id}`, department: id, kind: 'advisor.answer', role: lead, priority: 5, input: { messageId: m!.id, question: body, asker: s.userId, ...(ref ? { context: ref } : {}) } });
     }
   }, ['founder'], (req) => (req.params as any).op === 'pause' ? 'dept_paused' : (req.params as any).op === 'resume' ? 'dept_resumed' : undefined));
-  app.post('/chat/:id/confirm', act(async (req, s) => { const { runCommand } = await import('./advisor.ts'); await runCommand(sql, (req.params as any).id, s.userId); }, ['founder'], 'command'));
+  app.post('/chat/:id/confirm', act(async (req, s) => { const { runCommand } = await import('./advisor.ts'); await runCommand(sql, (req.params as any).id, s.userId, String((req.body as any)?.digest ?? '') || undefined); }, ['founder'], 'command'));
   app.post('/roles/:id/:op', act(async (req, s) => {
     const { id, op } = req.params as { id: string; op: string };
     await sql`UPDATE roles SET paused = ${op === 'pause'} WHERE id = ${id}`;

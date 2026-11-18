@@ -1,8 +1,8 @@
 import type { Sql } from '../db.ts';
-import { html, raw, type Raw } from '../ui.ts';
+import { html, raw, inlineState, type Raw } from '../ui.ts';
 
 /** Shared by the Customer Experience and Complaints workspaces. Everything here is derived from recorded cases, events and handoffs. */
-export const awaiting = (what: string): Raw => html`<span class="pill t-muted">Awaiting backend</span> <span class="dim">${what}</span>`;
+export const awaiting = (what: string): Raw => inlineState('awaiting_backend', what);
 export const assets = (id: string, js = false): Raw => raw(`<link rel="stylesheet" href="/assets/dept-${id}.css">${js ? `<script src="/assets/dept-${id}.js" defer></script>` : ''}`);
 
 export const median = (xs: number[]) => { if (!xs.length) return null; const a = [...xs].sort((x, y) => x - y); const m = a.length >> 1; return a.length % 2 ? a[m]! : (a[m - 1]! + a[m]!) / 2; };

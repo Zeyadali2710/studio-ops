@@ -9,6 +9,7 @@ import type { Session } from '../auth.ts';
 import type { PageOut } from '../dashboard.ts';
 import { html, raw, section, badge, time, humanize, plural, icon, avatar, deptName, deptDot, roleTitle, emptyState, form, json, idChip, tabs, sydney, type Raw } from '../ui.ts';
 import { ROLES, DEPARTMENTS } from '../org.ts';
+import { lifecycleView, lifecycleOf, loadExecutions, scopeLabel } from '../approvals.ts';
 
 type Q = Record<string, string | undefined>;
 export const ATTENTION_TABS: [string, string][] = [['approvals', 'Approvals'], ['blocked-work', 'Blocked Work'], ['incidents', 'Incidents'], ['decisions', 'Decisions']];
@@ -50,10 +51,11 @@ export async function approvalItems(sql: Sql, s: Session): Promise<Item[]> {
     const why = [h < 24 ? `expires ${hoursText(h)}` : null, waiting ? `work order ${humanize(d.wo_kind)} is paused on it` : null, heavy ? `${humanize(d.kind).toLowerCase()} decisions carry money, legal or production risk` : null].filter(Boolean).join('; ') || 'routine request, no deadline pressure yet';
     return {
       id: d.id, title: d.title, score: approvalScore(d.kind, h, waiting), why: why.charAt(0).toUpperCase() + why.slice(1) + '.', status: badge('pending'), dept, role: d.requested_by,
-      meta: html`${humanize(d.kind)} · asked ${time(d.created_at)} · expires ${time(d.expires_at)}`,
+      meta: html`${humanize(d.kind)} · ${scopeLabel(d.kind)} · asked ${time(d.created_at)} · expires ${time(d.expires_at)}`,
+      lifecycle: lifecycleView(s, { ...d, status: 'pending', decided_by: null, decided_at: null, note: null }, { wo: null, audit: [], artifacts: [], policy: null }),
       happened: html`<p>${roleTitle(d.requested_by)} proposes: <strong>${d.title}</strong>.</p><p class="dim">Proposed ${time(d.created_at)}. Nothing has been authorised or executed yet.</p>`,
       matters: d.impact,
-      act: d.work_order_id ? html`Approving authorises this exact action for 24 hours and requeues the paused work order (${humanize(d.wo_kind)}). Execution then runs on a worker; the result appears under Decisions.` : d.kind === 'policy_activation' ? 'Approving activates the standing policy at once, so matching routine work stops asking.' : 'Approving records your authorisation for this exact action; any follow-up work is queued from it.',
+      act: d.work_order_id ? html`Approving authorises this exact action once (not a standing permission). The authorisation is valid for 24 hours from approval and requeues the paused work order (${humanize(d.wo_kind)}). Execution then runs on a worker; the result appears under Decisions.` : d.kind === 'policy_activation' ? 'Approving activates the standing policy at once, so matching routine work stops asking.' : 'Approving records your authorisation for this exact action; any follow-up work is queued from it.',
       wait: html`It expires ${hoursText(h)}. After that it must be re-requested against current state${waiting ? ', and the work order stays waiting' : ''}. Rejecting cancels the waiting work.`,
       evidence: html`<details class="source"><summary>${icon('chevronRight')}Exact action and evidence</summary><p>${idChip(d.id)}</p>${json({ action: d.proposed_action, evidence: d.evidence })}</details>`,
       expires: d.expires_at, record: d.case_id ? `/work/${d.case_id}` : `/decisions#${d.id}`,
@@ -64,11 +66,12 @@ export async function approvalItems(sql: Sql, s: Session): Promise<Item[]> {
   const pol = await sql<{ id: string; name: string; version: number; rationale: string; tools: string[]; departments: string[]; autonomy: string; created_at: Date }[]>`SELECT id, name, version, rationale, tools, departments, autonomy, created_at FROM policies WHERE status = 'proposed' ORDER BY created_at`;
   for (const p of pol) out.push({
     id: `policy-${p.id}`, title: `Standing policy: ${humanize(p.name.replace(/-/g, ' '))} v${p.version}`, score: 30, why: 'Standing policies change what runs without asking, but nothing is blocked while this waits.', status: badge('proposed'), dept: 'executive', role: null,
-    meta: html`Policy · proposed ${time(p.created_at)}`,
+    meta: html`Policy · ${scopeLabel('policy_activation')} · proposed ${time(p.created_at)}`,
+    lifecycle: html`<p class="dim"><span class="pill t-warn">${scopeLabel('policy_activation')}</span></p>`,
     happened: html`<p>${p.rationale || 'No rationale recorded.'}</p><p class="dim">Autonomy: ${humanize(p.autonomy)} · applies to ${p.departments.map((d) => d === '*' ? 'every department' : deptName(d)).join(', ')} · ${plural(p.tools.length, 'tool')}.</p>`,
-    matters: 'Approving lets matching routine work run without a decision each time.', act: 'The policy becomes active immediately and is audited. You can retire it later in Settings.', wait: 'Matching work keeps asking for individual approvals, which may repeat.',
+    matters: 'Approving lets matching routine work run without a decision each time. This is standing permission, not a one-time approval.', act: 'The policy becomes active immediately and is audited. There is no retire button yet; a new version supersedes it (open the policy record to review).', wait: 'Matching work keeps asking for individual approvals, which may repeat.',
     evidence: html`<p class="tags">${p.tools.map((t) => html`<code class="tag">${t}</code>`)}</p>`, expires: null, record: `/policies/${p.id}/simulate`,
-    actions: html`<div class="ctr-actions"><a class="btn btn-ghost" href="/policies/${p.id}/simulate">Simulate against recent calls</a>${form(s, `/policies/${p.id}/activate`, '', 'Approve policy', 'primary', { confirm: `Approve the standing policy ${p.name}? Matching routine work then runs without asking again.` })}</div>`,
+    actions: html`<div class="ctr-actions"><a class="btn btn-ghost" href="/policies/${p.id}/simulate">Simulate against recent calls</a>${form(s, `/policies/${p.id}/activate`, '', 'Approve standing policy', 'primary', { confirm: `Approve the standing policy ${p.name}? Matching routine work then runs without asking again.` })}</div>`,
   });
   return out.sort(byPriority);
 }
@@ -124,41 +127,35 @@ export async function incidentItems(sql: Sql): Promise<Item[]> {
   }).sort(byPriority);
 }
 
-/** Decisions already made, each with proposal, authorisation, execution and completion kept as separate states. */
-export async function decisionItems(sql: Sql): Promise<Item[]> {
-  const rows = await sql<{ id: string; kind: string; title: string; impact: string; status: string; requested_by: string; created_at: Date; decided_by: string | null; decided_at: Date | null; note: string | null; case_id: string | null; work_order_id: string | null; proposed_action: any; evidence: any; case_dept: string | null; wo_status: string | null; wo_kind: string | null; wo_dept: string | null; wo_error: string | null; wo_finished: Date | null }[]>`
-    SELECT d.id, d.kind, d.title, d.impact, d.status, d.requested_by, d.created_at, d.decided_by, d.decided_at, d.note, d.case_id, d.work_order_id, d.proposed_action, d.evidence,
-           c.department case_dept, w.status wo_status, w.kind wo_kind, w.department wo_dept, w.last_error wo_error, w.finished_at wo_finished
+/** Decisions already made, each with proposal, authorisation, execution and completion evidence kept as separate states (see approvals.ts). */
+export async function decisionItems(sql: Sql, s?: Session): Promise<Item[]> {
+  const rows = await sql<{ id: string; kind: string; title: string; impact: string; status: string; requested_by: string; created_at: Date; expires_at: Date; decided_by: string | null; decided_at: Date | null; note: string | null; case_id: string | null; work_order_id: string | null; proposed_action: any; evidence: any; case_dept: string | null; wo_dept: string | null }[]>`
+    SELECT d.id, d.kind, d.title, d.impact, d.status, d.requested_by, d.created_at, d.expires_at, d.decided_by, d.decided_at, d.note, d.case_id, d.work_order_id, d.proposed_action, d.evidence,
+           c.department case_dept, w.department wo_dept
       FROM decisions d LEFT JOIN cases c ON c.id = d.case_id LEFT JOIN work_orders w ON w.id = d.work_order_id
      WHERE d.status <> 'pending' ORDER BY d.decided_at DESC NULLS LAST, d.created_at DESC LIMIT 60`;
+  const exec = await loadExecutions(sql, rows);
   return rows.map((d) => {
-    const approved = d.status === 'approved';
-    // Execution state comes from the bound work order. Without one, the effect ran inside the approving transaction (decide() in policy.ts).
-    const exec = !approved ? null : !d.work_order_id ? 'in_transaction' : d.wo_status === 'succeeded' ? 'done' : ['failed', 'blocked', 'cancelled'].includes(d.wo_status ?? '') ? 'failed' : d.wo_status === 'leased' ? 'running' : 'pending';
-    const score = exec === 'failed' ? 90 : exec === 'running' ? 60 : exec === 'pending' ? 50 : d.status === 'expired' ? 30 : 10;
-    const why = exec === 'failed' ? 'You approved it but the work did not finish; it needs a follow-up.' : exec === 'running' ? 'Approved and executing now.' : exec === 'pending' ? 'Approved, waiting for a worker to execute it.' : d.status === 'expired' ? 'Expired unanswered; the work may still be waiting.' : 'Closed; kept for the record.';
-    const step = (state: 'done' | 'now' | 'fail' | 'todo' | 'na', label: string, body: unknown) => html`<li class="ctr-step is-${state}"><span class="ctr-step-mark" aria-hidden="true">${state === 'done' ? icon('check') : state === 'fail' ? icon('alert') : state === 'now' ? icon('activity') : ''}</span><div><strong>${label}</strong><p class="dim">${body}</p></div></li>`;
-    const lifecycle = html`<ol class="ctr-steps" aria-label="Decision lifecycle">
-      ${step('done', 'Proposed', html`${roleTitle(d.requested_by)} ${time(d.created_at)}`)}
-      ${step(d.status === 'rejected' || d.status === 'expired' ? 'fail' : 'done', approved ? 'Authorised' : d.status === 'rejected' ? 'Rejected' : 'Expired', d.status === 'expired' ? 'No answer before the deadline' : html`${d.decided_by ?? 'unknown'} ${time(d.decided_at)}${d.note ? html` · “${d.note}”` : ''}`)}
-      ${approved ? step(exec === 'failed' ? 'fail' : exec === 'done' || exec === 'in_transaction' ? 'done' : 'now', 'Execution', exec === 'in_transaction' ? 'Applied when you approved (no separate work order)' : html`${humanize(d.wo_kind)} is ${d.wo_status}${d.wo_error ? html`: ${d.wo_error.slice(0, 200)}` : ''}`) : step('na', 'Execution', 'Not run, because it was not authorised')}
-      ${approved ? step(exec === 'done' || exec === 'in_transaction' ? 'done' : exec === 'failed' ? 'fail' : 'todo', 'Completion', exec === 'done' ? html`Finished ${time(d.wo_finished)}` : exec === 'failed' ? 'Did not complete' : exec === 'in_transaction' ? 'Recorded in the audit trail' : 'Not complete yet') : ''}</ol>`;
+    const x = exec.get(d.id)!;
+    const L = lifecycleOf(d, x);
+    const bad = L.stage === 'failed' || L.stage === 'unverified' || L.stage === 'cancelled';
+    const score = bad ? 90 : L.lapse?.state === 'lapsed' ? 65 : L.stage === 'running' ? 60 : L.stage === 'queued' || L.stage === 'waiting' ? 50 : d.status === 'expired' ? 30 : 10;
+    const why = L.stage === 'failed' ? 'You approved it but the work did not finish; it needs a follow-up.' : L.stage === 'unverified' ? 'Marked done without completion evidence, so it is not treated as complete.' : L.stage === 'cancelled' ? 'Approved, but the work order was cancelled; the action did not run.' : L.stage === 'running' ? 'Approved and executing now.' : L.lapse?.state === 'lapsed' ? 'Approved, but the authorisation window has passed before the work ran.' : L.stage === 'queued' || L.stage === 'waiting' ? 'Approved, waiting for a worker to execute it.' : d.status === 'expired' ? 'Expired unanswered; the work may still be waiting.' : 'Closed; kept for the record.';
     return {
-      id: d.id, title: d.title, score, why, status: badge(exec === 'failed' ? 'failed' : d.status), dept: knownDept(d.wo_dept ?? d.case_dept ?? deptOfRole(d.requested_by)), role: d.requested_by,
-      meta: html`${humanize(d.kind)} · ${d.status} ${time(d.decided_at ?? d.created_at)}`, lifecycle,
+      id: d.id, title: d.title, score, why, status: badge(bad ? 'failed' : d.status), dept: knownDept(d.wo_dept ?? d.case_dept ?? deptOfRole(d.requested_by)), role: d.requested_by,
+      meta: html`${humanize(d.kind)} · ${scopeLabel(d.kind)} · ${d.status} ${time(d.decided_at ?? d.created_at)}`, lifecycle: lifecycleView(s ?? null, d, x),
       happened: html`<p>${d.title}</p>`, matters: d.impact,
-      act: exec === 'failed' ? 'Retry the work order from Blocked Work, or ask the department advisor what to change.' : 'Nothing further to do.',
-      wait: exec === 'failed' ? 'The approved action stays undone.' : 'No consequence; this decision is closed.',
+      act: L.stage === 'failed' ? 'Retry the work order (button below), or ask the department advisor what to change.' : L.stage === 'unverified' ? 'Check the work order and audit trail before relying on this.' : 'Nothing further to do.',
+      wait: bad ? 'The approved action stays undone.' : L.lapse ? 'If it does not run before the window closes, the agent must request approval again.' : 'No consequence; this decision is closed.',
       evidence: html`<details class="source"><summary>${icon('chevronRight')}Exact action and evidence</summary><p>${idChip(d.id)}</p>${json({ action: d.proposed_action, evidence: d.evidence })}</details>`,
-      expires: null, record: d.case_id ? `/work/${d.case_id}` : `/decisions#${d.id}`,
-      actions: exec === 'failed' ? html`<div class="ctr-actions"><a class="btn btn-primary" href="/attention?tab=blocked-work${d.work_order_id ? `&sel=${d.work_order_id}` : ''}">Go to Blocked Work</a></div>` : '',
+      expires: null, record: d.case_id ? `/work/${d.case_id}` : `/decisions#${d.id}`, actions: '',
     };
   }).sort(byPriority);
 }
 
 // ---------------------------------------------------------------- rendering
 
-const advisor = (dept: string) => `/departments/${dept}?tab=advisor`;
+const advisor = (dept: string, rec = '') => `/departments/${dept}?tab=advisor${rec.match(/^\/work\/([0-9a-f-]{36})$/) ? `&ref=case:${rec.slice(6)}` : rec.match(/^\/decisions#([0-9a-f-]{36})$/) ? `&ref=decision:${rec.slice(11)}` : ''}`;
 
 function surface(it: Item): Raw {
   const roleLink = it.role && ROLES.some((r) => r.id === it.role) ? html`<a href="/agents/${it.role}" data-inspect class="ctr-agent">${avatar(it.role, 22)}${roleTitle(it.role)}</a>` : html`<span class="dim">${it.role ?? 'No agent assigned'}</span>`;
@@ -170,7 +167,7 @@ function surface(it: Item): Raw {
     <div class="ctr-consequences"><section class="ctr-sec"><h3>If you act</h3><p>${it.act}</p></section><section class="ctr-sec"><h3>If you wait</h3><p>${it.wait}</p></section></div>
     ${sec('Evidence and expiry', html`${it.expires ? html`<p class="ctr-expiry">${icon('clock')}Expires ${time(it.expires)} <span class="dim">(${sydney(it.expires)} Sydney)</span></p>` : ''}${it.evidence}`)}
     ${it.actions ? sec('Actions', it.actions) : ''}
-    <footer class="ctr-links"><a href="${it.record}" data-inspect>${icon('work')}Open the record</a><a href="${advisor(it.dept)}">${icon('chat')}Ask the ${deptName(it.dept)} advisor</a></footer></article>`;
+    <footer class="ctr-links"><a href="${it.record}" data-inspect>${icon('work')}Open the record</a><a href="${advisor(it.dept, it.record)}">${icon('chat')}Ask the ${deptName(it.dept)} advisor</a></footer></article>`;
 }
 
 const EMPTY: Record<string, [string, string]> = {
@@ -183,7 +180,7 @@ const EMPTY: Record<string, [string, string]> = {
 export async function attentionPage(sql: Sql, s: Session, q: Q = {}): Promise<PageOut> {
   const tab = ATTENTION_TABS.some(([id]) => id === q.tab) ? q.tab! : 'approvals';
   // Tab badges come from the same loaders as the queues, so a badge never disagrees with its queue.
-  const [ap, bl, inc, de] = await Promise.all([approvalItems(sql, s), blockedItems(sql, s), incidentItems(sql), decisionItems(sql)]);
+  const [ap, bl, inc, de] = await Promise.all([approvalItems(sql, s), blockedItems(sql, s), incidentItems(sql), decisionItems(sql, s)]);
   const all: Record<string, Item[]> = { approvals: ap, 'blocked-work': bl, incidents: inc, decisions: de };
   const items = all[tab]!;
   const sel = items.find((i) => i.id === q.sel) ?? items[0];

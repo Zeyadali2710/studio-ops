@@ -1,7 +1,7 @@
 import type { DeptModule } from './types.ts';
 import type { Sql } from '../db.ts';
 import { listAssets, channelOverview, attributionSummary, listAudiences } from '../svc/growth.ts';
-import { html, raw, section, kpi, stats, table, badge, emptyState, callout, meter, miniBars, humanize, time, plural, money, dollars, form, icon, ASSET_VERSION } from '../ui.ts';
+import { html, raw, section, kpi, stats, table, badge, emptyState, callout, meter, miniBars, humanize, time, plural, money, dollars, form, icon, ASSET_VERSION , inlineState } from '../ui.ts';
 
 /**
  * Marketing workspace. Real data: campaigns, campaign_items (the content queue), integrations (channels), contacts (consent, lead source).
@@ -10,7 +10,7 @@ import { html, raw, section, kpi, stats, table, badge, emptyState, callout, mete
  */
 const BASE = '/departments/growth';
 const assets = html`<link rel="stylesheet" href="/assets/dept-growth.css?v=${ASSET_VERSION}">`;
-const awaiting = (what: string) => html`<span class="pill t-muted">Awaiting backend</span> <span class="dim">${what}</span>`;
+const awaiting = (what: string) => inlineState('awaiting_backend', what);
 const notConnected = (what: string) => html`<span class="pill t-off">Not connected</span> <span class="dim">${what}</span>`;
 
 interface Camp { id: string; name: string; channel: string; status: string; approved_policy: string | null; weekly_post_cap: number; weekly_spend_cap_cents: number; spend_cents: number; goal: string; demo: boolean }

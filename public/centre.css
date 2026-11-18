@@ -82,3 +82,21 @@ a.ctr-node:hover { border-color: var(--accent); text-decoration: none; }
 .ctr-tools { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 
 @media (prefers-reduced-motion: reduce) { .ctr-q-item { transition: none; } }
+
+/* ---- Org chart pan and zoom (enhanced by centre.js; the plain tree works without it) */
+.ctr-orgtools { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; margin: 0 0 var(--s2); }
+.ctr-orgtools[hidden], .ctr-orglist[hidden], .ctr-viewport[hidden], [data-ctr-hint][hidden] { display: none; }
+.ctr-viewport.is-enhanced { position: relative; overflow: clip; height: clamp(420px, 72vh, 820px); border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg, transparent); cursor: grab; touch-action: none; }
+.ctr-viewport.is-enhanced.is-drag { cursor: grabbing; }
+.ctr-viewport:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ctr-stage { transform-origin: 0 0; padding: var(--s3); }
+.ctr-stage.is-anim { transition: transform .15s ease-out; }
+/* Text must stay readable at the 0.9 zoom floor: 13px x 0.9 is about 11.7px. */
+.ctr-viewport .ctr-node-name { font-size: 13px; }
+.ctr-viewport .pill { font-size: 12.5px; }
+.ctr-orglist h3 { margin: var(--s3) 0 var(--s1); font-size: var(--fs-md, 15px); }
+.ctr-orglist ul { margin: 0; padding-left: var(--s4); display: flex; flex-direction: column; gap: 4px; }
+.ctr-tool-off code { text-decoration: line-through; }
+.ctr-tool-off > span:not(.pill) { color: var(--ink-3); }
+@media (max-width: 700px) { .ctr-viewport.is-enhanced { height: 60vh; } }
+@media (prefers-reduced-motion: reduce) { .ctr-stage, .ctr-stage.is-anim { transition: none; } }
