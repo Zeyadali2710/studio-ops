@@ -1,3 +1,91 @@
 import type { DeptModule } from './types.ts';
+import type { Sql } from '../db.ts';
+import { html, raw, section, kpi, stats, table, badge, humanize, time, emptyState, callout, inspectLink, icon, roleTitle, plural } from '../ui.ts';
 
-export const dept: DeptModule = {};
+/**
+ * Security workspace. Real data: security cases (findings), their events, work runs, integrations, users, roles, policies.
+ * Not recorded anywhere yet: scanners, dependency/vulnerability feeds, access reviews. Those say so; absence of a finding is never "secure".
+ */
+const awaiting = (what: string) => html`<span class="pill t-muted">Awaiting backend</span> <span class="dim">${what}</span>`;
+const link = (id: string, t: string) => inspectLink(`/work/${id}`, t);
+const SEV = ['P0', 'P1', 'P2', 'P3'] as const;
+const SEV_LABEL: Record<string, string> = { P0: 'Critical', P1: 'High', P2: 'Medium', P3: 'Low' };
+const WEIGHT: Record<string, number> = { P0: 8, P1: 4, P2: 2, P3: 1 };
+const CSS = html`<link rel="stylesheet" href="/assets/dept-security.css"><script src="/assets/dept-security.js" defer></script>`;
+
+interface Finding { id: string; title: string; severity: string; status: string; sensitivity: string; owner: string; next_action: string | null; deadline: Date | null; created_at: Date; closed_at: Date | null; kind: string; area: string | null; system: string | null }
+const findings = (sql: Sql) => sql<Finding[]>`SELECT id, title, severity, status, sensitivity, owner, next_action, deadline, created_at, closed_at, kind, data->>'area' AS area, data->>'system' AS system
+  FROM cases WHERE (department = 'security' OR kind = 'security') AND NOT demo ORDER BY created_at DESC LIMIT 300`;
+const open = (f: Finding) => !f.closed_at && !['done', 'rejected', 'closed', 'resolved'].includes(f.status);
+// Restricted findings keep their title out of lists (the drawer enforces role masking; lists stay conservative).
+const title = (f: Finding) => f.sensitivity === 'restricted' ? `Restricted ${humanize(f.kind).toLowerCase()} finding` : f.title;
+const areaOf = (f: Finding) => f.area?.trim() || 'Unclassified';
+const score = (f: Finding) => (WEIGHT[f.severity] ?? 1) * 1000 + Math.min(999, Math.floor((Date.now() - +new Date(f.created_at)) / 86_400_000));
+const sevPill = (s: string, long = true) => html`<span class="pill sev-pill sev-${s}">${s}${long ? ` ${SEV_LABEL[s] ?? ''}` : ''}</span>`;
+
+function heatmap(items: Finding[]) {
+  const count = (a: string, s?: string) => items.filter((f) => areaOf(f) === a && (!s || f.severity === s)).length;
+  const areas = [...new Set(items.map(areaOf))].sort((a, b) => count(b) - count(a) || a.localeCompare(b));
+  const max = Math.max(1, ...areas.flatMap((a) => SEV.map((s) => count(a, s))));
+  if (!areas.length) return emptyState('No unresolved security findings are recorded.', 'That is not proof of safety: no scanner or monitor feeds this workspace yet, so unmonitored areas are unassessed, not clean.');
+  return html`<div class="tablewrap"><table class="heat"><caption class="sr">Unresolved findings by area and severity. Select a cell to list the related items below.</caption>
+    <thead><tr><th scope="col">Area</th>${SEV.map((s) => html`<th scope="col">${s} ${SEV_LABEL[s]}</th>`)}</tr></thead>
+    <tbody>${areas.map((a) => html`<tr><th scope="row">${a}</th>${SEV.map((s) => { const n = count(a, s);
+      return n ? html`<td><button type="button" class="heat-cell sev-${s}" style="--i:${Math.round(18 + 62 * n / max)}" data-area="${a}" data-sev="${s}" aria-pressed="false" aria-label="${a}, ${SEV_LABEL[s]} severity: ${plural(n, 'unresolved finding')}"><span class="heat-sev">${s}</span><span class="heat-n">${n}</span></button></td>` : html`<td><span class="heat-zero" aria-label="${a}, ${SEV_LABEL[s]}: none recorded">0</span></td>`; })}</tr>`)}</tbody></table></div>
+    <p class="hint" data-heat-status role="status" aria-live="polite">Showing all ${plural(items.length, 'unresolved finding')}.</p>
+    <details class="source"><summary>${icon('chevronRight')}How severity is scored, and what is uncertain</summary>
+      <p>Severity is the P0 to P3 level set when the finding was opened (Critical, High, Medium, Low). Priority score = severity weight (P0 8, P1 4, P2 2, P3 1) x 1000 plus days open, so a Critical finding always outranks a High one and age breaks ties.</p>
+      <p>Uncertainty: the area comes from the finding's recorded area; findings with none are grouped as Unclassified. Severity is not recalculated from exploitability or exposure, and no scanner records exist, so a zero cell means "nothing recorded", not "verified safe".</p></details>
+    <ul class="plain sec-items" data-heat-items>${items.map((f) => html`<li data-area="${areaOf(f)}" data-sev="${f.severity}">${sevPill(f.severity)} <span class="strong">${link(f.id, title(f))}</span> <span class="dim">${areaOf(f)} · ${humanize(f.status)} · opened ${time(f.created_at)}</span></li>`)}</ul>`;
+}
+
+async function overview(sql: Sql) {
+  const all = await findings(sql); const items = all.filter(open);
+  const ranked = [...items].sort((a, b) => score(b) - score(a));
+  const integ = await sql<{ id: string; provider: string; environment: string; status: string; paused: boolean; last_success_at: Date | null }[]>`SELECT id, provider, environment, status, paused, last_success_at FROM integrations ORDER BY id`;
+  const runs = await sql<{ role: string; kind: string; outcome: string | null; started_at: Date; case_id: string | null }[]>`SELECT w.role, w.kind, r.outcome, r.started_at, w.case_id FROM runs r JOIN work_orders w ON w.id = r.work_order_id WHERE w.department = 'security' ORDER BY r.started_at DESC LIMIT 8`;
+  const crit = items.filter((f) => f.severity === 'P0' || f.severity === 'P1').length;
+  const days = Array.from({ length: 14 }, (_, i) => { const d = new Date(Date.now() - (13 - i) * 86_400_000).toISOString().slice(0, 10); return { d, n: all.filter((f) => new Date(f.created_at).toISOString().slice(0, 10) === d).length }; });
+  const peak = Math.max(1, ...days.map((x) => x.n));
+  return html`${CSS}<div class="sec">
+  ${stats(kpi('Unresolved findings', items.length, all.length ? `Of ${all.length} recorded` : 'None recorded', items.length ? 'warn' : ''), kpi('Critical or high', crit, 'P0 and P1, unresolved', crit ? 'bad' : ''), kpi('Scanners connected', 'None', 'No scan or monitor records exist yet', 'warn'), kpi('Past deadline', items.filter((f) => f.deadline && +new Date(f.deadline) < Date.now()).length, 'Unresolved findings'))}
+  <div class="sec-split"><div class="sec-main">
+    ${section('Risk by area and severity', heatmap(items), 'Unresolved findings only', { id: 'risk-heatmap' })}
+    ${section('Threat timeline', html`<ol class="sec-timeline" aria-label="Findings opened per day, last 14 days">${days.map((x) => html`<li><span class="n" aria-hidden="true">${x.n || ''}</span><span class="bar" style="height:${x.n ? Math.max(8, Math.round(x.n / peak * 56)) : 3}px" aria-hidden="true"></span><span class="sr">${x.d}: ${plural(x.n, 'finding')} opened</span><span class="lbl" aria-hidden="true">${x.d.slice(8)}</span></li>`)}</ol><p class="hint">Findings opened, last 14 days. Threat intelligence feeds are not connected.</p>`, 'Last 14 days')}
+    ${section('Agent activity', runs.length ? table(runs, [['Agent', (r) => roleTitle(r.role)], ['Task', (r) => humanize(r.kind)], ['Outcome', (r) => badge(r.outcome ?? 'running')], ['Started', (r) => time(r.started_at)], ['Finding', (r) => r.case_id ? link(r.case_id, 'Open') : '—']]) : emptyState('No security agent runs yet.'), 'Latest runs')}
+    ${section('Posture by system', table(integ, [['System', (i) => html`<span class="strong">${humanize(i.provider)}</span> <span class="dim">${i.environment}</span>`], ['Connection', (i) => badge(i.paused ? 'paused' : i.status)], ['Open findings', (i) => items.filter((f) => f.system === i.id).length], ['Security assessment', () => html`<span class="pill t-muted">Not assessed</span>`], ['Last success', (i) => time(i.last_success_at)]], 'No integrations registered.'), 'Connected is not the same as assessed')}
+  </div>
+  <aside class="sec-rail" aria-label="Remediation and affected systems">
+    ${section('Remediation queue', ranked.length ? html`<ol class="sec-queue">${ranked.slice(0, 8).map((f) => html`<li>${sevPill(f.severity, false)}<div><p class="strong">${link(f.id, title(f))}</p><p class="dim">${f.next_action ?? 'No next action recorded'}</p></div></li>`)}</ol>` : emptyState('Nothing to remediate.', 'Only findings that were recorded appear here.'), 'Highest score first')}
+    ${section('Affected systems', ranked.length ? html`<ul class="plain">${[...new Set(ranked.map((f) => f.system ?? areaOf(f)))].slice(0, 8).map((s) => html`<li><span class="strong">${humanize(s)}</span> <span class="dim">${plural(ranked.filter((f) => (f.system ?? areaOf(f)) === s).length, 'finding')}</span></li>`)}</ul>` : emptyState('No affected systems.'))}
+    ${callout('Risk scoring is by recorded severity only. Systems with no scanner are unassessed.', 'warn', 'alert')}
+  </aside></div></div>`;
+}
+
+async function tab(sql: Sql, slug: string, q: Record<string, string | undefined>) {
+  if (slug === 'findings') {
+    const all = await findings(sql); const st = q.status === 'resolved' ? 'resolved' : 'open';
+    const rows = all.filter((f) => open(f) === (st === 'open'));
+    return html`${CSS}<div class="sec">${section('Findings', html`<nav class="tabs" aria-label="Finding state"><a class="tab" href="?tab=findings" ${st === 'open' ? raw('aria-current="page"') : ''}>Unresolved</a><a class="tab" href="?tab=findings&status=resolved" ${st === 'resolved' ? raw('aria-current="page"') : ''}>Resolved</a></nav>${table(rows, [['Finding', (f) => html`<span class="strong">${link(f.id, title(f))}</span><div class="dim">${areaOf(f)}</div>`], ['Severity', (f) => sevPill(f.severity)], ['Status', (f) => badge(f.status)], ['Owner', (f) => roleTitle(f.owner)], ['Next step', (f) => f.next_action ?? '—'], ['Due', (f) => time(f.deadline)], ['Opened', (f) => time(f.created_at)]], 'No findings recorded here.')}`, `${rows.length} shown`)}</div>`;
+  }
+  if (slug === 'investigations') {
+    const rows = await sql<{ id: string; kind: string; severity: string; status: string; sensitivity: string; created_at: Date; events: number; last_at: Date | null }[]>`SELECT c.id, c.kind, c.severity, c.status, c.sensitivity, c.created_at, count(e.id)::int events, max(e.at) last_at FROM cases c LEFT JOIN case_events e ON e.case_id = c.id WHERE (c.department = 'security' OR c.kind = 'security') AND (c.sensitivity = 'restricted' OR c.kind = 'incident') AND NOT c.demo GROUP BY c.id ORDER BY c.created_at DESC LIMIT 50`;
+    return html`${CSS}<div class="sec">${callout('Restricted evidence stays inside its case. This list shows only status and counts; open a case to see evidence under the case drawer role rules.', 'info', 'compliance')}
+      ${section('Investigations', table(rows, [['Investigation', (r) => link(r.id, r.sensitivity === 'restricted' ? `Restricted ${humanize(r.kind).toLowerCase()} investigation` : `${humanize(r.kind)} investigation`)], ['Severity', (r) => sevPill(r.severity, false)], ['Status', (r) => badge(r.status)], ['Evidence boundary', (r) => r.sensitivity === 'restricted' ? html`<span class="pill t-warn">${icon('compliance')}Founder only</span>` : badge(r.sensitivity)], ['Events', (r) => r.events], ['Last activity', (r) => time(r.last_at ?? r.created_at)]], 'No investigations recorded.'))}</div>`;
+  }
+  if (slug === 'access') {
+    const users = await sql<{ id: string; role: string; created_at: Date; sessions: number }[]>`SELECT u.id, u.role, u.created_at, count(s.id) FILTER (WHERE s.expires_at > now())::int sessions FROM users u LEFT JOIN sessions s ON s.user_id = u.id GROUP BY u.id ORDER BY u.created_at`;
+    const roles = await sql<{ id: string; title: string; tier: string; tools: string[]; paused: boolean }[]>`SELECT id, title, tier, tools, paused FROM roles WHERE cardinality(tools) > 0 ORDER BY id`;
+    return html`${CSS}<div class="sec">${section('Human identities', table(users, [['Identity', (u) => html`<span class="strong">${u.id}</span>`], ['Privilege', (u) => humanize(u.role)], ['Active sessions', (u) => u.sessions], ['Created', (u) => time(u.created_at)], ['Review status', () => html`<span class="pill t-muted">Not reviewed</span>`]], 'No users.'), awaiting('Access reviews are not recorded, so no identity is shown as reviewed.'))}
+      ${section('Agent privileges', table(roles, [['Agent role', (r) => html`<span class="strong">${r.title}</span> <span class="dim">${r.id}</span>`], ['Tier', (r) => humanize(r.tier)], ['Tools granted', (r) => r.tools.map(humanize).join(', ')], ['State', (r) => badge(r.paused ? 'paused' : 'active')]], 'No agent roles with tools.'), 'From the role registry')}</div>`;
+  }
+  if (slug === 'dependencies') {
+    return html`${CSS}<div class="sec">${section('Dependencies and vulnerabilities', emptyState('No dependency or vulnerability data is recorded.', awaiting('A dependency scan feed (package inventory, advisories, upgrade work items) is missing. Nothing here means unassessed, not up to date.')))}</div>`;
+  }
+  if (slug === 'policies') {
+    const rows = await sql<{ name: string; version: number; status: string; autonomy: string; departments: string[]; approved_by: string | null; expires_at: Date | null; rationale: string }[]>`SELECT name, version, status, autonomy, departments, approved_by, expires_at, rationale FROM policies ORDER BY ('security' = ANY(departments)) DESC, name, version DESC LIMIT 60`;
+    return html`${CSS}<div class="sec">${section('Agent policies', table(rows, [['Policy', (p) => html`<span class="strong">${humanize(p.name)}</span> <span class="dim">v${p.version}</span><div class="dim">${p.rationale.slice(0, 140)}</div>`], ['Status', (p) => badge(p.status)], ['Autonomy', (p) => humanize(p.autonomy)], ['Applies to', (p) => p.departments.map(humanize).join(', ')], ['Approved by', (p) => p.approved_by ?? '—'], ['Expires', (p) => time(p.expires_at)]], 'No policies yet.'), html`<a href="/settings?tab=policies">Manage in Settings</a>`)}</div>`;
+  }
+  return null;
+}
+export const dept: DeptModule = { overview: (sql) => overview(sql), tab: (sql, _s, slug, q) => tab(sql, slug, q) };

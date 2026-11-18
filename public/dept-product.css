@@ -1,0 +1,15 @@
+.opp-map { position: relative; height: 320px; border: 1px solid var(--line); border-radius: var(--r-lg); background-color: var(--sunken); background-image: linear-gradient(var(--line) 1px, transparent 1px), linear-gradient(90deg, var(--line) 1px, transparent 1px); background-size: 50% 50%; overflow: hidden; }
+.opp-axis, .opp-q { position: absolute; font-size: var(--fs-xs); color: var(--ink-3); }
+.opp-y { left: 8px; top: 8px; } .opp-x { right: 8px; bottom: 6px; }
+.opp-q { opacity: .7; } .opp-q-tr { right: 10px; top: 8px; } .opp-q-tl { left: 24%; top: 8px; } .opp-q-br { right: 10px; bottom: 50%; } .opp-q-bl { left: 8px; bottom: 50%; }
+.opp-dot { position: absolute; transform: translate(-50%, 50%); display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 4px; border-radius: var(--r-pill); background: var(--raised); border: 1px solid var(--line-2); color: var(--ink); text-decoration: none; font-size: var(--fs-xs); transition: border-color var(--t-fast); }
+.opp-dot.has-eng { border-color: var(--accent); } .opp-dot:not(.has-eng) { border-style: dashed; }
+.opp-dot:hover, .opp-dot:focus-visible { border-color: var(--accent); z-index: 2; }
+.opp-n { min-width: 20px; height: 20px; border-radius: 50%; background: var(--accent-soft); color: var(--accent); display: inline-grid; place-items: center; font-weight: 600; }
+.opp-label { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.opp-table { margin-top: var(--s3); } .opp-table summary { cursor: pointer; color: var(--ink-2); }
+.prod-rail { display: grid; gap: var(--s4); } .rail-list { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--s3); } .rail-list li { display: grid; gap: 2px; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--s3); margin: 0; } .facts dt { color: var(--ink-3); font-size: var(--fs-xs); } .facts dd { margin: 2px 0 0; }
+.opp-card:target { outline: 2px solid var(--focus); outline-offset: 4px; border-radius: var(--r-md); }
+@media (max-width: 900px) { .prod-split { grid-template-columns: minmax(0, 1fr); } .opp-map { height: 280px; } }
+@media (prefers-reduced-motion: reduce) { .opp-dot { transition: none; } }

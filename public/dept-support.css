@@ -1,0 +1,42 @@
+/* Customer Experience help desk (also used by Complaints via dept-complaints.css @import-free duplicates of .cx-*). Tokens only. */
+.cx-desk { display: grid; grid-template-columns: minmax(0, 25fr) minmax(0, 45fr) minmax(0, 30fr); gap: var(--s3); align-items: start; }
+.cx-list, .cx-thread, .cx-context { background: var(--sunken); border: 1px solid var(--line); border-radius: var(--r-lg); padding: var(--s3); min-width: 0; }
+.cx-list { max-height: 640px; overflow: auto; padding: var(--s2); }
+.cx-list ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.cx-item { display: grid; gap: 4px; padding: var(--s2) var(--s3); border-radius: var(--r-md); border: 1px solid transparent; color: var(--ink); text-decoration: none; }
+.cx-item:hover { background: var(--raised); }
+.cx-item[aria-current="true"] { background: var(--accent-soft); border-color: var(--accent); }
+.cx-item-top { display: flex; justify-content: space-between; gap: var(--s2); align-items: center; }
+.cx-item-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cx-item-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: var(--fs-xs); }
+.cx-thread-head { display: flex; justify-content: space-between; gap: var(--s2); align-items: center; margin-bottom: var(--s2); }
+.cx-thread-head h3 { margin: 0; font-size: var(--fs-lg, 18px); overflow-wrap: anywhere; }
+.cx-summary { color: var(--ink-2); margin: 0 0 var(--s3); }
+.cx-msgs { list-style: none; margin: 0 0 var(--s3); padding: 0; display: grid; gap: var(--s3); max-height: 440px; overflow: auto; }
+.cx-msg { display: grid; gap: 4px; max-width: 86%; }
+.cx-msg.is-staff { justify-self: end; }
+.cx-msg-meta { margin: 0; font-size: var(--fs-xs); color: var(--ink-3); }
+.cx-bubble { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); padding: var(--s2) var(--s3); overflow-wrap: anywhere; white-space: pre-wrap; }
+.is-staff .cx-bubble { background: var(--accent-soft); border-color: var(--line-2); }
+.cx-dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px var(--s3); margin: 0 0 var(--s3); }
+.cx-dl dt { color: var(--ink-3); font-size: var(--fs-xs); padding-top: 2px; } .cx-dl dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.cx-context section + section { border-top: 1px solid var(--line); padding-top: var(--s3); margin-top: var(--s3); }
+.cx-context h3, .co-detail h4 { margin: 0 0 var(--s2); font-size: var(--fs-sm, 13px); color: var(--ink-2); text-transform: none; }
+.cx-agent { display: inline-flex; align-items: center; gap: var(--s2); }
+.cx-hand, .cx-trail, .cx-gaps { list-style: none; margin: var(--s2) 0 0; padding: 0; display: grid; gap: 6px; }
+.cx-pair { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--s3); }
+.cx-cats { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); }
+.cx-cats li { display: grid; grid-template-columns: 1fr auto; gap: 4px var(--s2); }
+.cx-cats .meter { grid-column: 1 / -1; }
+.n { font-variant-numeric: tabular-nums; }
+.num { font-variant-numeric: tabular-nums; font-weight: 600; }
+.cx-chart { margin: 0; } .cx-chart svg { width: 100%; height: auto; display: block; }
+.cx-chart .bar-a { fill: var(--accent); } .cx-chart .bar-b { fill: var(--good); }
+.cx-chart .grid { stroke: var(--line-2); } .cx-chart .axis { fill: var(--ink-3); font-size: 10px; font-variant-numeric: tabular-nums; }
+.cx-legend { display: flex; gap: var(--s3); font-size: var(--fs-xs); color: var(--ink-2); margin-top: var(--s2); }
+.cx-legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; } .sw-a { background: var(--accent); } .sw-b { background: var(--good); }
+.cx-alt { margin-top: var(--s2); font-size: var(--fs-xs); } .cx-alt summary { cursor: pointer; color: var(--accent); }
+.cx-item:focus-visible, .cx-alt summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (max-width: 1100px) { .cx-desk { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); } .cx-context { grid-column: 1 / -1; } }
+@media (max-width: 720px) { .cx-desk, .cx-pair { grid-template-columns: minmax(0, 1fr); } .cx-list { max-height: 280px; } .cx-msg { max-width: 100%; } }
+@media (prefers-reduced-motion: no-preference) { .cx-item { transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease); } }

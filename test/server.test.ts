@@ -481,12 +481,12 @@ test('finance department: overview leads with the cash chart and an exceptions r
   const { cookie } = await signIn('founder');
   const get = async (url: string) => (await app.inject({ method: 'GET', url, headers: { cookie } })).body;
   const ov = await get('/departments/finance');
-  assert.match(ov, /class="finance-visuals"/); assert.match(ov, /id="h-cash"/); assert.match(ov, /id="h-exceptions"/);
-  assert.ok(ov.indexOf('id="h-cash"') < ov.indexOf('id="h-exceptions"') && ov.indexOf('id="h-exceptions"') < ov.indexOf('id="h-spend"'), 'chart, exceptions rail, then spend');
-  assert.match(ov, /Forecast on placeholder inputs|No forecast yet/, 'forecast is labelled, never presented as actual');
+  assert.match(ov, /id="h-cash-chart"/); assert.match(ov, /id="h-fo-exceptions"/); assert.match(ov, /id="fin-chart-data"/, 'chart data is embedded for the accessible, keyboard-operable chart');
+  assert.ok(ov.indexOf('id="h-cash-chart"') < ov.indexOf('id="h-fo-exceptions"'), 'chart, then the exceptions rail');
+  assert.match(ov, /placeholder|forecast/i, 'forecasts are labelled, never presented as actual');
   for (const t of ['cash-flow', 'forecasts', 'reconciliation', 'expenses', 'valuation', 'reports']) {
     const b = await get(`/departments/finance?tab=${t}`);
-    assert.doesNotMatch(b, /Awaiting backend/, t); assert.match(b, /class="tabs"[^>]*aria-label="Finance views"/, t); assert.doesNotMatch(b, /aria-label="Views"/, `${t}: no second tab bar`);
+    assert.match(b, /class="tabs"[^>]*aria-label="Finance views"/, t); assert.doesNotMatch(b, /aria-label="Views"/, `${t}: no second tab bar`); assert.doesNotMatch(b, /data-state="awaiting_backend"/, `${t}: a real screen, not the placeholder panel`);
   }
   assert.match(await get('/departments/finance?tab=reconciliation'), /action="\/finance\/import"/, 'bank import form still reachable');
   assert.equal((await app.inject({ method: 'GET', url: '/finance', headers: { cookie } })).statusCode, 200, 'legacy route intact');

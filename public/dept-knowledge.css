@@ -1,0 +1,16 @@
+.kmatrix th, .kmatrix td { white-space: nowrap; }
+.kmatrix td { border-radius: var(--r-sm); }
+.kmatrix .m-ok { color: var(--good); background: var(--good-bg); }
+.kmatrix .m-stale { color: var(--warn); background: var(--warn-bg); background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgb(0 0 0 / .12) 6px 9px); }
+.kmatrix .m-missing { color: var(--ink-3); background: var(--sunken); border: 1px dashed var(--line-2); }
+.know-rail { display: grid; gap: var(--s4); }
+.know-split .mini, .mini { font-size: var(--fs-sm); color: var(--ink-2); margin: var(--s2) 0; font-weight: 500; }
+.rail-list { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--s3); } .rail-list li { display: grid; gap: 2px; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--s3); margin: 0; } .facts dt { color: var(--ink-3); font-size: var(--fs-xs); } .facts dd { margin: 2px 0 0; font-size: var(--fs-fig); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ksearch { display: flex; gap: var(--s2); margin-bottom: var(--s4); } .ksearch input { flex: 1; min-width: 0; height: 36px; padding: 0 var(--s3); border-radius: var(--r-pill); border: 1px solid var(--line-2); background: var(--sunken); color: var(--ink); }
+.klist { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--s1); }
+.klist a { display: grid; gap: 2px; padding: var(--s2) var(--s3); border-radius: var(--r-md); text-decoration: none; color: var(--ink); border: 1px solid transparent; }
+.klist a:hover { background: var(--raised); } .klist a[aria-current="true"] { background: var(--accent-soft); border-color: var(--accent); }
+.kread { white-space: pre-wrap; line-height: 1.6; max-width: 70ch; padding: var(--s4); border-radius: var(--r-md); background: var(--sunken); border: 1px solid var(--line); }
+.changes { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--s3); } .changes li { display: flex; gap: var(--s4); justify-content: space-between; align-items: flex-start; flex-wrap: wrap; padding: var(--s3); border: 1px solid var(--line); border-radius: var(--r-md); }
+@media (max-width: 900px) { .know-split { grid-template-columns: minmax(0, 1fr); } }
