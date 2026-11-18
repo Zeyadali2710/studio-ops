@@ -184,11 +184,11 @@
     const office = $('.office'); if (!office) return;
     office.dataset.filter = filter;
     $$('[data-filter-set]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.filterSet === filter)));
-    $$('[data-view-set]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.viewSet === (root.dataset.view || 'departments'))));
+    $$('[data-view-set]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.viewSet === (root.dataset.view || 'office'))));
     observeOffice(office);
   }
   document.addEventListener('click', (e) => {
-    const v = e.target.closest('[data-view-set]'); if (v) { const view = v.dataset.viewSet; if (view !== 'departments') root.dataset.view = view; else delete root.dataset.view; store.set('ops-view', view !== 'departments' ? view : null); applyOffice(); return; }
+    const v = e.target.closest('[data-view-set]'); if (v) { const view = v.dataset.viewSet; if (view !== 'office') root.dataset.view = view; else delete root.dataset.view; store.set('ops-view', view !== 'office' ? view : null); applyOffice(); return; }
     const f = e.target.closest('[data-filter-set]'); if (f) { filter = f.dataset.filterSet; sess.set('ops-filter', filter); applyOffice(); }
   });
   // Arrow keys move seat to seat; up and down move between rooms.

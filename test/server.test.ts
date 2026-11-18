@@ -491,3 +491,19 @@ test('finance department: overview leads with the cash chart and an exceptions r
   assert.match(await get('/departments/finance?tab=reconciliation'), /action="\/finance\/import"/, 'bank import form still reachable');
   assert.equal((await app.inject({ method: 'GET', url: '/finance', headers: { cookie } })).statusCode, 200, 'legacy route intact');
 });
+
+test('headquarters: Office, Organisation and Live handoffs views; handoffs are founder-only and come from handoff records', async () => {
+  const founder = await signIn('founder');
+  const empty = (await app.inject({ method: 'GET', url: '/overview', headers: { cookie: founder.cookie } })).body;
+  for (const v of ['office', 'organisation', 'handoffs', 'departments', 'directory']) assert.match(empty, new RegExp(`data-view-set="${v}"`), v);
+  assert.match(empty, /No handoffs between departments yet/);
+  assert.match(empty, /class="org"/); assert.match(empty, /aria-label="Organisation, by department"/);
+  const { case: c } = await sql.begin((tx) => openCase(tx, { kind: 'support', source: 't', sourceExternalId: 'hq-handoff', department: 'support', owner: 'cx.lead', title: 'Payment failed at checkout', severity: 'P2', actor: 't' }));
+  await sql`INSERT INTO handoffs (parent_case, from_dept, to_dept, kind, request, deadline) VALUES (${c.id}, 'support', 'engineering', 'handoff.engineering', '{}', now() + interval '1 day')`;
+  const body = (await app.inject({ method: 'GET', url: '/overview', headers: { cookie: founder.cookie } })).body;
+  assert.match(body, /class="handoffs"/); assert.match(body, /Payment failed at checkout/); assert.match(body, /Customer experience.*Engineering/s);
+  for (const who of ['acct', 'view']) {
+    const b = (await app.inject({ method: 'GET', url: '/overview', headers: { cookie: (await signIn(who)).cookie } })).body;
+    assert.doesNotMatch(b, /data-view-set="handoffs"/, who); assert.doesNotMatch(b, /Payment failed at checkout/, `${who} learns nothing of cases`); assert.doesNotMatch(b, /class="handoffs"/, who);
+  }
+});

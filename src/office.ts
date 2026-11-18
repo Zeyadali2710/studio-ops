@@ -195,7 +195,32 @@ export function directoryView(f: Floor, s: Session): Raw {
   })}</div>`;
 }
 
-export const floorToolbar = (f: Floor) => {
+/** Organisation: founder, executive advisor, each department lead and their team. Lines are department membership (org.ts has no finer reporting tree), so no other relationship is drawn. */
+export function organisationView(f: Floor, s: Session): Raw {
+  const open = canOpen(s.role, '/agents/x');
+  const node = (id: string) => { const a = f.agents.find((x) => x.id === id); const title = roleTitle(id);
+    const inner = html`${avatar(id, 30)}<span class="org-text"><span class="org-name">${title}</span><span class="org-state">${a ? STATE_LABEL[a.state] : ''}</span></span>`;
+    return open ? html`<a href="/agents/${id}" data-inspect class="org-node s-${a?.state ?? 'idle'}" data-agent="${id}">${inner}</a>` : html`<span class="org-node s-${a?.state ?? 'idle'}" tabindex="0">${inner}</span>`; };
+  const depts = DEPARTMENTS.filter((d) => d.id !== 'executive');
+  return html`<div class="org" role="tree" aria-label="Organisation, by department">
+    <p class="org-top"><span class="org-node org-founder">${avatar('founder:' + s.userId, 30)}<span class="org-text"><span class="org-name">Founder</span><span class="org-state">Decides and approves</span></span></span></p>
+    <p class="org-top">${node('exec.ceo_advisor')}</p>
+    <ul class="org-depts" role="group">${depts.map((d) => { const st = f.depts.get(d.id)!; const team = ROLES.filter((r) => r.dept === d.id && r.id !== d.lead);
+      return html`<li role="treeitem" aria-expanded="true" data-room="${d.id}" style="--hue:${DEPT_HUE[d.id] ?? '#667085'}"><div class="org-dept"><span class="dept-dot" aria-hidden="true"></span><h3>${canOpen(s.role, '/departments/x') ? html`<a href="/departments/${d.id}">${d.name}</a>` : d.name}</h3>${statePill(st.state, f.stale, true)}</div>
+        ${node(d.lead)}<ul class="org-team" role="group">${team.map((r) => html`<li role="treeitem">${node(r.id)}</li>`)}</ul></li>`; })}</ul></div>`;
+}
+
+export interface HandoffRow { id: string; from_dept: string; to_dept: string; status: string; kind: string; reason: string | null; deadline: Date; created_at: Date; parent_case: string; title: string; sensitivity: string }
+/** Live handoffs: the recorded requests between departments, newest first. A row is a handoff record; nothing here is inferred. */
+export function handoffsView(rows: HandoffRow[], s: Session): Raw {
+  if (!rows.length) return emptyState('No handoffs between departments yet.', 'When one department asks another for work, the request appears here with its status.');
+  const founder = s.role === 'founder';
+  return html`<ul class="handoffs" role="list" aria-label="Handoffs between departments">${rows.map((h) => html`<li class="handoff s-${h.status}"><span class="ho-route"><span class="ho-from">${deptName(h.from_dept)}</span>${icon('arrowRight')}<span class="ho-to">${deptName(h.to_dept)}</span></span>
+    <span class="ho-what">${founder || h.sensitivity !== 'restricted' ? html`<a href="/work/${h.parent_case}" data-inspect>${h.title}</a>` : 'Restricted case'}<span class="dim"> · ${humanize(h.kind)}${h.reason ? ` · ${h.reason}` : ''}</span></span>
+    <span class="ho-state">${badge(h.status)}</span><span class="ho-when dim">${time(h.created_at)}${h.status === 'proposed' || h.status === 'accepted' ? html` · due ${time(h.deadline)}` : ''}</span></li>`)}</ul>`;
+}
+
+export const floorToolbar = (f: Floor, handoffs = false) => {
   const n = (st: AgentState[]) => f.agents.filter((a) => st.includes(a.state)).length;
   return html`<div class="floor-bar">
   <div class="seg" role="group" aria-label="Show">
@@ -203,7 +228,7 @@ export const floorToolbar = (f: Floor) => {
     <button type="button" class="seg-btn" data-filter-set="attention" aria-pressed="false">Needs attention <span class="n">${n(['blocked', 'waiting', 'unavailable'])}</span></button>
     <button type="button" class="seg-btn" data-filter-set="working" aria-pressed="false">Working <span class="n">${n(['working'])}</span></button>
   </div>
-  <div class="seg" role="group" aria-label="View"><button type="button" class="seg-btn" data-view-set="departments" aria-pressed="true">${icon('list')}Departments</button><button type="button" class="seg-btn" data-view-set="office" aria-pressed="false">${icon('grid')}Office</button><button type="button" class="seg-btn" data-view-set="directory" aria-pressed="false">${icon('list')}Agents</button></div>
+  <div class="seg" role="group" aria-label="View"><button type="button" class="seg-btn" data-view-set="office" aria-pressed="true">${icon('grid')}Office</button><button type="button" class="seg-btn" data-view-set="organisation" aria-pressed="false">${icon('team')}Organisation</button>${handoffs ? html`<button type="button" class="seg-btn" data-view-set="handoffs" aria-pressed="false">${icon('arrowRight')}Live handoffs</button>` : ''}<button type="button" class="seg-btn" data-view-set="departments" aria-pressed="false">${icon('list')}Departments</button><button type="button" class="seg-btn" data-view-set="directory" aria-pressed="false">${icon('list')}Agents</button></div>
 </div>`;
 };
 
@@ -255,6 +280,7 @@ export async function hq(sql: Sql, s: Session): Promise<{ body: Raw; subtitle: R
   const recent = await sql<{ id: string; at: Date; actor: string; action: string; result: string; case_id: string | null; resource: string | null }[]>`SELECT id, at, actor, action, result, case_id, resource FROM audit WHERE action NOT IN ('work_order.enqueued') ORDER BY id DESC LIMIT 10`;
   const [cash] = fin ? await sql<{ body: any; as_of: Date; demo: boolean }[]>`SELECT body, as_of, demo FROM financial_snapshots WHERE kind = 'forecast13w' ORDER BY as_of DESC LIMIT 1` : [];
   const daily = await spendByDay(sql, 14);
+  const handoffRows = founder ? await sql<HandoffRow[]>`SELECT h.id, h.from_dept, h.to_dept, h.status, h.kind, h.reason, h.deadline, h.created_at, h.parent_case, c.title, c.sensitivity FROM handoffs h JOIN cases c ON c.id = h.parent_case ORDER BY h.created_at DESC LIMIT 25` : [];
   const caseHref = (id: string) => canOpen(s.role, '/work/x') ? `/work/${id}` : undefined;
   const masked = (c: { title: string; sensitivity: string; kind: string }) => founder || c.sensitivity !== 'restricted' ? c.title : `Restricted ${humanize(c.kind).toLowerCase()} case`;
 
@@ -291,8 +317,8 @@ export async function hq(sql: Sql, s: Session): Promise<{ body: Raw; subtitle: R
   )}</div>
   <div class="hq">
     <section class="panel floor" aria-labelledby="h-floor">
-      <header class="panel-head"><h2 id="h-floor">Departments</h2>${f.stale ? html`<span class="pill t-warn">${icon('clock')}${f.supervisorAt ? `Last known · ${sydney(f.supervisorAt)}` : 'No supervisor report yet'}</span>` : ''}${floorToolbar(f)}</header>
-      <div data-region="floor"><div class="view view-departments">${departmentsView(f, s)}</div><div class="view view-office">${officeView(f, s)}</div><div class="view view-directory">${directoryView(f, s)}</div></div>
+      <header class="panel-head"><h2 id="h-floor">Departments</h2>${f.stale ? html`<span class="pill t-warn">${icon('clock')}${f.supervisorAt ? `Last known · ${sydney(f.supervisorAt)}` : 'No supervisor report yet'}</span>` : ''}${floorToolbar(f, founder)}</header>
+      <div data-region="floor"><div class="view view-departments">${departmentsView(f, s)}</div><div class="view view-organisation">${organisationView(f, s)}</div>${founder ? html`<div class="view view-handoffs">${handoffsView(handoffRows, s)}</div>` : ''}<div class="view view-office">${officeView(f, s)}</div><div class="view view-directory">${directoryView(f, s)}</div></div>
     </section>
     <div class="hq-side">
       ${section('Needs you', shown.length ? html`<ul class="attention">${shown.map((i, n) => html`<li class="att t-${i.tone}">

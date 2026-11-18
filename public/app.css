@@ -405,7 +405,7 @@ html.js [data-autosubmit-hide] { display: none; }
 .floor { padding-bottom: 0; }
 .floor-bar { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; margin-left: auto; }
 .view { display: none; }
-html:not([data-view]) .view-departments, html[data-view="office"] .view-office, html[data-view="directory"] .view-directory { display: block; }
+html:not([data-view]) .view-office, html[data-view="departments"] .view-departments, html[data-view="organisation"] .view-organisation, html[data-view="handoffs"] .view-handoffs, html[data-view="directory"] .view-directory { display: block; }
 .dept-table { width: 100%; border-collapse: collapse; }
 .dept-table th { padding: 0 var(--s3) var(--s2) 0; } .dept-table td { vertical-align: middle; padding: 12px var(--s3) 12px 0; height: 52px; }
 .dept-table tbody tr:hover { background: var(--hover); }
@@ -747,7 +747,7 @@ a.ref { color: var(--accent-text); } a.ref:hover { text-decoration: none; border
 .group-head + .integrations, .group-head + .caselist { margin-top: var(--s2); }
 .hbar-label a { color: var(--ink); }
 
-html:not([data-view="office"]) .floor-bar [aria-label="Show"] { display: none; }
+html[data-view] .floor-bar [aria-label="Show"] { display: none; }
 .att { background: var(--sunken); border-radius: var(--r-md); padding: var(--s3) var(--s4); border: 0; }
 .attention { gap: var(--s2); }
 .dept-table td:nth-child(2) { display: table-cell; } .dept-table td:nth-child(2) .pill { margin-right: var(--s2); vertical-align: middle; } .dept-table .dept-why { display: inline-block; vertical-align: middle; max-width: 30ch; }
@@ -814,3 +814,21 @@ html[data-rail="mini"] .nav-group + .nav-group { border-top: 1px solid var(--lin
 .dtabs a:hover { background: var(--hover); color: var(--ink); text-decoration: none; }
 .dtabs a[aria-selected="true"] { background: var(--accent); color: var(--accent-ink); }
 [data-pane] { display: grid; gap: var(--s4); align-content: start; margin-bottom: var(--s4); }
+
+/* headquarters: organisation and live handoffs views */
+.org { display: grid; gap: var(--s3); min-width: 0; }
+.org-top { display: flex; justify-content: center; position: relative; }
+.org-top + .org-top::before { content: ''; position: absolute; top: calc(-1 * var(--s3)); height: var(--s3); border-left: 1px solid var(--line-2); }
+.org-node { display: inline-flex; align-items: center; gap: var(--s2); padding: 6px 12px 6px 8px; border: 1px solid var(--line-2); border-radius: var(--r-md); background: var(--raised); color: var(--ink); min-width: 0; }
+a.org-node:hover { border-color: var(--accent); text-decoration: none; }
+.org-text { display: grid; line-height: 1.25; min-width: 0; } .org-name { font-size: var(--fs-sm); font-weight: 600; } .org-state { font-size: var(--fs-xs); color: var(--ink-3); }
+.org-node.s-blocked { border-color: var(--bad); } .org-node.s-working { border-color: var(--work); } .org-node.s-waiting { border-style: dashed; border-color: var(--warn); }
+.org-depts { list-style: none; margin: 0; padding: var(--s3) 0 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: var(--s3); border-top: 1px solid var(--line-2); }
+.org-depts > li { display: grid; gap: var(--s2); align-content: start; padding: var(--s3); border: 1px solid var(--line); border-top: 3px solid var(--hue); border-radius: var(--r-lg); background: var(--surface); }
+.org-dept { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; } .org-dept h3 { font-size: var(--fs-md); }
+.org-team { list-style: none; margin: 0; padding: 0 0 0 var(--s4); display: grid; gap: var(--s2); border-left: 1px solid var(--line-2); }
+.handoffs { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); }
+.handoff { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(0, 2fr) auto auto; gap: var(--s3); align-items: center; padding: var(--s3); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
+.ho-route { display: inline-flex; align-items: center; gap: var(--s2); font-weight: 600; font-size: var(--fs-sm); }
+.ho-what { min-width: 0; overflow-wrap: anywhere; } .ho-when { font-size: var(--fs-xs); white-space: nowrap; }
+@media (max-width: 720px) { .handoff { grid-template-columns: minmax(0, 1fr); gap: var(--s1); } }
