@@ -4,7 +4,7 @@ import { execSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { changedFiles, outOfScope, prepareWorkspace } from '../src/engineering.ts';
+import { changedFiles, outOfScope, parseStudioTasks, prepareWorkspace } from '../src/engineering.ts';
 
 function repo(files: Record<string, string>) {
   const dir = mkdtempSync(join(tmpdir(), 'scope-'));
@@ -39,4 +39,10 @@ test('workspace sweep: only old workspaces of cases that left the pipeline with 
   assert.equal(workspaceDone(old, 'verified', 0), false);
   assert.equal(workspaceDone(old, 'done', 1), false);       // a retry or later stage is queued
   assert.equal(workspaceDone(1000, 'done', 0), false);      // too fresh
+});
+
+test('a Studio task scope written as dir/** becomes a directory prefix that matches its files', () => {
+  const [t] = parseStudioTasks('- **QA-002** `READY` · MEDIUM · VERIFY-001 — Audit `apps/api/test/**` and `docs/a.md`. Accept: suite passes.');
+  assert.deepEqual(t!.scope, ['apps/api/test/', 'docs/a.md']);
+  assert.deepEqual(outOfScope(['apps/api/test/x.test.ts', 'apps/api/src/y.ts'], t!.scope), ['apps/api/src/y.ts']);
 });

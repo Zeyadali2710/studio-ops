@@ -366,7 +366,8 @@ export function parseStudioTasks(text: string): Finding[] {
     if (!m) return;
     const [, id, risk, rest] = m as unknown as [string, string, string, string];
     const accept = rest.match(/Accept: (.+?)(?:\(|$)/)?.[1]?.trim();
-    const paths = [...rest.matchAll(/`((?:apps|packages|docs)\/[^`\s]+)`/g)].map((x) => x[1]!);
+    // `dir/**` means the directory: scope matching is exact or directory prefix, so a literal `**` never matches anything.
+    const paths = [...rest.matchAll(/`((?:apps|packages|docs)\/[^`\s]+)`/g)].map((x) => x[1]!.replace(/\*+$/, ''));
     out.push({
       fingerprint: `studio-task:${id}`, title: `${id}: ${rest.split(/[.(]/)[0]!.slice(0, 140)}`,
       evidence: `Studio ai/TASKS.md line ${i + 1}: ${line.slice(0, 600)}`,
