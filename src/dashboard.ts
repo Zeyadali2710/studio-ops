@@ -19,6 +19,7 @@ import { candidates } from './agents.ts';
 import { floor, departmentStates, spendByDay } from './office.ts';
 import { tabsOf, resolveTab } from './nav.ts';
 import { ganttView } from './gantt.ts';
+import { DEPT_MODULES } from './depts/index.ts';
 import { demoEnabled, demoGantt, unavailableGantt } from './demo-adapter/index.ts';
 import { ASSUMPTION_FIELDS } from './finance.ts';
 
@@ -174,7 +175,9 @@ export async function department(sql: Sql, s: Session, id: string, q: Q = {}): P
         ${policies.length ? html`<details class="source"><summary>${icon('chevronRight')}Tool names and limits</summary><dl class="facts">${policies.map((p) => html`<div><dt>${label(p.name)}</dt><dd class="tags">${p.tools.map((t) => html`<code class="tag">${t}</code>`)}${Object.entries(p.limits ?? {}).map(([k, v]) => html`<code class="tag">${k}: ${String(v)}</code>`)}</dd></div>`)}</dl></details>` : ''}`, 'Enforced in application code')}
       ${subs.length ? html`<details class="source panel-fold"><summary>${icon('chevronRight')}Event subscriptions (${subs.length})</summary><ul class="plain">${subs.map(([e, k]) => html`<li><code>${e}</code> ${icon('arrowRight')} <code>${k}</code></li>`)}</ul></details>` : ''}`;
   } else if (tab !== 'overview' && tab !== 'advisor' && tab !== 'chat') {
-    content = workspaceAwaiting(id, tab, d.name);
+    content = (await DEPT_MODULES[id]?.tab?.(sql, s, tab, q)) ?? workspaceAwaiting(id, tab, d.name);
+  } else if (tab === 'overview' && DEPT_MODULES[id]?.overview && (content = (await DEPT_MODULES[id]!.overview!(sql, s)) as Raw)) {
+    // department-specific overview (src/depts)
   } else {
     const next = scheds.filter((x) => x.next_run_at).sort((a, b) => +a.next_run_at! - +b.next_run_at!)[0];
     content = html`<div data-region="dept-overview" class="stack-4">${id === 'engineering' ? ganttView(demoEnabled() ? demoGantt(s.userId) : unavailableGantt(), s.csrf) : ''}${stats(
