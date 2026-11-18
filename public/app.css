@@ -807,3 +807,10 @@ html[data-rail="mini"] .nav-group + .nav-group { border-top: 1px solid var(--lin
 .demo-badge { white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { .gantt-bar { transition: none; } }
 @media (max-width: 720px) { .gantt-axis, .gantt-body { margin-left: 0; } .gantt-label { position: static; display: block; width: auto; text-align: left; margin: 0; line-height: 18px; } .gantt-row { height: 56px; } .gantt-lane { inset: 18px 0 0 0; } }
+
+/* record panes in the drawer and full-page record view */
+.dtabs { display: flex; gap: 2px; padding: 4px; margin-bottom: var(--s4); border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface); overflow-x: auto; scrollbar-width: none; position: sticky; top: 0; z-index: 3; }
+.dtabs a { padding: 6px 12px; border-radius: var(--r-pill); color: var(--ink-3); font-size: var(--fs-sm); font-weight: 500; white-space: nowrap; }
+.dtabs a:hover { background: var(--hover); color: var(--ink); text-decoration: none; }
+.dtabs a[aria-selected="true"] { background: var(--accent); color: var(--accent-ink); }
+[data-pane] { display: grid; gap: var(--s4); align-content: start; margin-bottom: var(--s4); }

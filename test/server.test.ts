@@ -465,3 +465,14 @@ test('timeline: production reports awaiting_backend and refuses moves; demo mode
   const acct = await signIn('acct');
   assert.equal((await app.inject({ method: 'GET', url: '/api/v1/engineering/gantt', headers: { cookie: acct.cookie } })).statusCode, 404, 'non-founder roles learn nothing');
 });
+
+test('case record has the five drawer tabs and panes, and a partial carries them without the shell', async () => {
+  const { cookie } = await signIn('founder');
+  const id = await sql.begin((tx) => openCase(tx, { kind: 'support', source: 't', sourceExternalId: 'rd03-record', department: 'support', owner: 'cx.lead', title: 'Booking page will not load', severity: 'P2', actor: 't' }));
+  const caseId = id.case.id;
+  for (const headers of [{ cookie }, { cookie, 'x-partial': '1' }]) {
+    const body = (await app.inject({ method: 'GET', url: `/work/${caseId}`, headers })).body;
+    for (const k of ['summary', 'conversation', 'activity', 'evidence', 'technical']) { assert.match(body, new RegExp(`data-pane-tab="${k}"`)); assert.match(body, new RegExp(`data-pane="${k}"`)); }
+    assert.match(body, /Technical Details/); assert.match(body, /\/departments\/support\?tab=advisor/);
+  }
+});

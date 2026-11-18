@@ -31,3 +31,8 @@ Everything in REQUIREMENTS.md still marked todo: tokens/component doc, 12 distin
 
 ## Next
 Context drawer rebuild (5 tabs), Headquarters Organisation/Live Handoffs views, Finance overview chart + exceptions rail, then Codex review of what exists.
+
+## Checkpoint 4
+- Case record (drawer and full page) now has the five tabs: Summary, Conversation, Activity, Evidence, Technical Details. Server-rendered panes with `data-pane`; `panes()` in app.js turns the nav into ARIA tabs (arrows, Home/End, hash on full page); without JS all panes stack. Conversation points to the department advisor (agents take no direct messages). Verified in the browser drawer; `test/server.test.ts` 28/28.
+- Drawer tabs exist only for case records so far. Agents, decisions and chart-anomaly drawers, wide reading mode and chart-selection carry-over are todo.
+- Next: Finance overview (cash chart state, exceptions rail), Headquarters Organisation/Live Handoffs views, then Codex review.

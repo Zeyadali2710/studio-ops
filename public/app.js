@@ -311,6 +311,25 @@
   const rel = (d) => { const s = Math.round((Date.now() - d) / 1000); const a = Math.abs(s); const v = a < 60 ? `${a}s` : a < 3600 ? `${Math.round(a / 60)}m` : a < 86400 ? `${Math.round(a / 3600)}h` : `${Math.round(a / 86400)}d`; return s < 0 ? `in ${v}` : `${v} ago`; };
   setInterval(() => $$('time[datetime]').forEach((t) => { if (/ago$|^in /.test(t.textContent)) t.textContent = rel(new Date(t.getAttribute('datetime'))); }), 30_000);
 
-  function enhance(scope) { chat(scope); }
+  // Record panes (Summary, Conversation, Activity, Evidence, Technical Details): without JS every pane is stacked and the tabs are anchors.
+  function panes(scope) {
+    $$('.dtabs', scope).forEach((nav) => {
+      if (nav.dataset.ready) return; nav.dataset.ready = '1';
+      const root = nav.parentElement; const tabs = $$('[data-pane-tab]', nav); const sections = $$('[data-pane]', root);
+      const show = (k, focus) => {
+        tabs.forEach((t) => { const on = t.dataset.paneTab === k; t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1; if (on && focus) t.focus(); });
+        sections.forEach((p) => { p.hidden = p.dataset.pane !== k; });
+      };
+      const m = scope === document ? location.hash.match(/^#pane-([a-z]+)$/) : null;
+      show(m && tabs.some((t) => t.dataset.paneTab === m[1]) ? m[1] : tabs[0].dataset.paneTab);
+      nav.addEventListener('click', (e) => { const t = e.target.closest('[data-pane-tab]'); if (!t) return; e.preventDefault(); show(t.dataset.paneTab); });
+      nav.addEventListener('keydown', (e) => {
+        const i = tabs.findIndex((t) => t.getAttribute('aria-selected') === 'true'); let n = -1;
+        if (e.key === 'ArrowRight') n = (i + 1) % tabs.length; else if (e.key === 'ArrowLeft') n = (i - 1 + tabs.length) % tabs.length; else if (e.key === 'Home') n = 0; else if (e.key === 'End') n = tabs.length - 1;
+        if (n >= 0) { e.preventDefault(); show(tabs[n].dataset.paneTab, true); }
+      });
+    });
+  }
+  function enhance(scope) { chat(scope); panes(scope); }
   enhance(document); applyOffice();
 })();

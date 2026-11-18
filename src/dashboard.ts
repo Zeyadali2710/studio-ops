@@ -315,12 +315,16 @@ export async function caseDetail(sql: Sql, s: Session, id: string): Promise<Page
   const fold = (title: string, n: number, body: unknown, open = false) => n ? html`<details class="fold" ${open ? raw('open') : ''}><summary>${icon('chevronRight')}<span>${title}</span><span class="n">${n}</span></summary><div class="fold-body">${body}</div></details>` : '';
   const node = (x: { id: string; title: string; status: string; department: string; kind: string; sensitivity: string; data: any }, rel: string) => html`<li class="chain-node"><p class="chain-rel">${rel} · ${deptName(x.department)}</p><p>${caseLink(x.id, founder || x.sensitivity !== 'restricted' ? x.title : `Restricted ${humanize(x.kind).toLowerCase()} case`)} ${badge(x.status)}</p>${typeof x.data?.outcome === 'string' && (founder || x.sensitivity !== 'restricted') ? html`<p class="chain-outcome">${icon('check')}${x.data.outcome}</p>` : ''}</li>`;
   const outcome = typeof c.data?.outcome === 'string' && !restricted ? c.data.outcome : null;
+  const convo = events.filter((e) => e.kind === 'customer.message' || e.kind === 'customer.reply');
+  const dtabs = html`<nav class="dtabs" role="tablist" aria-label="Record sections">${[['summary', 'Summary'], ['conversation', 'Conversation'], ['activity', 'Activity'], ['evidence', 'Evidence'], ['technical', 'Technical Details']].map(([k, l]) => html`<a role="tab" href="#pane-${k}" data-pane-tab="${k}">${l}</a>`)}</nav>`;
   return {
     title: erased ? 'Customer content erased' : restricted ? `Restricted ${humanize(c.kind).toLowerCase()} case` : c.title,
     subtitle: html`${badge(c.status)} ${badge(c.severity)} <span>${humanize(c.kind)} · ${deptName(c.department)} · ${roleTitle(c.owner)}</span> ${demo(c.demo)} ${c.sensitivity === 'restricted' ? badge('restricted') : ''}`,
     crumbs: [['Work', '/work'], ['Cases', '/work']],
     actions: prUrl ? html`<a class="btn" href="${prUrl}" rel="noreferrer" target="_blank">${icon('gitPr')}Pull request</a>` : undefined,
     body: html`
+  ${dtabs}
+  <div data-pane="summary" id="pane-summary" role="tabpanel">
   ${erased ? callout(html`<p><strong>Customer content erased (${c.data.erasedReason === 'erasure' ? 'erasure' : 'retention'}) on ${time(c.data.erasedAt)}.</strong> Operational fields and the audit trail remain.</p>`, 'info', 'compliance') : outcome ? callout(html`<p><strong>Outcome:</strong> ${outcome}</p>`, 'good', 'check') : callout(html`<p><strong>Next:</strong> ${c.next_action ?? 'No next action recorded.'}${c.deadline ? html` · due ${time(c.deadline)}` : ''}</p>`, c.status === 'blocked' ? 'bad' : 'info', c.status === 'blocked' ? 'alert' : 'arrowRight')}
   ${pending.length ? callout(html`<p>${plural(pending.length, 'decision')} ${pending.length === 1 ? 'waits' : 'wait'} for you: ${pending.map((d, i) => html`${i ? ', ' : ''}<a href="/decisions#${d.id}">${d.title}</a>`)}</p>`, 'warn', 'decisions') : ''}
   ${linked.length || releases.length ? section('Linked work', html`<ol class="chain">${linked.filter((x) => x.id === c.parent_id || handoffs.some((h) => h.parent_case === x.id)).map((x) => node(x, 'Came from'))}
@@ -328,25 +332,37 @@ export async function caseDetail(sql: Sql, s: Session, id: string): Promise<Page
       ${linked.filter((x) => x.parent_id === id || handoffs.some((h) => h.child_case === x.id && h.parent_case === id)).map((x) => node(x, 'Handed to'))}
       ${releases.map((r) => html`<li class="chain-node"><p class="chain-rel">Release · ${humanize(r.environment)} ${r.target}</p><p><a href="/releases#${r.id}">${humanize(r.status)}</a> <span class="dim">${time(r.created_at)}</span></p></li>`)}</ol>`, 'How this work moved between departments') : ''}
   ${stats(kpi('Model cost', money(cost), plural(runs.length, 'run')), kpi('Steps', wos.length, wos.filter((w) => w.status === 'succeeded').length ? `${wos.filter((w) => w.status === 'succeeded').length} done` : 'None done yet'), kpi('Opened', time(c.created_at), `From ${c.source}`))}
+  ${founder ? section('Actions', html`<div class="action-row">${form(s, `/cases/${id}/assign`, html`<label class="field"><span>Assign to</span><input name="owner" placeholder="Role id, e.g. cx.lead" size="18" required></label>`, 'Assign')}
+     ${form(s, `/cases/${id}/link`, html`<label class="field"><span>Link to case</span><input name="other" placeholder="Case id prefix" size="12" required></label>`, 'Link')}
+     ${canErase ? form(s, `/cases/${id}/erase`, html`<label class="field"><span>Erasure reason</span><input name="reason" maxlength="500" placeholder="Required reason" size="20" required></label>`, 'Erase customer content now', 'btn-sm', { danger: true, confirm: 'Permanently erase customer content from this case now? Identifiers, operational fields and audit rows will remain.' }) : ''}
+     ${c.kind === 'eng_proposal' && !c.closed_at ? form(s, `/cases/${id}/reject`, html`<label class="field"><span>Reason</span><input name="reason" placeholder="Why not" required></label>`, 'Reject proposal', '', { danger: true, confirm: 'Reject this proposal? Its scheduled work is cancelled.' }) : ''}</div>`) : ''}
+  </div>
+  <div data-pane="conversation" id="pane-conversation" role="tabpanel">
+  ${section('Conversation', restricted ? emptyState('Customer text is restricted: founder only.') : convo.length ? html`<ol class="timeline">${convo.map((e) => html`<li><span class="tl-dot" aria-hidden="true"></span><div><p><strong>${humanize(e.kind)}</strong> <span class="dim">${roleTitle(e.actor)} · ${time(e.at)}</span></p><blockquote class="quote">${e.body?.text ?? ''}</blockquote></div></li>`)}</ol>` : emptyState('No customer conversation on this case.'), html`<a href="/departments/${c.department}?tab=advisor">Ask the ${deptName(c.department)} advisor</a>`)}
+    ${fold('Outbound messages', messages.length, table(messages, [['Message', (m) => html`<code>${m.idempotency_key}</code>`], ['State', (m) => badge(m.state)], ['Delivery', (m) => m.provider_ref?.startsWith('journal:') ? 'Recorded, not delivered (provider not configured)' : m.provider_ref ?? '']]))}
+  </div>
+  <div data-pane="activity" id="pane-activity" role="tabpanel">
   ${section('Timeline', events.length ? html`<ol class="timeline">${events.map((e) => html`<li><span class="tl-dot" aria-hidden="true"></span><div><p><strong>${humanize(e.kind)}</strong> <span class="dim">${roleTitle(e.actor)} · ${time(e.at)}</span></p>
         ${e.kind === 'customer.message' || e.kind === 'customer.reply' ? (restricted ? html`<p class="dim">Customer text is restricted.</p>` : html`<blockquote class="quote">${e.body?.text ?? ''}</blockquote>`) : ''}
         ${e.kind === 'review' && !restricted ? html`<p class="dim">${humanize(e.body?.verdict)} · QA ${humanize(e.body?.qa)} · ${plural((e.body?.findings ?? []).length, 'finding')}</p>` : ''}
         ${Object.keys(e.body ?? {}).length && !restricted ? sourceRecord(e.body, 'Details') : ''}</div></li>`)}</ol>` : emptyState('No events yet.'), '', { region: 'timeline' })}
   ${section('Steps', table(wos, [['Step', (w) => humanize(w.kind)], ['Agent', (w) => html`<span class="who-inline">${avatar(w.role, 20)}${roleTitle(w.role)}</span>`], ['Status', (w) => badge(w.status)], ['Result or reason', (w) => html`<span class="clamp">${w.wait_reason ?? w.last_error?.slice(0, 200) ?? w.result?.summary ?? ''}</span>`]], 'No steps yet.'))}
+  </div>
+  <div data-pane="evidence" id="pane-evidence" role="tabpanel">
   <section class="panel" aria-labelledby="h-evidence"><header class="panel-head"><h2 id="h-evidence">Evidence and records</h2><span class="meta">${idChip(c.id)}</span></header>
     ${restricted ? emptyState('Restricted evidence: founder only.') : erased ? html`<p class="summary">Customer content erased (${c.data.erasedReason === 'erasure' ? 'erasure' : 'retention'}) on ${time(c.data.erasedAt)}.</p>` : html`${c.summary ? html`<p class="summary">${c.summary}</p>` : ''}${sourceRecord({ summary: c.summary, ...c.data }, 'Case record')}`}
     ${fold('Artifacts', artifacts.length, table(artifacts, [['Artifact', (a) => html`<a href="/artifacts/${a.id}">${humanize(a.kind)}</a>`], ['Size', (a) => `${a.bytes} B`], ['When', (a) => time(a.created_at)], ['sha256', (a) => html`<code>${a.sha256.slice(0, 12)}</code>`]]))}
-    ${fold('Model runs', runs.length, table(runs, [['Run', (r) => humanize(r.kind)], ['Model', (r) => r.provider ? `${r.provider}/${r.model}` : 'rules'], ['Outcome', (r) => badge(r.outcome)], ['Cost', (r) => money(r.cost_cents)], ['When', (r) => time(r.started_at)], ['Worker', (r) => html`<code>${r.worker_id}</code>`]], '', 'dense'))}
-    ${fold('Permission checks', policyAudit.length, table(policyAudit, [['When', (p) => time(p.at)], ['Tool', (p) => html`<code>${p.action.slice(5)}</code>`], ['Result', (p) => badge(p.result)], ['Policy', (p) => p.policy ?? p.detail?.reason ?? '']], '', 'dense'))}
     ${fold('Founder decisions', decisions.length, table(decisions, [['Decision', (d) => html`<a href="/decisions#${d.id}">${d.title}</a>`], ['Status', (d) => badge(d.status)], ['Impact', (d) => d.impact]]))}
     ${fold('Handoffs', handoffs.length, table(handoffs, [['From and to', (h) => `${deptName(h.from_dept)} to ${deptName(h.to_dept)}`], ['Status', (h) => badge(h.status)], ['Linked', (h) => h.child_case && h.child_case !== id ? caseLink(h.child_case) : caseLink(h.parent_case)], ['Reason', (h) => h.reason ?? '']]))}
     ${fold('Releases', releases.length, table(releases, [['Release', (r) => html`<a href="/releases#${r.id}">${humanize(r.environment)} ${r.target}</a>`], ['Status', (r) => badge(r.status)], ['Commit', (r) => html`<code>${r.commit_sha.slice(0, 8)}</code>`]]))}
-    ${fold('Outbound messages', messages.length, table(messages, [['Message', (m) => html`<code>${m.idempotency_key}</code>`], ['State', (m) => badge(m.state)], ['Delivery', (m) => m.provider_ref?.startsWith('journal:') ? 'Recorded, not delivered (provider not configured)' : m.provider_ref ?? '']]))}
   </section>
-  ${founder ? section('Actions', html`<div class="action-row">${form(s, `/cases/${id}/assign`, html`<label class="field"><span>Assign to</span><input name="owner" placeholder="Role id, e.g. cx.lead" size="18" required></label>`, 'Assign')}
-     ${form(s, `/cases/${id}/link`, html`<label class="field"><span>Link to case</span><input name="other" placeholder="Case id prefix" size="12" required></label>`, 'Link')}
-     ${canErase ? form(s, `/cases/${id}/erase`, html`<label class="field"><span>Erasure reason</span><input name="reason" maxlength="500" placeholder="Required reason" size="20" required></label>`, 'Erase customer content now', 'btn-sm', { danger: true, confirm: 'Permanently erase customer content from this case now? Identifiers, operational fields and audit rows will remain.' }) : ''}
-     ${c.kind === 'eng_proposal' && !c.closed_at ? form(s, `/cases/${id}/reject`, html`<label class="field"><span>Reason</span><input name="reason" placeholder="Why not" required></label>`, 'Reject proposal', '', { danger: true, confirm: 'Reject this proposal? Its scheduled work is cancelled.' }) : ''}</div>`) : ''}` };
+  </div>
+  <div data-pane="technical" id="pane-technical" role="tabpanel">
+  ${section('Technical details', html`<p>${idChip(c.id)}</p>${restricted ? '' : html`${runs.length || policyAudit.length ? '' : emptyState('No model runs or permission checks recorded.')}`}`, 'Identifiers, model runs and permission checks')}
+    ${fold('Model runs', runs.length, table(runs, [['Run', (r) => humanize(r.kind)], ['Model', (r) => r.provider ? `${r.provider}/${r.model}` : 'rules'], ['Outcome', (r) => badge(r.outcome)], ['Cost', (r) => money(r.cost_cents)], ['When', (r) => time(r.started_at)], ['Worker', (r) => html`<code>${r.worker_id}</code>`]], '', 'dense'))}
+    ${fold('Permission checks', policyAudit.length, table(policyAudit, [['When', (p) => time(p.at)], ['Tool', (p) => html`<code>${p.action.slice(5)}</code>`], ['Result', (p) => badge(p.result)], ['Policy', (p) => p.policy ?? p.detail?.reason ?? '']], '', 'dense'))}
+  </div>`
+ };
 }
 
 // ---------------------------------------------------------------- team
