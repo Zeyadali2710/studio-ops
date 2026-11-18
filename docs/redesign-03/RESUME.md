@@ -80,3 +80,9 @@ Context drawer rebuild (5 tabs), Headquarters Organisation/Live Handoffs views, 
 - Department panels now read the tables; empty tables render "No records yet", Stripe key absent renders "Integration not connected".
 - Tests: `test/svc-b.test.ts` (DB-backed). Written but not run by the author; run `node --test --test-concurrency=1 test/svc-b.test.ts` after `docker compose up -d`.
 - Still external: bank feed provider, survey email sender with signed rating links, customer-app reporting of article views, Stripe application-fee/commission sync, PDF export.
+
+## Verification pass (wave 1, end of chunk)
+- `tsc --noEmit --noUnusedLocals --noUnusedParameters` clean. Full suite alone: 136 tests; all pass except 7 pre-existing Windows engineering-scope/docker-sandbox tests (git/sandbox behaviour, fail without my changes too). Migrations 001-034 apply; test/svc-a, svc-b, svc-c, centre, records, dept-tabs, nav, demo-adapter pass.
+- Fixed during verification: records tests (date range over the endpoint limit; JSON routes legitimately return text 404), notification popover markup rendered for roles without /attention (now founder-only), Reliability "Backups & Recovery" slug mismatch (`backups-and-recovery`), added test/dept-tabs.test.ts so no specified tab can silently fall back to the placeholder.
+- Browser pass (Chrome-class pane): /attention at 1440, /departments/engineering at 375 (no page-level horizontal scroll). Not yet viewed: tablet width, every department overview with populated data, drawer wide mode, keyboard-only walkthrough, reduced motion. Dev DB is empty so populated states are covered only by tests.
+- Codex independent review of auth/CSRF/escaping/SQL/migrations: started; findings to be recorded here.
