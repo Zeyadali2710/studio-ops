@@ -49,19 +49,22 @@ export interface AuthzRequest {
   resource?: { repo?: string; template?: string; paths?: string[]; implementerFamily?: string };
   amountCents?: number;
 }
-export type AuthzResult = { ok: true; policy: PolicyRow } | { ok: false; reason: string; proposed?: PolicyRow };
+/** `hard` = a role-level denial (unknown, paused, tool not held or removed by a founder restriction); no policy or exception approval can override it. */
+export type AuthzResult = { ok: true; policy: PolicyRow } | { ok: false; reason: string; proposed?: PolicyRow; hard?: true };
 
+/** One-time kinds the tool gate accepts. useTool files production_release for deploy.production*, policy_exception for everything else; both authorise exactly one matching call. */
+export const GATE_KINDS = ['policy_exception', 'production_release'];
 export function approvalMatchesRequest(d: { kind: string; action_digest: string; work_order_id: string | null; proposed_action: { tool?: unknown } }, workOrderId: string, tool: string, actionDigest: string): boolean {
-  return d.kind === 'policy_exception' && d.action_digest === actionDigest && d.work_order_id === workOrderId && d.proposed_action.tool === tool;
+  return GATE_KINDS.includes(d.kind) && d.action_digest === actionDigest && d.work_order_id === workOrderId && d.proposed_action.tool === tool;
 }
 
 export async function authorize(tx: Tx, q: AuthzRequest): Promise<AuthzResult> {
   const [role] = await tx<{ tools: string[]; seniority: string; paused: boolean }[]>`SELECT tools, seniority, paused FROM roles WHERE id = ${q.role}`;
-  if (!role) return { ok: false, reason: `unknown role ${q.role}` };
-  if (role.paused) return { ok: false, reason: `role ${q.role} is paused` };
+  if (!role) return { ok: false, reason: `unknown role ${q.role}`, hard: true };
+  if (role.paused) return { ok: false, reason: `role ${q.role} is paused`, hard: true };
   // Founder restrictions (Workforce > Models & Permissions) can only remove tools the role already holds; they never add any.
   const removed = (await getSetting<Record<string, string[]>>(tx, 'role_tool_restrictions', {}))[q.role] ?? [];
-  if (!role.tools.filter((t) => !removed.includes(t)).some((t) => matches(t, q.tool))) return { ok: false, reason: `role ${q.role} does not hold tool ${q.tool}${removed.length ? ' (a founder restriction may apply)' : ''}` };
+  if (!role.tools.filter((t) => !removed.includes(t)).some((t) => matches(t, q.tool))) return { ok: false, reason: `role ${q.role} does not hold tool ${q.tool}${removed.length ? ' (a founder restriction may apply)' : ''}`, hard: true };
 
   const candidates = await tx<PolicyRow[]>`SELECT * FROM policies WHERE status IN ('active','proposed')
     AND (effective_from IS NULL OR effective_from <= now()) AND (expires_at IS NULL OR expires_at > now())
@@ -114,7 +117,7 @@ async function overLimit(tx: Tx, p: PolicyRow, q: AuthzRequest): Promise<string 
  * lease, cancellation and pause, then policy; an exception becomes a precise
  * founder decision bound to the action digest, and only this work order waits.
  */
-export async function useTool<T>(sql: Sql, l: Lease, tool: string, req: Omit<AuthzRequest, 'role' | 'department' | 'tool'> & { integration?: string; action: Record<string, unknown>; impact?: string },
+export async function useTool<T>(sql: Sql, l: Lease, tool: string, req: Omit<AuthzRequest, 'role' | 'department' | 'tool'> & { integration?: string; /** Same key on a retry of the same call: returns the stored result (or re-runs an unfinished effect) without a second approval. */ idemKey?: string; action: Record<string, unknown>; impact?: string },
   effect: () => Promise<T>): Promise<T> {
   await assertActive(sql, l);
   if (req.integration) {
@@ -124,11 +127,27 @@ export async function useTool<T>(sql: Sql, l: Lease, tool: string, req: Omit<Aut
   const q: AuthzRequest = { role: l.wo.role, department: l.wo.department, tool, env: req.env, resource: req.resource, amountCents: req.amountCents };
   const actionDigest = digest({ tool, action: req.action, resource: req.resource ?? null, env: req.env });
   const r = await authorize(sql, q);
+  if (!r.ok && r.hard) {
+    // Role-level denials run before any exception-approval path: an approval can never restore a removed tool.
+    await audit(sql, { actor: l.wo.role, action: `tool.${tool}`, result: 'denied', workOrderId: l.wo.id, caseId: l.wo.case_id, resource: JSON.stringify(req.resource ?? {}), detail: { reason: r.reason, layer: 'role_tools' } });
+    throw new ToolDenied(tool, r.reason);
+  }
   if (!r.ok) {
-    const approved = (await sql<{ id: string; kind: string; action_digest: string; work_order_id: string | null; proposed_action: { tool?: unknown } }[]>`
-      SELECT id, kind, action_digest, work_order_id, proposed_action FROM decisions
-      WHERE action_digest = ${actionDigest} AND status = 'approved' AND expires_at > now()`)
-      .find((d) => approvalMatchesRequest(d, l.wo.id, tool, actionDigest));
+    const key = req.idemKey ?? null;
+    const cands = (await sql<{ id: string; kind: string; action_digest: string; work_order_id: string | null; proposed_action: { tool?: unknown }; uses_remaining: number; consumed_key: string | null; use_result: { v: unknown } | null }[]>`
+      SELECT id, kind, action_digest, work_order_id, proposed_action, uses_remaining, consumed_key, use_result FROM decisions
+      WHERE action_digest = ${actionDigest} AND status = 'approved' AND (uses_remaining > 0 OR (${key}::text IS NOT NULL AND consumed_key = ${key})) ORDER BY created_at`)
+      .filter((d) => approvalMatchesRequest(d, l.wo.id, tool, actionDigest));
+    const stored = key ? cands.find((d) => d.consumed_key === key && d.use_result) : undefined;
+    if (stored) return stored.use_result!.v as T;
+    // Single use: the decrement is one atomic statement, so two concurrent identical calls cannot both pass. A retry carrying the key that
+    // consumed the use (effect never finished) re-runs without consuming again.
+    let approved: { id: string } | undefined = key ? cands.find((d) => d.consumed_key === key) : undefined;
+    for (const d of approved ? [] : cands) {
+      const [u] = await sql<{ id: string }[]>`UPDATE decisions SET uses_remaining = uses_remaining - 1, consumed_at = now(), consumed_key = ${key}
+        WHERE id = ${d.id} AND uses_remaining > 0 AND status = 'approved' AND expires_at > now() RETURNING id`;
+      if (u) { approved = u; break; }
+    }
     if (!approved) {
       await audit(sql, { actor: l.wo.role, action: `tool.${tool}`, result: r.proposed ? 'needs_decision' : 'denied', workOrderId: l.wo.id, caseId: l.wo.case_id, resource: JSON.stringify(req.resource ?? {}), detail: { reason: r.reason } });
       if (r.proposed) {
@@ -144,7 +163,9 @@ export async function useTool<T>(sql: Sql, l: Lease, tool: string, req: Omit<Aut
       throw new ToolDenied(tool, r.reason);
     }
     await audit(sql, { actor: l.wo.role, action: `tool.${tool}`, result: 'allowed', workOrderId: l.wo.id, caseId: l.wo.case_id, policy: `decision:${approved.id}` });
-    return effect();
+    const out = await effect();
+    if (key) { try { await sql`UPDATE decisions SET use_result = ${sql.json({ v: out ?? null } as never)} WHERE id = ${approved.id}`; } catch { /* unserialisable result: a retry re-runs the effect */ } }
+    return out;
   }
   await audit(sql, { actor: l.wo.role, action: `tool.${tool}`, result: 'allowed', workOrderId: l.wo.id, caseId: l.wo.case_id, policy: `${r.policy.name}@${r.policy.version}`, resource: JSON.stringify(req.resource ?? {}) });
   return effect();
@@ -198,6 +219,22 @@ export async function decide(sql: Sql, id: string, by: string, approve: boolean,
     }
     if (d.case_id) await tx`INSERT INTO case_events (case_id, actor, kind, body) VALUES (${d.case_id}, ${by}, ${approve ? 'decision.approved' : 'decision.rejected'}, ${tx.json({ decision: id, note } as never)})`;
     await audit(tx, { actor: by, action: 'decision.decided', result: approve ? 'approved' : 'rejected', caseId: d.case_id, workOrderId: d.work_order_id, detail: { decision: id, note } });
+  });
+}
+
+/**
+ * Founder retires an active standing policy. Effective for the next authorize(); running work keeps going. Returns false when it
+ * was already retired (idempotent); proposed/rejected policies are refused.
+ */
+export async function retirePolicy(sql: Sql, id: string, by: string): Promise<boolean> {
+  return sql.begin(async (tx) => {
+    const [p] = await tx<{ name: string; version: number; status: string }[]>`SELECT name, version, status FROM policies WHERE id = ${id} FOR UPDATE`;
+    if (!p) throw new Error('unknown policy');
+    if (p.status === 'retired') return false;
+    if (p.status !== 'active') throw new Error(`policy is ${p.status}, not active`);
+    await tx`UPDATE policies SET status = 'retired' WHERE id = ${id}`;
+    await audit(tx, { actor: by, action: 'policy.retired', result: 'ok', policy: id, detail: { name: p.name, version: p.version } });
+    return true;
   });
 }
 

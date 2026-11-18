@@ -225,35 +225,44 @@
   // ---------------------------------------------------------------- command menu
   const cmdk = $('#cmdk'); const cInput = $('input', cmdk); const cList = $('#cmdk-list');
   const base = JSON.parse($('#cmdk-data')?.textContent || '[]');
-  let items = []; let sel = 0; let searchTimer; let remote = [];
-  const render = () => {
-    const q = cInput.value.trim().toLowerCase(); const words = q.split(/\s+/).filter(Boolean);
+  let items = []; let sel = 0; let searchTimer; let remote = []; let seq = 0; // remote: [{label, items:[{label, href, hint}]}]
+  const cLive = document.createElement("p"); cLive.className = 'sr-only'; cLive.setAttribute("role", "status"); cLive.setAttribute("aria-live", "polite"); cList.before(cLive);
+  const render = (announce) => {
+    const q = cInput.value.trim().toLowerCase(); const words = q.split(/s+/).filter(Boolean);
     const local = base.filter((c) => words.every((w) => `${c.label} ${c.group} ${c.hint || ''}`.toLowerCase().includes(w)));
-    items = [...(q ? local : local.filter((c) => c.group === 'Go to' || c.group === 'Controls')), ...remote].slice(0, 40);
-    sel = Math.min(sel, Math.max(0, items.length - 1));
-    cList.innerHTML = '';
-    if (!items.length) { const li = document.createElement('li'); li.className = 'none'; li.textContent = q ? `Nothing matches “${cInput.value}”.` : 'Type to search.'; cList.append(li); return; }
-    let group = '';
-    items.forEach((c, i) => {
-      if (c.group !== group) { group = c.group; const g = document.createElement('li'); g.className = 'grp'; g.setAttribute('role', 'presentation'); g.textContent = group; cList.append(g); }
-      const li = document.createElement('li'); li.id = `cmd-${i}`; li.setAttribute('role', 'option'); li.setAttribute('aria-selected', String(i === sel));
-      const t = document.createElement('span'); t.textContent = c.label; li.append(t);
-      if (c.hint) { const h = document.createElement('span'); h.className = 'hint'; h.textContent = c.hint; li.append(h); }
-      li.addEventListener('click', () => go(i)); li.addEventListener('mousemove', () => { if (sel !== i) { sel = i; mark(); } });
-      cList.append(li);
+    const byLabel = new Map(); for (const c of (q ? local : local.filter((c) => c.group === 'Go to' || c.group === 'Controls'))) { if (!byLabel.has(c.group)) byLabel.set(c.group, []); byLabel.get(c.group).push(c); }
+    const groups = [...remote.filter((g) => g.label === 'Suggested'), ...[...byLabel].map(([label, items]) => ({ label, items })), ...remote.filter((g) => g.label !== 'Suggested')];
+    items = []; cList.innerHTML = '';
+    groups.forEach((g, gi) => {
+      const grp = document.createElement('li'); grp.setAttribute('role', 'group'); grp.setAttribute('aria-labelledby', `cmdg-${gi}`);
+      const h = document.createElement('span'); h.id = `cmdg-${gi}`; h.className = 'grp'; h.style.display = 'block'; h.textContent = g.label;
+      const ul = document.createElement('ul'); ul.setAttribute('role', 'presentation'); ul.style.cssText = 'list-style:none;margin:0;padding:0';
+      for (const c of g.items) {
+        if (items.length >= 60) break;
+        const i = items.push(c) - 1;
+        const li = document.createElement('li'); li.id = `cmd-${i}`; li.setAttribute('role', 'option'); li.setAttribute('aria-selected', 'false');
+        const t = document.createElement('span'); t.textContent = c.label; li.append(t);
+        if (c.hint) { const hn = document.createElement('span'); hn.className = 'hint'; hn.textContent = c.hint; li.append(hn); }
+        li.addEventListener('click', () => go(i)); li.addEventListener('mousemove', () => { if (sel !== i) { sel = i; mark(); } });
+        ul.append(li);
+      }
+      if (ul.children.length) { grp.append(h, ul); cList.append(grp); }
     });
-    cInput.setAttribute('aria-activedescendant', `cmd-${sel}`);
+    sel = Math.min(sel, Math.max(0, items.length - 1));
+    if (!items.length) { const li = document.createElement('li'); li.className = 'none'; li.setAttribute('role', 'presentation'); li.textContent = q ? `Nothing matches “${cInput.value}”.` : 'Type to search.'; cList.append(li); cInput.removeAttribute('aria-activedescendant'); if (announce) cLive.textContent = q ? 'No results' : ''; return; }
+    mark();
+    if (announce) cLive.textContent = `${items.length} result${items.length === 1 ? '' : 's'} in ${cList.querySelectorAll('[role=group]').length} group${cList.querySelectorAll('[role=group]').length === 1 ? '' : 's'}`;
   };
   const mark = () => { $$('[role=option]', cList).forEach((li) => li.setAttribute('aria-selected', String(li.id === `cmd-${sel}`))); cInput.setAttribute('aria-activedescendant', `cmd-${sel}`); $(`#cmd-${sel}`)?.scrollIntoView({ block: 'nearest' }); };
   const go = (i) => { const c = items[i]; if (!c) return; cmdk.close(); location.href = c.href; };
-  const openCmdk = () => { if (cmdk.open) return; cInput.value = ''; remote = []; sel = 0; render(); cmdk.showModal(); cInput.focus(); if (session.search) fetchRemote(''); };
+  const openCmdk = () => { if (cmdk.open) return; cInput.value = ''; remote = []; sel = 0; cLive.textContent = ''; render(); cmdk.showModal(); cInput.focus(); if (session.search) fetchRemote(''); };
   const fetchRemote = (q) => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(async () => {
-      try { const r = await fetch(`/search.json?q=${encodeURIComponent(q)}`, { credentials: 'same-origin' }); if (r.ok && cInput.value.trim() === q) { remote = await r.json(); render(); } } catch { /* offline: local entries still work */ }
+      const mine = ++seq; try { const r = await fetch(`/search.json?grouped=1&q=${encodeURIComponent(q)}`, { credentials: 'same-origin' }); if (r.ok && mine === seq && cInput.value.trim() === q) { remote = (await r.json()).groups || []; render(true); } } catch { /* offline: local entries still work */ }
     }, q ? 160 : 0);
   };
-  cInput?.addEventListener('input', () => { sel = 0; remote = []; render(); if (session.search) fetchRemote(cInput.value.trim()); });
+  cInput?.addEventListener('input', () => { sel = 0; remote = []; seq++; render(); if (session.search) fetchRemote(cInput.value.trim()); });
   cInput?.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(items.length - 1, sel + 1); mark(); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, sel - 1); mark(); }

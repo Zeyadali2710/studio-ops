@@ -6,7 +6,7 @@ import type { Sql } from '../src/db.ts';
 import { digest, stableJson } from '../src/db.ts';
 import { forecast12m, forecast13w, type Assumptions } from '../src/finance.ts';
 import { freshDb, TEST_URL } from './helpers.ts';
-import { REGISTRY, countSeeded, seedPopulated, removePopulated, refusalReason, assertSafeTarget, DEMO_OPENING_CENTS } from '../scripts/seed-populated.ts';
+import { REGISTRY, countSeeded, seedPopulated, removePopulated, refusalReason, assertSafeTarget, databaseRefusal, assertSafeDatabase, DEMO_OPENING_CENTS } from '../scripts/seed-populated.ts';
 
 let sql: Sql;
 let before0: Record<string, number>;
@@ -136,4 +136,38 @@ test('--remove leaves the database as it was, and a second remove is a no-op', a
   assert.deepEqual(await allCounts(), afterSeed);
   await removePopulated(sql);
   assert.deepEqual(await allCounts(), before0);
+});
+
+test('--remove deletes only manifest-recorded rows: look-alike real rows survive', async () => {
+  const [rb] = await sql<{ id: string }[]>`INSERT INTO runbooks (slug, title) VALUES ('demo-recovery', 'Real recovery runbook') RETURNING id`;
+  const [cs] = await sql<{ id: string }[]>`INSERT INTO cases (kind, source, source_external_id, department, owner, title, sensitivity) VALUES ('engineering', 't', 'real-lookalike', 'engineering', 'o', '[Demo] real', 'internal') RETURNING id`;
+  const base = await allCounts();
+  assert.equal((await seedPopulated(sql)).seeded, true);
+  const [m] = await sql<{ value: { rows: Record<string, string[][]> } }[]>`SELECT value FROM settings WHERE key = 'demo_seed.manifest'`;
+  assert.ok(!JSON.stringify(m!.value.rows.runbooks).includes(rb!.id), 'real runbook is not in the manifest');
+  const r = await removePopulated(sql);
+  assert.deepEqual(r.skipped, {});
+  assert.equal((await one(sql<{ n: number }[]>`SELECT count(*)::int n FROM runbooks WHERE slug = 'demo-recovery'`)).n, 1, 'real runbook survives');
+  assert.equal((await one(sql<{ n: number }[]>`SELECT count(*)::int n FROM cases WHERE id = ${cs!.id}`)).n, 1, 'real case survives');
+  assert.deepEqual(await allCounts(), base, 'everything seeded is gone, the look-alikes remain');
+  assert.equal((await one(sql<{ n: number }[]>`SELECT count(*)::int n FROM settings WHERE key = 'demo_seed.manifest'`)).n, 0);
+  await sql`DELETE FROM runbooks WHERE id = ${rb!.id}`;
+  await sql`DELETE FROM cases WHERE id = ${cs!.id}`;
+  assert.deepEqual(await allCounts(), before0);
+});
+
+test('database guard: production marker and unmarked unknown names are refused; dev/test names and markers accepted', async () => {
+  assert.match(refusalReason(TEST_URL, { OPS_ALLOW_DEMO_SEED: '1', OPS_ENV: 'production' })!, /OPS_ENV/);
+  assert.match(refusalReason(TEST_URL, { OPS_ALLOW_DEMO_SEED: '1', APP_ENV: 'production' })!, /APP_ENV/);
+  assert.match(databaseRefusal('studio_ops', 'production')!, /production/);
+  assert.match(databaseRefusal('studio_prod', null)!, /INSERT INTO settings/);
+  assert.match(databaseRefusal('studio_prod', 'staging')!, /no non-production marker/);
+  for (const n of ['studio_ops', 'studio_ops_test', 'x_dev', 'x_demo']) assert.equal(databaseRefusal(n, null), null, n);
+  for (const v of ['development', 'test', 'demo']) assert.equal(databaseRefusal('studio_prod', v), null, v);
+  // Against the live test database: accepted by name with no marker, refused once marked production.
+  await assertSafeDatabase(sql);
+  await sql`INSERT INTO settings (key, value) VALUES ('environment', '"production"'::jsonb)`;
+  try { await assert.rejects(assertSafeDatabase(sql), /marked environment=production/); }
+  finally { await sql`DELETE FROM settings WHERE key = 'environment'`; }
+  await assertSafeDatabase(sql);
 });

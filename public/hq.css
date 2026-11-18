@@ -1,0 +1,73 @@
+/* Headquarters Overview: KPI cards, roadmap, department health, outcomes, briefing. Tokens come from app.css. */
+.hq-ov { display: grid; gap: var(--s4); min-width: 0; }
+.hq-ov .tiles { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+.hq-card { position: relative; }
+.hq-card:hover { border-color: var(--line-2); box-shadow: var(--shadow-2, var(--shadow-1)); }
+.hq-card-link { color: inherit; text-decoration: none; }
+.hq-card-link::after { content: ""; position: absolute; inset: 0; border-radius: var(--r-lg); }
+.hq-card-link:focus-visible { outline: none; }
+.hq-card-link:focus-visible::after { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.hq-main { display: grid; grid-template-columns: minmax(0, 7fr) minmax(280px, 3fr); gap: var(--s4); align-items: start; }
+.hq-main-l, .hq-rail, .hq-col { display: grid; gap: var(--s4); min-width: 0; align-content: start; }
+.hq-row3 { display: grid; grid-template-columns: minmax(0, 6fr) minmax(260px, 4fr); gap: var(--s4); align-items: start; }
+.hq-row3 .hq-wide { grid-column: 1 / -1; }
+.att-rec, .att-cons { margin: 2px 0 0; font-size: var(--fs-sm); color: var(--ink-2); }
+.att-cons { color: var(--ink-3); }
+
+/* Roadmap */
+.hq-rm-scroll { overflow-x: auto; border-radius: var(--r-md); }
+.hq-rm-scroll:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.hq-rm-rows { list-style: none; margin: 0; padding: 0; }
+.hq-rm-row { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: var(--s3); padding: var(--s3) 0; border-top: 1px solid var(--line); }
+.hq-rm-row.hq-rm-axis { border-top: 0; padding: 0 0 var(--s3); font-size: var(--fs-xs, 12px); color: var(--ink-3); }
+.hq-rm-label { min-width: 0; }
+.hq-rm-label p { margin: 0; overflow-wrap: anywhere; }
+.hq-rm-title { font-weight: 600; }
+.hq-rm-meta { font-size: var(--fs-sm); color: var(--ink-3); }
+.hq-late { color: var(--bad); font-weight: 500; }
+.hq-late svg { width: 14px; height: 14px; vertical-align: -2px; margin-right: 3px; }
+.hq-rm-track { position: relative; min-height: 44px; background: var(--sunken); border-radius: var(--r-md); }
+.hq-rm-axis .hq-rm-track { min-height: 20px; background: none; }
+.hq-ax { position: absolute; top: 0; white-space: nowrap; }
+.hq-ax.mid { transform: translateX(-50%); } .hq-ax.end { transform: translateX(-100%); }
+.hq-today, .hq-today-row { position: absolute; top: 0; bottom: 0; width: 0; border-left: 2px dashed var(--accent); z-index: 1; pointer-events: none; }
+.hq-today span { position: absolute; top: 14px; left: 4px; font-size: 11px; color: var(--accent-text); }
+.hq-rm-axis .hq-today { bottom: auto; height: 12px; }
+.hq-today-row { opacity: .55; }
+.hq-rm-none { position: absolute; inset: 0; display: grid; place-items: center; color: var(--ink-3); font-size: var(--fs-sm); }
+.hq-bar { position: absolute; top: 16px; height: 12px; border-radius: 6px; background: var(--accent-soft); border: 1px solid var(--accent); overflow: hidden; }
+.hq-bar.late { border-color: var(--bad); background: var(--bad-bg); }
+.hq-bar-fill { display: block; height: 100%; background: var(--accent); }
+.hq-bar.late .hq-bar-fill { background: var(--bad); }
+.hq-tick { position: absolute; top: 12px; width: 10px; height: 20px; margin-left: -5px; border-radius: 3px; background: var(--ink-3); z-index: 2; }
+.hq-tick.done { background: var(--good); }
+.hq-tick.late { background: var(--bad); outline: 2px solid var(--bad-bg); }
+.hq-tick.target { top: 14px; width: 14px; height: 14px; margin-left: -7px; border-radius: 2px; transform: rotate(45deg); background: var(--ink); }
+.hq-tick.target.late { background: var(--bad); }
+
+/* Department health */
+.hq-depts { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); gap: var(--s3); }
+.hq-dept { display: grid; gap: 4px; height: 100%; padding: var(--s3) var(--s4); border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); color: inherit; text-decoration: none; border-left: 4px solid var(--line-2); }
+a.hq-dept:hover { background: var(--hover); }
+a.hq-dept:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.hq-dept.s-blocked, .hq-dept.s-unavailable { border-left-color: var(--bad); }
+.hq-dept.s-waiting { border-left-color: var(--warn); } .hq-dept.s-working { border-left-color: var(--accent); }
+.hq-dept-head { display: flex; justify-content: space-between; align-items: center; gap: var(--s2); }
+.hq-dept-name { font-weight: 600; display: inline-flex; align-items: center; gap: 6px; }
+.hq-dept-line { font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.hq-dept-sum { font-size: var(--fs-sm); color: var(--ink-3); display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.hq-spend { display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--fs-sm); color: var(--ink-2); text-decoration: none; }
+.hq-spend:hover { text-decoration: underline; }
+.hq-spend .minibars { width: 90px; height: 24px; }
+
+/* Outcomes, briefing */
+.hq-outcomes { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--s4); }
+.hq-out h3 { font-size: var(--fs-md); margin: 0 0 var(--s2); }
+.hq-out .n { color: var(--ink-3); font-weight: 400; margin-left: 4px; }
+.hq-rawlog { margin-top: var(--s2); }
+.hq-rawlog summary { cursor: pointer; color: var(--ink-2); font-size: var(--fs-sm); }
+
+@media (max-width: 1100px) { .hq-main, .hq-row3 { grid-template-columns: minmax(0, 1fr); } .hq-rail { order: -1; } }
+@media (max-width: 640px) { .hq-rm-row { grid-template-columns: 180px minmax(0, 1fr); } }
+@media (prefers-reduced-motion: reduce) { .hq-ov * { transition: none !important; animation: none !important; } }

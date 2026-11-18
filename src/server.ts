@@ -19,7 +19,8 @@ import { layout, html, pageHead, icon, panelState, raw, type LayoutOpts } from '
 import { hq, agentPage } from './office.ts';
 import * as R from './records.ts';
 import * as P from './dashboard.ts';
-import { decide, activatePolicy, simulatePolicy } from './policy.ts';
+import { decide, activatePolicy, simulatePolicy, retirePolicy } from './policy.ts';
+import { retireButton } from './approvals.ts';
 import { enqueue, requestCancel, resume } from './queue.ts';
 import { mutateCase, note } from './cases.ts';
 import { intakeSupport } from './departments.ts';
@@ -35,6 +36,7 @@ import { registerWorkforce } from './centre/workforce-routes.ts';
 
 /** Confirmations shown once after a founder action (see act()). Keys only; the text never comes from the request. */
 const FLASH: Record<string, string> = {
+  policy_retired: 'Policy retired. New tool calls no longer use it; running work is unaffected.',
   approved: 'Decision approved. The waiting work resumes.', rejected: 'Decision rejected. The waiting work was cancelled.', policy: 'Policy approved. Matching routine work now runs without asking.',
   paused_all: 'Everything is paused. Monitoring stays on.', resumed_all: 'Everything resumed. Workers are claiming work again.',
   dept_paused: 'Department paused. Queued work is kept.', dept_resumed: 'Department resumed.', role_paused: 'Role paused. Its queued work is kept.', role_resumed: 'Role resumed.',
@@ -44,6 +46,8 @@ const FLASH: Record<string, string> = {
   linked: 'Cases linked.', planner: 'Planner queued.', budget: 'Monthly budget updated.', concurrency: 'Coding concurrency updated.', intake: 'Support case opened.',
   erased: 'Customer content erased. Identifiers and the audit trail were retained.',
   materiality: 'Materiality threshold saved.', assumptions: 'Forecast assumptions saved and forecasts recomputed.', imported: 'Bank file imported.', stripe_synced: 'Stripe transactions synced.', command: 'Command confirmed and run.',
+  command_expired: 'Command not run: the proposal expired or no longer matches current records. Nothing was changed.', command_changed: 'Command not run: it changed since the preview. Nothing was changed.',
+  command_failed: 'Command did not complete. Nothing was reported as done; see the department chat.', command_duplicate: 'No pending command: it was already confirmed or is no longer waiting.',
 };
 
 declare module 'fastify' { interface FastifyRequest { session: Session | null; token?: string } }
@@ -175,7 +179,9 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   app.get('/search.json', async (req, reply) => {
     const s = req.session;
     if (!s || !canOpen(s.role, '/work')) return reply.code(404).send('Not found');
-    return reply.header('Cache-Control', 'no-store').send(await R.searchAll(sql, s, String((req.query as any).q ?? '')));
+    const query = req.query as any; const q = String(query.q ?? '');
+    // ?grouped=1 returns {groups:[{label,items:[{label,href,hint}]}]}; without it the old flat array is kept for older clients.
+    return reply.header('Cache-Control', 'no-store').send(query.grouped === '1' ? { groups: await R.searchGrouped(sql, s, q) } : await R.searchAll(sql, s, q));
   });
   app.get('/engineering', page('Engineering', (req) => P.engineering(sql, req.session!, req.query as any), true));
   app.get('/releases', page('Releases', () => P.releases(sql)));
@@ -196,8 +202,9 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   app.get('/settings', page('Settings', (req) => P.settings(sql, req.session!, req.query as any)));
   app.get('/policies/:id/simulate', page('Policy simulation', async (req) => {
     const r = await simulatePolicy(sql, (req.params as any).id);
+    const [pol] = await sql<{ id: string; name: string; version: number; status: string; departments: string[]; tools: string[]; environments: string[] }[]>`SELECT id, name, version, status, departments, tools, environments FROM policies WHERE id = ${(req.params as any).id}`;
     return { crumbs: [['Settings', '/settings'], ['Policies', '/settings?tab=policies'], ['Policy simulation']] as [string, string?][], subtitle: 'Replays the last 2,000 recorded tool calls against this policy.', body: html`<dl class="stats"><div class="stat"><dt>Would be allowed</dt><dd class="stat-value">${r.wouldAllow}</dd></div><div class="stat"><dt>Would be denied</dt><dd class="stat-value">${r.wouldDeny}</dd></div></dl>
-      <section class="panel"><header class="panel-head"><h2>Samples</h2><span class="meta">${r.samples.length} of the replayed calls</span></header><pre class="code">${JSON.stringify(r.samples, null, 2)}</pre></section>` };
+      ${pol ? retireButton(req.session!, pol) : ''}<section class="panel"><header class="panel-head"><h2>Samples</h2><span class="meta">${r.samples.length} of the replayed calls</span></header><pre class="code">${JSON.stringify(r.samples, null, 2)}</pre></section>` };
   }));
   app.get('/artifacts/:id', async (req, reply) => {
     const s = req.session;
@@ -286,6 +293,7 @@ data: ${JSON.stringify({ workers: w })}
   // ---- founder actions
   app.post('/decisions/:id/approve', act(async (req, s) => { await decide(sql, (req.params as any).id, s.userId, true, (req.body as any).note ?? ''); }, ['founder'], 'approved'));
   app.post('/decisions/:id/reject', act(async (req, s) => { await decide(sql, (req.params as any).id, s.userId, false, (req.body as any).note ?? ''); }, ['founder'], 'rejected'));
+  app.post('/policies/:id/retire', act(async (req, s) => { await retirePolicy(sql, (req.params as any).id, s.userId); }, ['founder'], 'policy_retired'));
   app.post('/policies/:id/activate', act(async (req, s) => { await sql.begin((tx) => activatePolicy(tx, (req.params as any).id, s.userId, `dashboard approval by ${s.userId}`)); await resumeWaitingFor(sql, s.userId); }, ['founder'], 'policy'));
   app.post('/pause/global/:state', act(async (req, s) => {
     const on = (req.params as any).state === 'on';
@@ -310,7 +318,8 @@ data: ${JSON.stringify({ workers: w })}
       await enqueue(sql, { idemKey: `advisor:${m!.id}`, department: id, kind: 'advisor.answer', role: lead, priority: 5, input: { messageId: m!.id, question: body, asker: s.userId, ...(ref ? { context: ref } : {}) } });
     }
   }, ['founder'], (req) => (req.params as any).op === 'pause' ? 'dept_paused' : (req.params as any).op === 'resume' ? 'dept_resumed' : undefined));
-  app.post('/chat/:id/confirm', act(async (req, s) => { const { runCommand } = await import('./advisor.ts'); await runCommand(sql, (req.params as any).id, s.userId, String((req.body as any)?.digest ?? '') || undefined); }, ['founder'], 'command'));
+  app.post('/chat/:id/confirm', act(async (req, s) => { const { runCommand } = await import('./advisor.ts'); (req as any).cmdOutcome = await runCommand(sql, (req.params as any).id, s.userId, String((req.body as any)?.digest ?? '') || undefined); },
+    ['founder'], (req) => ({ executed: 'command', expired: 'command_expired', 'command changed since preview': 'command_changed', failed: 'command_failed' } as Record<string, string>)[(req as any).cmdOutcome] ?? 'command_duplicate'));
   app.post('/roles/:id/:op', act(async (req, s) => {
     const { id, op } = req.params as { id: string; op: string };
     await sql`UPDATE roles SET paused = ${op === 'pause'} WHERE id = ${id}`;

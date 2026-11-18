@@ -4,7 +4,11 @@
  *
  * SAFETY RAILS (all enforced in assertSafeTarget before any connection is used)
  *  - refuses unless OPS_ALLOW_DEMO_SEED=1;
- *  - refuses unless the target database host is localhost, 127.0.0.1 or ::1 (also checks a ?host= override) and NODE_ENV is not production;
+ *  - refuses unless the target database host is localhost, 127.0.0.1 or ::1 (also checks a ?host= override) and none of OPS_ENV, APP_ENV, NODE_ENV is production;
+ *  - a localhost URL does not prove a non-production DB (tunnels), so assertSafeDatabase also requires, in the database itself, a settings row
+ *    'environment' = development|test|demo, or a database name ending _test|_dev|_demo|studio_ops with no 'production' marker. 'production' always refuses;
+ *  - --remove deletes ONLY the primary keys recorded in the settings manifest (written in the seeding transaction from the rows it inserted), never by
+ *    prefix or title, so real rows that merely look like demo data survive.
  *  - never runs on import (the CLI entry is guarded) and nothing under src/ imports this file, so the server can never run it.
  *
  * IDENTIFICATION: every row is tagged. demo = true plus a seed marker where the column exists (cases.source = 'demo-seed', contacts.source, ...);
@@ -38,7 +42,7 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 /** Returns why seeding must be refused, or null when allowed. Pure: takes the environment and URL so it can be tested. */
 export function refusalReason(url: string, env: Record<string, string | undefined>): string | null {
   if (env.OPS_ALLOW_DEMO_SEED !== '1') return 'OPS_ALLOW_DEMO_SEED=1 is not set. Demo data is only loaded when you ask for it explicitly.';
-  if (env.NODE_ENV === 'production') return 'NODE_ENV is production. Demo data is never loaded into a production environment.';
+  for (const k of ['OPS_ENV', 'APP_ENV', 'NODE_ENV']) if (env[k]?.toLowerCase() === 'production') return `${k} is production. Demo data is never loaded into a production environment.`;
   let u: URL;
   try { u = new URL(url); } catch { return 'The database URL could not be parsed, so its host cannot be checked.'; }
   const hosts = [u.hostname, u.searchParams.get('host')].filter((h): h is string => h != null && h !== '');
@@ -48,6 +52,25 @@ export function refusalReason(url: string, env: Record<string, string | undefine
 }
 export function assertSafeTarget(url: string, env: Record<string, string | undefined>): void {
   const why = refusalReason(url, env);
+  if (why) throw new Error(`seed-populated refused: ${why}`);
+}
+
+export const MARK_SQL = `INSERT INTO settings (key, value, updated_by) VALUES ('environment', '"development"'::jsonb, 'operator') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;`;
+const SAFE_DB_NAME = /(_test|_dev|_demo|studio_ops)$/;
+/** Pure database-side rule: why this database (name + its settings 'environment' value, if any) must be refused, or null. */
+export function databaseRefusal(dbName: string, marker: unknown): string | null {
+  const m = marker == null ? null : String(marker).toLowerCase();
+  if (m === 'production') return `the database "${dbName}" is marked environment=production in its settings table.`;
+  if (m === 'development' || m === 'test' || m === 'demo') return null;
+  if (SAFE_DB_NAME.test(dbName)) return null;
+  return `the database "${dbName}" has no non-production marker and its name does not end in _test, _dev, _demo or studio_ops. If it really is a development database, mark it deliberately with: ${MARK_SQL}`;
+}
+/** Reads the connected database's name and settings marker and throws unless it is provably non-production. */
+export async function assertSafeDatabase(sql: Sql | Tx): Promise<void> {
+  const db = (await sql.unsafe(`SELECT current_database() AS db`))[0]!.db as string;
+  const has = (await sql.unsafe(`SELECT to_regclass('public.settings') IS NOT NULL AS ok`))[0]!.ok as boolean;
+  const marker = has ? (await sql.unsafe(`SELECT value FROM settings WHERE key = 'environment'`))[0]?.value : null;
+  const why = databaseRefusal(db, marker);
   if (why) throw new Error(`seed-populated refused: ${why}`);
 }
 
@@ -144,6 +167,27 @@ export async function countSeeded(sql: Sql | Tx): Promise<Record<string, number>
   return out;
 }
 
+// ---------------------------------------------------------------------------------------------- manifest
+const q = (id: string) => `"${id.replace(/"/g, '""')}"`;
+async function pkColumns(tx: Sql | Tx, table: string): Promise<string[]> {
+  const r = await tx.unsafe(`SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+    WHERE i.indrelid = $1::regclass AND i.indisprimary ORDER BY array_position(i.indkey::int2[], a.attnum)`, [`public.${q(table)}`]);
+  if (!r.length) throw new Error(`seed-populated: ${table} has no primary key, so its rows cannot be recorded in the manifest`);
+  return r.map((x) => x.attname as string);
+}
+/** Primary keys (as text tuples) of every row the CURRENT transaction inserted, per registry table. Exact: xmin is this transaction's id
+ *  (the seeder uses no savepoints), so concurrent real inserts and ON CONFLICT-skipped pre-existing rows are never included. */
+async function insertedKeys(tx: Tx): Promise<Record<string, string[][]>> {
+  const out: Record<string, string[][]> = {};
+  for (const e of REGISTRY) {
+    if (e.table === 'settings') continue;
+    const cols = await pkColumns(tx, e.table);
+    const r = await tx.unsafe(`SELECT jsonb_build_array(${cols.map((c) => `${q(c)}::text`).join(', ')}) AS k FROM ${q(e.table)} WHERE xmin::text = (txid_current() % 4294967296)::text AND (${e.where})`);
+    if (r.length) out[e.table] = r.map((x) => x.k as string[]);
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------------------------- seed
 export async function seedPopulated(sql: Sql, now = new Date()): Promise<{ seeded: boolean; anchor: string }> {
   return sql.begin(async (tx) => {
@@ -167,30 +211,45 @@ export async function seedPopulated(sql: Sql, now = new Date()): Promise<{ seede
     await seedWork(c);
     await seedDecisions(c);
     await seedHandoffs(c);
-    await tx`INSERT INTO settings (key, value, updated_by) VALUES (${MANIFEST_KEY}, ${tx.json({ anchor: now.toISOString(), version: 1, note: 'Populated demonstration dataset; remove with scripts/seed-populated.ts --remove' } as never)}, ${SRC})`;
+    const rows = await insertedKeys(tx);
+    await tx`INSERT INTO settings (key, value, updated_by) VALUES (${MANIFEST_KEY}, ${tx.json({ anchor: now.toISOString(), version: 2, note: 'Populated demonstration dataset; remove with scripts/seed-populated.ts --remove', rows } as never)}, ${SRC})`;
     return { seeded: true, anchor: now.toISOString() };
   }) as Promise<{ seeded: boolean; anchor: string }>;
 }
 
 // ---------------------------------------------------------------------------------------------- remove
-export async function removePopulated(sql: Sql): Promise<{ removed: Record<string, number>; skipped: Record<string, string> }> {
+export interface RemoveResult { removed: Record<string, number>; skipped: Record<string, string>; leftover: Record<string, number>; note?: string }
+/** Deletes only the rows recorded in the manifest. `leftover` is the count-based fallback: rows still matching a registry predicate afterwards
+ *  (unrecorded look-alikes that were deliberately kept, or recorded rows a skipped table could not delete). */
+export async function removePopulated(sql: Sql): Promise<RemoveResult> {
   const removed: Record<string, number> = {};
   const skipped: Record<string, string> = {};
+  let note: string | undefined;
   await sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtext('demo_seed'))`;
+    const [m] = await tx<{ value: { rows?: Record<string, string[][]> } }[]>`SELECT value FROM settings WHERE key = ${MANIFEST_KEY}`;
+    if (!m) { note = 'No manifest found: nothing was seeded (or it was already removed), so nothing was deleted.'; return; }
+    if (!m.value.rows) { note = 'The manifest predates key recording (version 1), so exact ownership is unknown and nothing was deleted. Remove the demo rows by hand, then delete the settings row.'; return; }
     for (const e of REGISTRY) {
-      const where = e.guard ? `(${e.where}) AND ${e.guard}` : e.where;
+      if (e.table === 'settings') continue;
+      const keys = m.value.rows[e.table];
+      if (!keys?.length) continue;
       try {
         await tx.savepoint(async (sp) => {
-          if (e.trigger) await sp.unsafe(`ALTER TABLE ${e.table} DISABLE TRIGGER ${e.trigger}`);
-          const r = await sp.unsafe(`DELETE FROM ${e.table} WHERE ${where}`);
-          if (e.trigger) await sp.unsafe(`ALTER TABLE ${e.table} ENABLE TRIGGER ${e.trigger}`);
+          const cols = await pkColumns(sp, e.table);
+          const where = `jsonb_build_array(${cols.map((c) => `${q(e.table)}.${q(c)}::text`).join(', ')}) IN (SELECT jsonb_array_elements(($1::text)::jsonb))${e.guard ? ` AND ${e.guard}` : ''}`;
+          if (e.trigger) await sp.unsafe(`ALTER TABLE ${q(e.table)} DISABLE TRIGGER ${e.trigger}`);
+          const r = await sp.unsafe(`DELETE FROM ${q(e.table)} WHERE ${where}`, [JSON.stringify(keys)]);
+          if (e.trigger) await sp.unsafe(`ALTER TABLE ${q(e.table)} ENABLE TRIGGER ${e.trigger}`);
           removed[e.table] = r.count;
         });
       } catch (err) { skipped[e.table] = (err as Error).message; }
     }
+    // The manifest goes only when everything it listed is gone; otherwise it stays so a later --remove can finish the job.
+    if (!Object.keys(skipped).length) await tx`DELETE FROM settings WHERE key = ${MANIFEST_KEY}`;
   });
-  return { removed, skipped };
+  const leftover = Object.fromEntries(Object.entries(await countSeeded(sql)).filter(([t, n]) => n > 0 && t !== 'settings'));
+  return { removed, skipped, leftover, ...(note ? { note } : {}) };
 }
 
 // ---------------------------------------------------------------------------------------------- CLI
@@ -199,10 +258,13 @@ async function main(): Promise<void> {
   try { assertSafeTarget(url, process.env); } catch (e) { console.error((e as Error).message); process.exit(1); }
   const sql = connect(url, 2);
   try {
+    try { await assertSafeDatabase(sql); } catch (e) { console.error((e as Error).message); process.exitCode = 1; return; }
     if (process.argv.includes('--remove')) {
-      const { removed, skipped } = await removePopulated(sql);
+      const { removed, skipped, leftover, note } = await removePopulated(sql);
+      if (note) console.warn(note);
       console.log('Removed rows:', removed);
       if (Object.keys(skipped).length) console.warn('SKIPPED (not removed):', skipped);
+      if (Object.keys(leftover).length) console.warn('Still matching demo tags (kept: not in the manifest, or not deletable):', leftover);
     } else {
       const r = await seedPopulated(sql);
       console.log(r.seeded ? `Seeded the populated demonstration dataset (anchor ${r.anchor}).` : `Already seeded (anchor ${r.anchor}); nothing inserted. Use --remove first to refresh.`);

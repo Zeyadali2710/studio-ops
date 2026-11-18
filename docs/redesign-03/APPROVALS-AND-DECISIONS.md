@@ -80,4 +80,6 @@ A proposal is a `chat_messages.command` with a digest of the exact preview. `run
 
 ## 9. One-time versus standing labels
 
-Every decision surface carries a label: "One-time: this exact action only" or "Standing: applies to future work" (`policy_activation` decisions and proposed policies, whose button reads "Approve standing policy"). An approved standing decision shows the policy's current status and a link to the policy record. G-APR-2 remains: there is no retire endpoint; a policy ends by a new version superseding it.
+Every decision surface carries a label: "One-time: this exact action only" or "Standing: applies to future work" (`policy_activation` decisions and proposed policies, whose button reads "Approve standing policy"). An approved standing decision shows the policy's current status and a link to the policy record. A founder can retire an active standing policy (POST /policies/:id/retire, audited, idempotent; effective for the next tool call, running work unaffected), or a new version supersets it.
+
+One-time gate kinds (`policy_exception`, and `production_release` for deploy.production*) are consumed on first matching tool call (migration 051: uses_granted, uses_remaining, consumed_at); a replay files a new decision. The same `idemKey` on a retry returns the stored result without a second approval.

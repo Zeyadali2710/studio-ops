@@ -1,7 +1,7 @@
 import type { DeptModule } from './types.ts';
 import type { Sql } from '../db.ts';
 import type { Session } from '../auth.ts';
-import { html, raw, section, kpi, stats, table, badge, icon, avatar, emptyState, callout, inspectLink, humanize, time, plural, roleTitle, deptName, meter, type Raw } from '../ui.ts';
+import { html, raw, section, kpi, stats, table, badge, icon, avatar, emptyState, callout, inspectLink, humanize, time, plural, roleTitle, deptName, meter, safePanel, shared, type Raw } from '../ui.ts';
 import { slaReport, csatSummary, articleStats } from '../svc/support.ts';
 import { notice, bform, field, hidden, sel } from '../svc/b-ui.ts';
 import { awaiting, assets, casesOfKind, firstReplies, median, dur, isLate, days, dayKey, volumeChart, type CxCase } from './support-data.ts';
@@ -86,7 +86,7 @@ async function thread(sql: Sql, s: Session, c: CxCase | undefined): Promise<Raw>
 
 async function helpdesk(sql: Sql, s: Session, q: Record<string, string | undefined>, base: string, cases: CxCase[], replies: Map<string, Date>): Promise<Raw> {
   const sel = cases.find((c) => c.id === q.c) ?? cases.find((c) => !c.closed_at) ?? cases[0];
-  return html`<div class="cx-desk" data-region="helpdesk">${cases.length ? list(cases, sel?.id, s.role === 'founder', base) : html`<div class="cx-list">${emptyState('No support conversations yet.')}</div>`}${await thread(sql, s, sel)}${sel ? await context(sql, s, sel, replies.get(sel.id)) : html`<aside class="cx-context">${emptyState('Select a conversation.')}</aside>`}</div>`;
+  return html`<div class="cx-desk" data-region="helpdesk">${cases.length ? list(cases, sel?.id, s.role === 'founder', base) : html`<div class="cx-list">${emptyState('No support conversations yet.')}</div>`}${await safePanel('Conversation', () => thread(sql, s, sel), { id: 'cx-thread-panel' })}${sel ? await safePanel('Case context', () => context(sql, s, sel, replies.get(sel.id)), { id: 'cx-context-panel' }) : html`<aside class="cx-context">${emptyState('Select a conversation.')}</aside>`}</div>`;
 }
 
 function categories(cases: CxCase[]): Raw {
@@ -133,27 +133,34 @@ async function articleSection(sql: Sql, s: Session, slugs: string[]): Promise<Ra
 
 export const dept: DeptModule = {
   overview: async (sql, s) => {
-    const { cases, replies } = await load(sql);
-    const csat = await csatSummary(sql, { userId: s.userId, role: s.role });
-    return html`${assets('support', true)}<div class="stack-4" data-region="dept-overview">${kpis(cases, replies, csat)}
-      ${section('Help desk', await helpdesk(sql, s, {}, `${BASE}?tab=inbox&`, cases, replies), html`<a href="${BASE}?tab=inbox">Open inbox</a>`, { cls: 'cx-desk-panel' })}
-      <div class="cx-pair">${section('Volume and first replies', volume(cases, replies), 'Last 14 days, from recorded cases and replies')}${section('Categories', categories(cases), 'Triage category, all recorded cases')}</div></div>`;
+    const L = shared(() => load(sql));
+    const [tiles, desk, vol, cats] = await Promise.all([
+      safePanel('Key figures', async () => { const [{ cases, replies }, csat] = await Promise.all([L(), csatSummary(sql, { userId: s.userId, role: s.role })]); return kpis(cases, replies, csat); }, { id: 'cx-tiles' }),
+      safePanel('Help desk', async () => { const { cases, replies } = await L(); return section('Help desk', await helpdesk(sql, s, {}, `${BASE}?tab=inbox&`, cases, replies), html`<a href="${BASE}?tab=inbox">Open inbox</a>`, { cls: 'cx-desk-panel' }); }, { id: 'cx-desk' }),
+      safePanel('Volume and first replies', async () => { const { cases, replies } = await L(); return section('Volume and first replies', volume(cases, replies), 'Last 14 days, from recorded cases and replies'); }, { id: 'cx-volume' }),
+      safePanel('Categories', async () => section('Categories', categories((await L()).cases), 'Triage category, all recorded cases'), { id: 'cx-categories' }),
+    ]);
+    return html`${assets('support', true)}<div class="stack-4" data-region="dept-overview">${tiles}
+      ${desk}
+      <div class="cx-pair">${vol}${cats}</div></div>`;
   },
   tab: async (sql, s, slug, q) => {
     if (slug === 'advisor' || slug === 'overview') return null;
-    const { cases, replies } = await load(sql);
+    const L = shared(() => load(sql));
     const founder = s.role === 'founder';
     if (slug === 'inbox') {
-      const pending = await sql<{ id: string; case_id: string; status: string; wait_reason: string | null; input: any }[]>`SELECT id, case_id, status, wait_reason, input FROM work_orders WHERE kind = 'support.reply' AND status IN ('queued','waiting','leased') ORDER BY created_at`;
-      return html`${assets('support', true)}<div class="stack-4">${await helpdesk(sql, s, q, `${BASE}?tab=inbox&`, cases, replies)}
-        ${section('Replies waiting to send', table(pending, [['Case', (p) => inspectLink(`/work/${p.case_id}`, p.case_id.slice(0, 8))], ['Template', (p) => humanize(String(p.input?.template ?? '').replace(/^support-/, ''))], ['State', (p) => html`${badge(p.status)} <span class="dim">${p.wait_reason ?? ''}</span>`]], 'No replies pending.'), 'Approved templates only')}${intake(s)}</div>`;
+      return html`${assets('support', true)}<div class="stack-4">${await safePanel('Help desk', async () => { const { cases, replies } = await L(); return helpdesk(sql, s, q, `${BASE}?tab=inbox&`, cases, replies); }, { id: 'cx-inbox' })}
+        ${await safePanel('Replies waiting to send', async () => { const pending = await sql<{ id: string; case_id: string; status: string; wait_reason: string | null; input: any }[]>`SELECT id, case_id, status, wait_reason, input FROM work_orders WHERE kind = 'support.reply' AND status IN ('queued','waiting','leased') ORDER BY created_at`;
+          return section('Replies waiting to send', table(pending, [['Case', (p) => inspectLink(`/work/${p.case_id}`, p.case_id.slice(0, 8))], ['Template', (p) => humanize(String(p.input?.template ?? '').replace(/^support-/, ''))], ['State', (p) => html`${badge(p.status)} <span class="dim">${p.wait_reason ?? ''}</span>`]], 'No replies pending.'), 'Approved templates only'); }, { id: 'cx-pending' })}${intake(s)}</div>`;
     }
     if (slug === 'tickets') {
+      return html`${assets('support')}${await safePanel('Tickets', async () => {
+      const { cases } = await L();
       const links = await sql<{ parent_case: string; child_case: string | null; to_dept: string; status: string }[]>`SELECT parent_case, child_case, to_dept, status FROM handoffs WHERE parent_case = ANY(${cases.map((c) => c.id)})`;
       const kidIds = links.map((l) => l.child_case).filter((x): x is string => !!x);
       const kids = new Map((await sql<{ id: string; title: string; status: string; sensitivity: string }[]>`SELECT id, title, status, sensitivity FROM cases WHERE id = ANY(${kidIds})`).map((k) => [k.id, k]));
       const rel = new Map((await sql<{ case_id: string; id: string; status: string; environment: string }[]>`SELECT DISTINCT ON (case_id) case_id, id, status, environment FROM releases WHERE case_id = ANY(${kidIds}) ORDER BY case_id, created_at DESC`).map((r) => [r.case_id, r]));
-      return html`${assets('support')}${section('Tickets', table(cases, [
+      return section('Tickets', table(cases, [
         ['Ticket', (c) => html`${inspectLink(`/work/${c.id}`, titleOf(c, founder))}<div class="dim">${topic(c)}</div>`],
         ['Lifecycle', (c) => html`${badge(c.status)} ${badge(c.severity)}`],
         ['Owner', (c) => html`<span class="cx-agent">${avatar(c.owner, 22)}${roleTitle(c.owner)}</span>`],
@@ -161,10 +168,10 @@ export const dept: DeptModule = {
         ['Engineering, release, outcome', (c) => { const l = links.filter((x) => x.parent_case === c.id); if (!l.length) return html`<span class="dim">Not handed off</span>`;
           return html`<ul class="cx-trail">${l.map((x) => { const k = x.child_case ? kids.get(x.child_case) : undefined; const r = k ? rel.get(k.id) : undefined;
             return html`<li>${humanize(x.to_dept)} ${badge(x.status)}${k ? html` ${inspectLink(`/work/${k.id}`, founder || k.sensitivity !== 'restricted' ? k.title : 'Restricted case')} ${badge(k.status)}` : ''}${r ? html` <a href="/releases">release ${humanize(r.environment)} ${badge(r.status)}</a>` : ''}</li>`; })}${typeof c.data?.outcome === 'string' && founder ? html`<li class="dim">${icon('check')}Outcome: ${c.data.outcome}</li>` : ''}</ul>`; }]],
-        'No tickets yet.'), 'Followable from customer to engineering, review, release and outcome')}`;
+        'No tickets yet.'), 'Followable from customer to engineering, review, release and outcome'); }, { id: 'cx-tickets' })}`;
     }
     if (slug === 'service-quality') {
-      const m = metrics(cases, replies);
+      const sq = async () => { const { cases, replies } = await L(); const m = metrics(cases, replies);
       const withDeadline = cases.filter((c) => c.deadline && c.closed_at);
       const met = withDeadline.filter((c) => +new Date(c.closed_at!) <= +new Date(c.deadline!)).length;
       const ack = cases.filter((c) => replies.has(c.id) && c.deadline);
@@ -176,15 +183,17 @@ export const dept: DeptModule = {
         ['Median resolution time', m.res.length ? dur(median(m.res)) : '—', 'Case opened to case closed', `${m.res.length} closed cases`],
         ['Closed before deadline', pct(met, withDeadline.length), 'Closed cases that closed on or before their deadline', `${met} of ${withDeadline.length} closed cases with a deadline`],
         ['Overdue now', m.late.length, 'Open cases past their deadline', `${m.open.length} open cases`]];
-      return html`${assets('support')}<div class="stack-4">${notice(q)}${section('Service quality', table(rows, [['Measure', (r) => html`<span class="strong">${r[0]}</span>`], ['Value', (r) => html`<span class="num">${r[1]}</span>`], ['Definition', (r) => r[2]], ['Denominator', (r) => r[3]]]), 'Computed from recorded cases and replies; a dash means nothing measured yet')}
-        ${await slaSection(sql, s)}${await csatSection(sql, s)}
+      return section('Service quality', table(rows, [['Measure', (r) => html`<span class="strong">${r[0]}</span>`], ['Value', (r) => html`<span class="num">${r[1]}</span>`], ['Definition', (r) => r[2]], ['Denominator', (r) => r[3]]]), 'Computed from recorded cases and replies; a dash means nothing measured yet'); };
+      return html`${assets('support')}<div class="stack-4">${notice(q)}${await safePanel('Service quality', sq, { id: 'cx-quality' })}
+        ${await safePanel('Ticket SLA by severity', () => slaSection(sql, s), { id: 'cx-sla' })}${await safePanel('Customer satisfaction', () => csatSection(sql, s), { id: 'cx-csat' })}
         ${section('Not measured', html`<ul class="cx-gaps"><li><strong>Reopen rate</strong> ${awaiting('Reopenings are not tracked as a separate event.')}</li><li><strong>Customer survey sending</strong> ${awaiting('Ratings are recorded by hand. Sending a survey link needs an outbound email sender with signed rating links.')}</li></ul>`)}</div>`;
     }
     if (slug === 'help-content') {
-      const kb = await sql<{ slug: string; title: string; kind: string; approved_by: string | null; checked_at: Date; review_days: number }[]>`SELECT DISTINCT ON (slug) slug, title, kind, approved_by, checked_at, review_days FROM knowledge WHERE kind IN ('article','template') AND status = 'approved' ORDER BY slug, version DESC`;
+      const kbQ = shared(() => sql<{ slug: string; title: string; kind: string; approved_by: string | null; checked_at: Date; review_days: number }[]>`SELECT DISTINCT ON (slug) slug, title, kind, approved_by, checked_at, review_days FROM knowledge WHERE kind IN ('article','template') AND status = 'approved' ORDER BY slug, version DESC`);
       const stale = (k: { checked_at: Date; review_days: number }) => Date.now() - +new Date(k.checked_at) > k.review_days * 86400000;
-      return html`${assets('support')}<div class="stack-4">${section('Approved customer-facing content', table(kb, [['Title', (k) => html`<a href="/knowledge" class="strong">${k.title}</a><div class="dim">${k.slug}</div>`], ['Type', (k) => humanize(k.kind)], ['Approved by', (k) => k.approved_by ?? '—'], ['Last checked', (k) => html`${time(k.checked_at)} ${stale(k) ? html`<span class="pill t-warn">Review due</span>` : ''}`]], 'No approved articles or templates.'), 'Only approved versions are shown; drafts and retired content are excluded')}
-        ${notice(q)}${await articleSection(sql, s, kb.map((k) => k.slug))}</div>`;
+      return html`${assets('support')}<div class="stack-4">${await safePanel('Approved customer-facing content', async () => { const kb = await kbQ();
+        return section('Approved customer-facing content', table(kb, [['Title', (k) => html`<a href="/knowledge" class="strong">${k.title}</a><div class="dim">${k.slug}</div>`], ['Type', (k) => humanize(k.kind)], ['Approved by', (k) => k.approved_by ?? '—'], ['Last checked', (k) => html`${time(k.checked_at)} ${stale(k) ? html`<span class="pill t-warn">Review due</span>` : ''}`]], 'No approved articles or templates.'), 'Only approved versions are shown; drafts and retired content are excluded'); }, { id: 'cx-content' })}
+        ${notice(q)}${await safePanel('Article performance', async () => articleSection(sql, s, (await kbQ()).map((k) => k.slug)), { id: 'cx-articles' })}</div>`;
     }
     return null;
   },

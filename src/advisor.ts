@@ -8,13 +8,12 @@
 import { plural } from './ui.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Sql } from './db.ts';
+import type { Sql, Tx } from './db.ts';
 import { audit, digest } from './db.ts';
 import { registerHandler, type Ctx } from './supervisor.ts';
 import { companySnapshot } from './departments.ts';
 import { repos } from './engineering.ts';
 import { DEPARTMENTS } from './org.ts';
-import { resume } from './queue.ts';
 
 export interface Command { op: 'pause' | 'resume' | 'retry' | 'task'; target: string; text?: string; effect: string }
 
@@ -137,18 +136,18 @@ export const commandExpired = (at: Date | string, now = new Date()) => now.getTi
 
 type Stored = Command & { digest: string; state: string; reason?: string };
 const previewOf = (c: Stored): Command => { const { digest: _d, state: _s, reason: _r, ...p } = c; return p as Command; };
-const workOrderMatches = (sql: Sql, prefix: string) => sql<{ id: string; status: string }[]>`SELECT id, status FROM work_orders WHERE id::text LIKE ${prefix.toLowerCase() + '%'} LIMIT 2`;
+const workOrderMatches = (sql: Tx, prefix: string, lock = false) => sql<{ id: string; status: string }[]>`SELECT id, status FROM work_orders WHERE id::text LIKE ${prefix.toLowerCase() + '%'} ${lock ? sql`FOR UPDATE` : sql``} LIMIT 2`;
 
-/** Re-checks the proposal against the current records. Returns why it no longer applies, or null. */
-async function staleReason(sql: Sql, c: Command): Promise<string | null> {
+/** Re-checks the proposal against the current records (locking the target rows). Returns why it no longer applies, or null. */
+async function staleReason(sql: Tx, c: Command): Promise<string | null> {
   if (c.op === 'pause' || c.op === 'resume') {
-    const [d] = await sql<{ paused: boolean }[]>`SELECT paused FROM departments WHERE id = ${c.target}`;
+    const [d] = await sql<{ paused: boolean }[]>`SELECT paused FROM departments WHERE id = ${c.target} FOR UPDATE`;
     if (!d) return `department ${c.target} no longer exists`;
     if (c.op === 'pause' && d.paused) return `${c.target} is already paused`;
     if (c.op === 'resume' && !d.paused) return `${c.target} is not paused`;
   }
   if (c.op === 'retry') {
-    const w = await workOrderMatches(sql, c.target);
+    const w = await workOrderMatches(sql, c.target, true);
     if (!w.length) return `no work order matches ${c.target}`;
     if (w.length > 1) return `${c.target} matches more than one work order`;
     if (!['failed', 'blocked', 'waiting'].includes(w[0]!.status)) return `work order ${c.target} is ${w[0]!.status}, which cannot be retried`;
@@ -156,67 +155,74 @@ async function staleReason(sql: Sql, c: Command): Promise<string | null> {
   return null;
 }
 
-/** Applies the command and returns the evidence read back from the records afterwards. Throws if the read-back disagrees. */
-async function execute(sql: Sql, c: Command, messageId: number | string, by: string): Promise<string> {
+/**
+ * Applies the command inside the caller's transaction (target already locked and revalidated). Evidence is the row the
+ * conditional mutation RETURNED with the expected before-state; null means it changed nothing.
+ */
+async function execute(tx: Tx, c: Command, messageId: number | string, by: string): Promise<string | null> {
   if (c.op === 'pause' || c.op === 'resume') {
-    await sql`UPDATE departments SET paused = ${c.op === 'pause'}, pause_reason = ${c.op === 'pause' ? `chat command by ${by}` : null} WHERE id = ${c.target}`;
-    const [d] = await sql<{ paused: boolean }[]>`SELECT paused FROM departments WHERE id = ${c.target}`;
-    if (d?.paused !== (c.op === 'pause')) throw new Error(`department ${c.target} did not change state`);
-    return `${c.target} is now ${d.paused ? 'paused' : 'running'}`;
+    const want = c.op === 'pause';
+    const [d] = await tx<{ paused: boolean }[]>`UPDATE departments SET paused = ${want}, pause_reason = ${want ? `chat command by ${by}` : null} WHERE id = ${c.target} AND paused = ${!want} RETURNING paused`;
+    return d && d.paused === want ? `${c.target} is now ${want ? 'paused' : 'running'}` : null;
   }
   if (c.op === 'retry') {
-    const [w] = await workOrderMatches(sql, c.target);
-    await resume(sql, w!.id, by);
-    const [after] = await sql<{ status: string }[]>`SELECT status FROM work_orders WHERE id = ${w!.id}`;
-    if (!['queued', 'leased', 'succeeded'].includes(after?.status ?? '')) throw new Error(`work order ${w!.id.slice(0, 8)} is ${after?.status ?? 'missing'} after requeue`);
-    return `work order ${w!.id.slice(0, 8)} is now ${after!.status}`;
+    const [w] = await workOrderMatches(tx, c.target, true);
+    const [after] = await tx<{ status: string }[]>`UPDATE work_orders SET status = 'queued', wait_reason = NULL, not_before = now(), updated_at = now()
+      WHERE id = ${w!.id} AND status IN ('waiting','blocked','failed') RETURNING status`;
+    if (!after) return null;
+    await audit(tx, { actor: by, action: 'work_order.resumed', result: 'ok', workOrderId: w!.id });
+    return `work order ${w!.id.slice(0, 8)} is now ${after.status}`;
   }
   const { openCase } = await import('./cases.ts');
-  const r = await sql.begin((tx) => openCase(tx, { kind: 'engineering', source: 'chat', sourceExternalId: `chat:${messageId}`, department: 'engineering', owner: 'eng.cto', title: c.text!.slice(0, 140), summary: c.text!,
-    data: { repo: 'studio', evidence: `Founder request via chat: ${c.text}`, acceptance: ['As described by the founder'], risk: 'low', source: 'department_request' }, event: 'engineering.request.accepted', actor: by }));
-  const [seen] = await sql<{ id: string }[]>`SELECT id FROM cases WHERE id = ${r.case.id}`;
-  if (!seen) throw new Error('the engineering case was not found after opening it');
-  return `case ${seen.id.slice(0, 8)} ${r.created ? 'opened' : 'already existed'}`;
+  const r = await openCase(tx, { kind: 'engineering', source: 'chat', sourceExternalId: `chat:${messageId}`, department: 'engineering', owner: 'eng.cto', title: c.text!.slice(0, 140), summary: c.text!,
+    data: { repo: 'studio', evidence: `Founder request via chat: ${c.text}`, acceptance: ['As described by the founder'], risk: 'low', source: 'department_request' }, event: 'engineering.request.accepted', actor: by });
+  return `case ${r.case.id.slice(0, 8)} ${r.created ? 'opened' : 'already existed'}`;
 }
 
-const say = (sql: Sql, department: string, body: string) => sql`INSERT INTO chat_messages (department, author, body) VALUES (${department}, 'system', ${body})`;
+const say = (sql: Tx, department: string, body: string) => sql`INSERT INTO chat_messages (department, author, body) VALUES (${department}, 'system', ${body})`;
 
 /**
  * Runs a confirmed command. Called from the dashboard with the founder's identity. Confirmation binds to the stored digest
- * (and to `expectedDigest` when the form supplied one), expires after COMMAND_TTL_MINUTES, is re-checked against current
- * state, and success is reported only with evidence read back from the records. Returns the final state or a refusal.
+ * (and to `expectedDigest` when the form supplied one), expires after COMMAND_TTL_MINUTES, and is re-checked against current
+ * state. Claim (row lock), target lock, revalidation and the conditional mutation share ONE transaction, and 'executed' is
+ * written only when that mutation RETURNED a row. Returns: executed | expired (also stale) | failed | 'no pending command' |
+ * 'command changed since preview'.
  */
 export async function runCommand(sql: Sql, messageId: string, by: string, expectedDigest?: string): Promise<string> {
-  const [m] = await sql<{ id: string; department: string; at: Date; command: Stored | null }[]>`SELECT id, department, at, command FROM chat_messages WHERE id = ${messageId}`;
-  if (!m?.command || m.command.state !== 'proposed') return 'no pending command';
-  const c = m.command;
-  const refuse = async (state: 'expired' | 'failed', reason: string, result: string) => {
-    await sql`UPDATE chat_messages SET command = command || ${sql.json({ state, reason } as never)} WHERE id = ${m.id} AND command->>'state' = 'proposed'`;
-    await audit(sql, { actor: by, action: `chat.command.${c.op}`, result, resource: c.target, detail: { reason, message: m.id } });
-    await say(sql, m.department, `Not run: ${reason}. Nothing was changed. Ask again for a fresh proposal.`);
-    return state === 'expired' ? 'expired' : 'failed';
-  };
-  if (digest(previewOf(c)) !== c.digest) return 'command changed since preview';
-  if (expectedDigest && expectedDigest !== c.digest) return 'command changed since preview';
-  if (commandExpired(m.at)) return refuse('expired', `this proposal was made more than ${COMMAND_TTL_MINUTES} minutes ago`, 'expired');
-  const stale = await staleReason(sql, previewOf(c));
-  if (stale) return refuse('expired', `the proposal is stale: ${stale}`, 'refused');
-  // One confirmation wins: only the request that moves proposed -> running may execute.
-  const [claimed] = await sql`UPDATE chat_messages SET command = command || '{"state":"running"}' WHERE id = ${m.id} AND command->>'state' = 'proposed' RETURNING id`;
-  if (!claimed) return 'no pending command';
-  let evidence: string;
-  try { evidence = await execute(sql, previewOf(c), m.id, by); }
-  catch (e) {
-    const reason = (e as Error).message.slice(0, 300);
-    await sql`UPDATE chat_messages SET command = command || ${sql.json({ state: 'failed', reason } as never)} WHERE id = ${m.id}`;
-    await audit(sql, { actor: by, action: `chat.command.${c.op}`, result: 'failed', resource: c.target, detail: { reason, message: m.id } });
-    await say(sql, m.department, `Failed: ${c.effect} It did not complete: ${reason}.`);
+  let failure: { c: Stored; department: string; reason: string } | null = null;
+  return sql.begin(async (tx) => {
+    // The row lock is the claim: a concurrent confirmation waits here, then sees a non-proposed state.
+    const [m] = await tx<{ id: string; department: string; at: Date; command: Stored | null }[]>`SELECT id, department, at, command FROM chat_messages WHERE id = ${messageId} FOR UPDATE`;
+    if (!m?.command || m.command.state !== 'proposed') return 'no pending command';
+    const c = m.command;
+    const finish = async (state: 'expired' | 'failed', reason: string, result: string) => {
+      await tx`UPDATE chat_messages SET command = command || ${tx.json({ state, reason } as never)} WHERE id = ${m.id}`;
+      await audit(tx, { actor: by, action: `chat.command.${c.op}`, result, resource: c.target, detail: { reason, message: m.id } });
+      await say(tx, m.department, `Not run: ${reason}. Nothing was changed. Ask again for a fresh proposal.`);
+      return state === 'expired' ? 'expired' : 'failed';
+    };
+    if (digest(previewOf(c)) !== c.digest) return 'command changed since preview';
+    if (expectedDigest && expectedDigest !== c.digest) return 'command changed since preview';
+    if (commandExpired(m.at)) return finish('expired', `this proposal was made more than ${COMMAND_TTL_MINUTES} minutes ago`, 'expired');
+    const stale = await staleReason(tx, previewOf(c));
+    if (stale) return finish('expired', `the proposal is stale: ${stale}`, 'refused');
+    let evidence: string | null;
+    try { evidence = await execute(tx, previewOf(c), m.id, by); }
+    catch (e) { failure = { c, department: m.department, reason: (e as Error).message.slice(0, 300) }; throw e; }
+    if (!evidence) return finish('failed', 'the target was already changed by someone else', 'failed');
+    await tx`UPDATE chat_messages SET command = command || ${tx.json({ state: 'executed', evidence } as never)} WHERE id = ${m.id}`;
+    await audit(tx, { actor: by, action: `chat.command.${c.op}`, result: 'ok', resource: c.target, detail: { evidence, message: m.id } });
+    await say(tx, m.department, `Done: ${c.effect} Evidence: ${evidence}.`);
+    return 'executed';
+  }).catch(async (e) => {
+    if (!failure) throw e;
+    // The mutation threw and rolled back; record the failure outside the rolled-back transaction.
+    const { c, department, reason } = failure as { c: Stored; department: string; reason: string };
+    await sql`UPDATE chat_messages SET command = command || ${sql.json({ state: 'failed', reason } as never)} WHERE id = ${messageId} AND command->>'state' = 'proposed'`;
+    await audit(sql, { actor: by, action: `chat.command.${c.op}`, result: 'failed', resource: c.target, detail: { reason, message: messageId } });
+    await say(sql, department, `Failed: ${c.effect} It did not complete: ${reason}.`);
     return 'failed';
-  }
-  await sql`UPDATE chat_messages SET command = command || ${sql.json({ state: 'executed', evidence } as never)} WHERE id = ${m.id}`;
-  await audit(sql, { actor: by, action: `chat.command.${c.op}`, result: 'ok', resource: c.target, detail: { evidence, message: m.id } });
-  await say(sql, m.department, `Done: ${c.effect} Evidence: ${evidence}.`);
-  return 'executed';
+  });
 }
 
 export function registerAdvisor() {

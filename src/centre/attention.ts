@@ -69,7 +69,7 @@ export async function approvalItems(sql: Sql, s: Session): Promise<Item[]> {
     meta: html`Policy · ${scopeLabel('policy_activation')} · proposed ${time(p.created_at)}`,
     lifecycle: html`<p class="dim"><span class="pill t-warn">${scopeLabel('policy_activation')}</span></p>`,
     happened: html`<p>${p.rationale || 'No rationale recorded.'}</p><p class="dim">Autonomy: ${humanize(p.autonomy)} · applies to ${p.departments.map((d) => d === '*' ? 'every department' : deptName(d)).join(', ')} · ${plural(p.tools.length, 'tool')}.</p>`,
-    matters: 'Approving lets matching routine work run without a decision each time. This is standing permission, not a one-time approval.', act: 'The policy becomes active immediately and is audited. There is no retire button yet; a new version supersedes it (open the policy record to review).', wait: 'Matching work keeps asking for individual approvals, which may repeat.',
+    matters: 'Approving lets matching routine work run without a decision each time. This is standing permission, not a one-time approval.', act: 'The policy becomes active immediately and is audited. You can retire it later from the policy record, or a new version supersedes it.', wait: 'Matching work keeps asking for individual approvals, which may repeat.',
     evidence: html`<p class="tags">${p.tools.map((t) => html`<code class="tag">${t}</code>`)}</p>`, expires: null, record: `/policies/${p.id}/simulate`,
     actions: html`<div class="ctr-actions"><a class="btn btn-ghost" href="/policies/${p.id}/simulate">Simulate against recent calls</a>${form(s, `/policies/${p.id}/activate`, '', 'Approve standing policy', 'primary', { confirm: `Approve the standing policy ${p.name}? Matching routine work then runs without asking again.` })}</div>`,
   });
@@ -139,14 +139,15 @@ export async function decisionItems(sql: Sql, s?: Session): Promise<Item[]> {
     const x = exec.get(d.id)!;
     const L = lifecycleOf(d, x);
     const bad = L.stage === 'failed' || L.stage === 'unverified' || L.stage === 'cancelled';
-    const score = bad ? 90 : L.lapse?.state === 'lapsed' ? 65 : L.stage === 'running' ? 60 : L.stage === 'queued' || L.stage === 'waiting' ? 50 : d.status === 'expired' ? 30 : 10;
-    const why = L.stage === 'failed' ? 'You approved it but the work did not finish; it needs a follow-up.' : L.stage === 'unverified' ? 'Marked done without completion evidence, so it is not treated as complete.' : L.stage === 'cancelled' ? 'Approved, but the work order was cancelled; the action did not run.' : L.stage === 'running' ? 'Approved and executing now.' : L.lapse?.state === 'lapsed' ? 'Approved, but the authorisation window has passed before the work ran.' : L.stage === 'queued' || L.stage === 'waiting' ? 'Approved, waiting for a worker to execute it.' : d.status === 'expired' ? 'Expired unanswered; the work may still be waiting.' : 'Closed; kept for the record.';
+    const unexec = L.stage === 'authorised_unverified';
+    const score = bad ? 90 : unexec ? 55 : L.lapse?.state === 'lapsed' ? 65 : L.stage === 'running' ? 60 : L.stage === 'queued' || L.stage === 'waiting' ? 50 : d.status === 'expired' ? 30 : 10;
+    const why = L.stage === 'failed' ? 'You approved it but the work did not finish; it needs a follow-up.' : L.stage === 'unverified' ? 'Marked done without completion evidence, so it is not treated as complete.' : unexec ? 'Authorised, execution unverified: nothing records this action being carried out.' : L.stage === 'cancelled' ? 'Approved, but the work order was cancelled; the action did not run.' : L.stage === 'running' ? 'Approved and executing now.' : L.lapse?.state === 'lapsed' ? 'Approved, but the authorisation window has passed before the work ran.' : L.stage === 'queued' || L.stage === 'waiting' ? 'Approved, waiting for a worker to execute it.' : d.status === 'expired' ? 'Expired unanswered; the work may still be waiting.' : 'Closed; kept for the record.';
     return {
-      id: d.id, title: d.title, score, why, status: badge(bad ? 'failed' : d.status), dept: knownDept(d.wo_dept ?? d.case_dept ?? deptOfRole(d.requested_by)), role: d.requested_by,
+      id: d.id, title: d.title, score, why, status: unexec ? html`<span class="pill t-warn">Authorised, execution unverified</span>` : badge(bad ? 'failed' : d.status), dept: knownDept(d.wo_dept ?? d.case_dept ?? deptOfRole(d.requested_by)), role: d.requested_by,
       meta: html`${humanize(d.kind)} · ${scopeLabel(d.kind)} · ${d.status} ${time(d.decided_at ?? d.created_at)}`, lifecycle: lifecycleView(s ?? null, d, x),
       happened: html`<p>${d.title}</p>`, matters: d.impact,
-      act: L.stage === 'failed' ? 'Retry the work order (button below), or ask the department advisor what to change.' : L.stage === 'unverified' ? 'Check the work order and audit trail before relying on this.' : 'Nothing further to do.',
-      wait: bad ? 'The approved action stays undone.' : L.lapse ? 'If it does not run before the window closes, the agent must request approval again.' : 'No consequence; this decision is closed.',
+      act: L.stage === 'failed' ? 'Retry the work order (button below), or ask the department advisor what to change.' : L.stage === 'unverified' || unexec ? 'Check the work order and audit trail before relying on this.' : 'Nothing further to do.',
+      wait: bad ? 'The approved action stays undone.' : unexec ? 'Nothing confirms it happened; verify the effect yourself.' : L.lapse ? 'If it does not run before the window closes, the agent must request approval again.' : 'No consequence; this decision is closed.',
       evidence: html`<details class="source"><summary>${icon('chevronRight')}Exact action and evidence</summary><p>${idChip(d.id)}</p>${json({ action: d.proposed_action, evidence: d.evidence })}</details>`,
       expires: null, record: d.case_id ? `/work/${d.case_id}` : `/decisions#${d.id}`, actions: '',
     };

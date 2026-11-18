@@ -20,7 +20,7 @@ Links each UI capability to its contract, the backend gap, an acceptance test id
 | G-DRW-1 | Drawer for agents, decisions, integrations, services, obligations, chart anomalies; wide mode; chart-selection carry-over | `drawer.record` | Five tabs built for cases; decision, department, policy and chart records landing in `src/records.ts` (unverified); agent, integration, service, obligation records and wide mode not built; chart selection not yet carried by dept charts | F4, F11 | in progress (drawer/shell agent) |
 | G-CNV-1 | Per-record conversation threads | `conversation.thread` | Threads are per department (`chat_messages.department`); no record key | F4 | todo |
 | G-APR-1 | Show execution stage of an approved decision | `approvals.execution` | Approvals screen stops at "approved"; work-order status and audit evidence not shown | F9 | todo |
-| G-APR-2 | Revoke a standing policy; label one-time vs standing | `approvals.decision` | No revoke endpoint; policies are superseded by versions | F9 | todo |
+| G-APR-2 | Revoke a standing policy; label one-time vs standing | `approvals.decision` | Retire route added (migration-free); needs lead verification | F9 | done-unverified |
 | G-AUD-1 | Audit date range, pagination beyond 300 | `audit.list` | 300-row cap, no date filter | F12 | todo |
 | G-LNK-1 | Explicit review step in ticket-to-release chain | `record.ref` | Review is visible only as case events | F7 | todo |
 | G-LNK-2 | Obligation to policy to implementation evidence edges | `record.ref` | Evidence is free text on `obligations`; no typed edge | F2, F12 | todo |

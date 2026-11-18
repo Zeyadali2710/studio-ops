@@ -8,7 +8,9 @@ import type { Sql } from './db.ts';
 import type { Session } from './auth.ts';
 import { canOpen } from './auth.ts';
 import { DEPARTMENTS, ROLES } from './org.ts';
-import { lifecycleView, loadExecutions, approvalsCss } from './approvals.ts';
+import { slug, tabsOf } from './nav.ts';
+import { DOC_VISIBLE } from './svc/compliance.ts';
+import { lifecycleView, loadExecutions, approvalsCss, retireButton } from './approvals.ts';
 import {
   html, raw, icon, avatar, badge, humanize, time, idChip, callout, table, emptyState, section, plural, inspectLink, short, roleTitle, deptName, form, kpi, stats, sourceRecord, money,
   type Raw, type LayoutOpts,
@@ -125,7 +127,7 @@ export async function policyRecord(sql: Sql, s: Session, id: string): Promise<Re
   const applies = p.departments.map((d) => d === '*' ? 'every department' : deptName(d)).join(', ');
   const summary = html`<p class="summary">${p.rationale || 'No rationale recorded.'}</p>
     <dl class="facts"><div><dt>Status</dt><dd>${badge(p.status)}${p.approved_by ? html` approved by ${p.approved_by}` : ''} ${time(p.effective_from)}</dd></div><div><dt>Autonomy</dt><dd>${humanize(p.autonomy)}</dd></div><div><dt>Applies to</dt><dd>${applies}</dd></div><div><dt>Environments</dt><dd>${p.environments.join(', ')}</dd></div></dl>
-    <div class="action-row"><a class="btn btn-ghost" href="/policies/${p.id}/simulate">Simulate against recent calls</a>${p.status === 'proposed' && founder ? form(s, `/policies/${p.id}/activate`, '', 'Approve policy', 'primary', { confirm: `Approve the standing policy ${p.name}? Matching routine work then runs without asking again.` }) : ''}</div>`;
+    <div class="action-row"><a class="btn btn-ghost" href="/policies/${p.id}/simulate">Simulate against recent calls</a>${p.status === 'proposed' && founder ? form(s, `/policies/${p.id}/activate`, '', 'Approve policy', 'primary', { confirm: `Approve the standing policy ${p.name}? Matching routine work then runs without asking again.` }) : ''}${retireButton(s, p)}</div>`;
   const evidence = html`${section('Required evidence', p.required_evidence.length ? html`<ul class="plain">${p.required_evidence.map((e) => html`<li>${e}</li>`)}</ul>` : emptyState('No evidence is required by this policy.'))}${section('Tools and limits', html`<p class="tags">${p.tools.map((t) => html`<code class="tag">${t}</code>`)}${Object.entries(p.limits ?? {}).map(([k, v]) => html`<code class="tag">${k}: ${String(v)}</code>`)}</p>`)}`;
   const technical = section('Technical details', html`<dl class="facts"><div><dt>Policy id</dt><dd>${idChip(p.id)}</dd></div><div><dt>Version</dt><dd>${p.version}</dd></div><div><dt>Owner</dt><dd>${p.owner}</dd></div></dl>${sourceRecord({ resource_scope: p.resource_scope, escalation: p.escalation }, 'Scope and escalation')}`);
   return { title: p.name.replace(/[._-]+/g, ' '), subtitle: html`${badge(p.status)} <span>Version ${p.version} · ${humanize(p.autonomy)}</span>`, crumbs: [['Settings', '/settings'], ['Policies', '/settings?tab=policies']],
@@ -141,6 +143,7 @@ export const CHART_SERIES: Record<string, SeriesDef> = {
   'cases-closed': { label: 'Cases closed', unit: 'count', source: 'Cases by closed date' },
   decisions: { label: 'Decisions requested', unit: 'count', source: 'Founder decisions by created date' },
   'finance-exceptions': { label: 'Finance exceptions', unit: 'count', source: 'Cases of kind finance_exception by created date' },
+  cash: { label: 'Bank cash movements', unit: 'money', source: 'Imported bank lines (fin_lines, source bank) and statement balances (bank_balances); forecasts are not rebuilt here' },
 };
 const isDate = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v));
 /** Chart records carry series, period and filters in the URL; the figure is rebuilt from rows, never from the chart's own numbers. */
@@ -152,14 +155,21 @@ export async function chartRecord(sql: Sql, s: Session, q: Record<string, string
   if (span < 0 || span > 366) return null;
   const dept = q.dept && DEPARTMENTS.some((d) => d.id === q.dept) ? q.dept : null;
   if (q.dept && !dept) return null;
+  if (q.series === 'cash' && s.role !== 'founder' && s.role !== 'accountant') return null;
   type CaseRow = { id: string; title: string; status: string; kind: string; sensitivity: string; department: string; at: Date };
   type RunRow = { id: string; role: string; model: string | null; outcome: string | null; cost_cents: number; started_at: Date; case_id: string | null };
   let total = 0; let runCount = 0; let rows: CaseRow[] = []; let runRows: RunRow[] = []; let decRows: { id: string; title: string; status: string; created_at: Date }[] = [];
+  let cashRows: { d: string; kind: string; ref: string; c: string }[] = []; let balRows: { as_of: string; account_label: string; c: string; verified: boolean }[] = [];
   const day = (col: string) => sql`(${sql(col)} AT TIME ZONE 'Australia/Sydney')::date`;
   if (q.series === 'spend') {
     const [t] = await sql<{ c: number; n: number }[]>`SELECT COALESCE(sum(r.cost_cents),0)::int c, count(*)::int n FROM runs r JOIN work_orders w ON w.id = r.work_order_id WHERE ${day('r.started_at')} BETWEEN ${from} AND ${to} AND (${dept}::text IS NULL OR w.department = ${dept})`;
     total = t!.c; runCount = t!.n;
     runRows = await sql<RunRow[]>`SELECT r.id, w.role, r.model, r.outcome, r.cost_cents, r.started_at, w.case_id FROM runs r JOIN work_orders w ON w.id = r.work_order_id WHERE ${day('r.started_at')} BETWEEN ${from} AND ${to} AND (${dept}::text IS NULL OR w.department = ${dept}) ORDER BY r.cost_cents DESC LIMIT 25`;
+  } else if (q.series === 'cash') {
+    const [t] = await sql<{ c: string; n: number }[]>`SELECT COALESCE(sum(amount_cents),0)::text c, count(*)::int n FROM fin_lines WHERE source = 'bank' AND occurred_on BETWEEN ${from} AND ${to}`;
+    total = Number(t!.c); runCount = t!.n;
+    cashRows = await sql<typeof cashRows>`SELECT occurred_on::text d, kind, ref, amount_cents::text c FROM fin_lines WHERE source = 'bank' AND occurred_on BETWEEN ${from} AND ${to} ORDER BY occurred_on DESC, id DESC LIMIT 25`;
+    balRows = await sql<typeof balRows>`SELECT as_of::text, account_label, amount_cents::text c, verified FROM bank_balances WHERE as_of BETWEEN ${from} AND ${to} ORDER BY as_of DESC LIMIT 10`;
   } else if (q.series === 'decisions') {
     decRows = await sql<typeof decRows>`SELECT id, title, status, created_at FROM decisions WHERE ${day('created_at')} BETWEEN ${from} AND ${to} ORDER BY created_at DESC LIMIT 50`;
     total = decRows.length;
@@ -171,14 +181,16 @@ export async function chartRecord(sql: Sql, s: Session, q: Record<string, string
     const [t] = await sql<{ n: number }[]>`SELECT count(*)::int n FROM cases WHERE ${day(col)} BETWEEN ${from} AND ${to} AND (${dept}::text IS NULL OR department = ${dept}) ${kindFilter} ${closedOnly}`;
     total = t!.n;
   }
-  const counted = q.series === 'spend' ? runCount : total;
+  const counted = q.series === 'spend' || q.series === 'cash' ? runCount : total;
   const period = from === to ? from : `${from} to ${to}`;
-  const shown = q.series === 'spend' ? runRows.length : q.series === 'decisions' ? decRows.length : rows.length;
+  const shown = q.series === 'cash' ? cashRows.length : q.series === 'spend' ? runRows.length : q.series === 'decisions' ? decRows.length : rows.length;
   const figure = def.unit === 'money' ? money(total) : String(total);
   const filters = `${dept ? deptName(dept) : 'All departments'} · ${period}`;
   const summary = html`${stats(kpi(def.label, figure, filters))}
-    ${total === 0 ? callout(html`<p>Nothing recorded for this period and filter. Nothing is estimated.</p>`, 'info', 'info') : callout(html`<p><strong>${figure}</strong> ${def.unit === 'money' ? 'of model spend' : def.label.toLowerCase()} for ${filters}, rebuilt from ${shown < counted ? 'the underlying records' : plural(shown, 'record')} below.</p>`, 'info', 'chart')}`;
-  const list = q.series === 'spend'
+    ${total === 0 ? callout(html`<p>Nothing recorded for this period and filter. Nothing is estimated.</p>`, 'info', 'info') : callout(html`<p><strong>${figure}</strong> ${q.series === 'cash' ? 'net bank movement' : def.unit === 'money' ? 'of model spend' : def.label.toLowerCase()} for ${filters}, rebuilt from ${shown < counted ? 'the underlying records' : plural(shown, 'record')} below.</p>`, 'info', 'chart')}`;
+  const list = q.series === 'cash'
+    ? html`${table(cashRows, [['Date', (r) => r.d], ['Type', (r) => humanize(r.kind)], ['Reference', (r) => html`<code>${r.ref}</code>`], ['Amount', (r) => money(Number(r.c))]], 'No bank lines in this period.')}${balRows.length ? html`<p class="hint">Statement balances recorded in this period</p>${table(balRows, [['As of', (r) => r.as_of], ['Account', (r) => r.account_label], ['Balance', (r) => money(Number(r.c))], ['State', (r) => r.verified ? badge('verified') : badge('unverified')]], '')}` : ''}`
+    : q.series === 'spend'
     ? table(runRows, [['Run', (r) => html`${roleTitle(r.role)} <span class="dim">${r.model ?? 'rules'}</span>`], ['Outcome', (r) => badge(r.outcome ?? 'running')], ['Cost', (r) => money(r.cost_cents)], ['When', (r) => time(r.started_at)], ['Case', (r) => r.case_id && canOpen(s.role, '/work/x') ? inspectLink(`/work/${r.case_id}`, short(r.case_id)) : '']], 'No runs in this period.')
     : q.series === 'decisions' ? table(decRows, [['Decision', (d) => inspectLink(`/decisions/${d.id}`, d.title)], ['Status', (d) => badge(d.status)], ['Asked', (d) => time(d.created_at)]], 'No decisions in this period.')
       : table(rows, [['Case', (c) => caseRef(s, c)], ['Department', (c) => deptName(c.department)], ['Status', (c) => badge(c.status)], ['When', (c) => time(c.at)]], 'No cases in this period.');
@@ -221,23 +233,128 @@ export async function attentionItems(sql: Sql, s: Session): Promise<{ total: num
 // ---------------------------------------------------------------- command-menu search
 
 export type SearchHit = { label: string; href: string; group: string; hint?: string };
-/**
- * Command-menu results. Every hit is filtered by whether the role may open its path, restricted cases are invisible to
- * roles other than the founder (not even a masked row, so counts and existence do not leak), and queries are bound parameters.
- */
-export async function searchAll(sql: Sql, s: Session, q: string): Promise<SearchHit[]> {
-  const term = q.trim().slice(0, 80); const like = `%${term.replace(/[\\%_]/g, '\\$&')}%`; const founder = s.role === 'founder';
-  const hits: SearchHit[] = [];
-  const pending = await sql<{ id: string; title: string }[]>`SELECT id, title FROM decisions WHERE status = 'pending' AND (${term} = '' OR title ILIKE ${like}) ORDER BY created_at DESC LIMIT 5`;
-  hits.push(...pending.map((d) => ({ label: d.title, href: `/decisions/${d.id}`, group: 'Decisions waiting' })));
-  if (term.length >= 2) {
-    const cases = await sql<{ id: string; title: string; status: string; department: string }[]>`SELECT id, title, status, department FROM cases WHERE (title ILIKE ${like} OR id::text LIKE ${term.toLowerCase().replace(/[\\%_]/g, '') + '%'}) AND (${founder} OR sensitivity <> 'restricted') ORDER BY closed_at NULLS FIRST, created_at DESC LIMIT 8`;
-    hits.push(...cases.map((c) => ({ label: c.title, href: `/work/${c.id}`, group: 'Cases', hint: `${deptName(c.department)} · ${humanize(c.status)}` })));
-    const past = await sql<{ id: string; title: string; status: string }[]>`SELECT id, title, status FROM decisions WHERE status <> 'pending' AND title ILIKE ${like} ORDER BY created_at DESC LIMIT 4`;
-    hits.push(...past.map((d) => ({ label: d.title, href: `/decisions/${d.id}`, group: 'Decisions', hint: humanize(d.status) })));
-    const pols = await sql<{ id: string; name: string; status: string }[]>`SELECT id, name, status FROM policies WHERE name ILIKE ${like} ORDER BY name LIMIT 4`;
-    hits.push(...pols.map((p) => ({ label: p.name, href: `/records/policy/${p.id}`, group: 'Policies', hint: humanize(p.status) })));
-    hits.push(...DEPARTMENTS.filter((d) => d.name.toLowerCase().includes(term.toLowerCase())).map((d) => ({ label: `${d.name} department record`, href: `/records/department/${d.id}`, group: 'Department records' })));
+export type SearchItem = { label: string; href: string; hint: string };
+export type SearchGroup = { label: string; items: SearchItem[] };
+
+/** Sydney calendar day (YYYY-MM-DD) plus whole-day offset; done in UTC on the date parts so DST never shifts it. */
+export const sydneyDay = (offset = 0, now = new Date()): string => {
+  const [y, m, d] = new Intl.DateTimeFormat('en-CA', { timeZone: 'Australia/Sydney' }).format(now).split('-').map(Number) as [number, number, number];
+  return new Date(Date.UTC(y, m - 1, d + offset)).toISOString().slice(0, 10);
+};
+/** Day words in a phrase to a Sydney date range. No day word means the last 7 days. */
+export function sydneyRange(phrase: string, now = new Date()): { from: string; to: string; label: string } {
+  const p = phrase.toLowerCase(); const today = sydneyDay(0, now);
+  const dow = (new Date(`${today}T00:00:00Z`).getUTCDay() + 6) % 7; // Monday = 0
+  if (/\byesterday\b/.test(p)) { const d = sydneyDay(-1, now); return { from: d, to: d, label: 'yesterday' }; }
+  if (/\btoday\b/.test(p)) return { from: today, to: today, label: 'today' };
+  if (/\blast week\b/.test(p)) return { from: sydneyDay(-dow - 7, now), to: sydneyDay(-dow - 1, now), label: 'last week' };
+  if (/\bthis week\b/.test(p)) return { from: sydneyDay(-dow, now), to: today, label: 'this week' };
+  if (/\bthis month\b/.test(p)) return { from: `${today.slice(0, 8)}01`, to: today, label: 'this month' };
+  return { from: sydneyDay(-6, now), to: today, label: 'the last 7 days' };
+}
+
+const STOP = new Set('the and for are was were why how what when where who which did does done show shows tell about with from that this have has had you our out its can any all get got now please find look give list there their them they than then into over per let may might should would could will not but yet too very just also been being off her him his she your mine more most some such only own same few other each both between through during before after above below again further once here whom while'.split(' '));
+const DEPT_ALIAS: [RegExp, string][] = [[/\b(engineer\w*|developers?)\b/, 'engineering'], [/\b(executive|ceo)\b/, 'executive'], [/\b(reliab\w*|sre)\b/, 'reliability'], [/\bsecurity\b/, 'security'], [/\b(customer experience|cx|support)\b/, 'support'], [/\bcomplaints?\b/, 'complaints'], [/\b(finance|accounting)\b/, 'finance'], [/\b(legal|compliance)\b/, 'compliance'], [/\b(marketing|growth)\b/, 'growth'], [/\b(sales|partnerships?)\b/, 'sales'], [/\b(product|design)\b/, 'product'], [/\b(knowledge|quality)\b/, 'knowledge']];
+const tabHref = (dept: string, tab: string) => `/departments/${dept}?tab=${slug(tab)}`;
+const deptIn = (p: string) => DEPT_ALIAS.find(([re]) => re.test(p))?.[1];
+
+/** Ordinary-language phrases to "Suggested" links. Plain keyword rules: no model call, the same input always gives the same links. */
+export function searchIntents(phrase: string, now = new Date()): SearchItem[] {
+  const p = phrase.toLowerCase(); const out: SearchItem[] = []; const dept = deptIn(p);
+  const add = (label: string, href: string, opens: string) => out.push({ label, href, hint: `Opens ${opens}` });
+  if (/\b(spen[dt]|spending|costs?)\b/.test(p)) {
+    const r = sydneyRange(p, now); const period = r.from === r.to ? r.from : `${r.from} to ${r.to}`;
+    add(`Model spend ${r.label}`, `/records/chart?series=spend&from=${r.from}&to=${r.to}${dept ? `&dept=${dept}` : ''}`, `the spend chart record for ${period} (Sydney days)${dept ? `, ${deptName(dept)} only` : ''}`);
   }
-  return hits.filter((h) => canOpen(s.role, h.href.split(/[?#]/)[0]!));
+  if (/\b(agents?|workers?|employees?|workforce|working on|working now)\b/.test(p)) {
+    if (dept) add(`Ask the ${deptName(dept)} advisor what its agents are doing`, tabHref(dept, 'Advisor'), `the ${deptName(dept)} advisor tab`);
+    add('AI Workforce: live activity', '/workforce?tab=live-activity', 'what every agent is working on right now');
+  }
+  if (/\b(launch\w*|delay\w*|late|slipp\w*|roadmap|behind schedule)\b/.test(p)) {
+    add('Engineering roadmap', tabHref('engineering', 'Roadmap'), 'the Engineering roadmap tab');
+    add('Executive objectives', tabHref('executive', 'Objectives'), 'the Executive objectives tab');
+  }
+  if (/\b(blocked|stuck|waiting on)\b/.test(p)) { add('Needs attention', '/attention', 'the list of blocked work and open decisions'); add('AI Workforce: live activity', '/workforce?tab=live-activity', 'what each agent is working on, including blocked tasks'); }
+  if (/\b(incidents?|outage|down ?time|went down)\b/.test(p)) { add('Incidents', '/incidents', 'the incident list'); add('Reliability: incidents', tabHref('reliability', 'Incidents'), 'the Reliability incidents tab'); }
+  if (/\b(approv\w*|decisions?|decide)\b/.test(p)) { add('Decisions waiting', '/attention?tab=decisions', 'the decisions waiting for you'); add('Executive decisions', tabHref('executive', 'Decisions'), 'the Executive decisions tab'); }
+  if (/\bcomplain\w*\b/.test(p)) add('Complaints: active cases', tabHref('complaints', 'Active Cases'), 'the open complaint cases');
+  if (/\b(customers?|refunds?|tickets?)\b/.test(p)) add('Customer experience: tickets', tabHref('support', 'Tickets'), 'the customer ticket list');
+  if (/\brefunds?\b/.test(p)) add('Complaints: resolutions', tabHref('complaints', 'Resolutions'), 'how complaints and refunds were resolved');
+  if (/\b(cash|runway|burn)\b/.test(p)) { add('Finance: cash flow', tabHref('finance', 'Cash Flow'), 'the cash flow and runway view'); add('Finance', '/finance', 'the finance page'); }
+  if (/\breleases?\b/.test(p)) { add('Engineering releases', tabHref('engineering', 'Releases'), 'the Engineering releases tab'); add('Releases', '/releases', 'the release list'); }
+  if (/\b(security|vulnerab\w*|breach)\b/.test(p)) add('Security: findings', tabHref('security', 'Findings'), 'the Security findings tab');
+  if (/\b(policy|policies)\b/.test(p)) { add('Legal and compliance: policies', tabHref('compliance', 'Policies'), 'the policies tab'); add('Compliance', '/compliance', 'the compliance page'); }
+  return out.filter((v, i) => out.findIndex((o) => o.href === v.href) === i);
+}
+
+const PAGES: [string, string][] = [['Overview', '/overview'], ['Work', '/work'], ['Conversations', '/conversations'], ['AI Workforce', '/workforce'], ['Engineering', '/engineering'], ['Releases', '/releases'], ['Incidents', '/incidents'], ['Support', '/support'], ['Finance', '/finance'], ['Compliance', '/compliance'], ['Knowledge', '/knowledge'], ['Audit', '/audit']];
+
+/**
+ * Command-menu results in labelled groups, top 5 each. Every query is a bound parameter. A group's queries only run when the
+ * role may open that group's pages, restricted cases are excluded in SQL for non-founders (no title, no count), and every
+ * href is checked against ACCESS at the end. Nothing is logged.
+ */
+export async function searchGrouped(sql: Sql, s: Session, q: string, now = new Date()): Promise<SearchGroup[]> {
+  const term = q.trim().slice(0, 80); const founder = s.role === 'founder'; const ok = (path: string) => canOpen(s.role, path);
+  const groups: SearchGroup[] = [];
+  const push = (label: string, items: SearchItem[]) => { const keep = items.filter((i) => ok(i.href.split(/[?#]/)[0]!)).slice(0, 5); if (keep.length) groups.push({ label, items: keep }); };
+  if (ok('/decisions/x')) {
+    const pending = await sql<{ id: string; title: string }[]>`SELECT id, title FROM decisions WHERE status = 'pending' AND (${term} = '' OR title ILIKE ${'%' + term.replace(/[\\%_]/g, '\\$&') + '%'}) ORDER BY created_at DESC LIMIT 5`;
+    push('Decisions waiting', pending.map((d) => ({ label: d.title, href: `/decisions/${d.id}`, hint: 'Decision waiting for you' })));
+  }
+  if (term.length < 2) return groups;
+  groups.unshift(...(() => { const g: SearchGroup[] = []; const keep = searchIntents(term, now).filter((i) => ok(i.href.split(/[?#]/)[0]!)); if (keep.length) g.push({ label: 'Suggested', items: keep.slice(0, 5) }); return g; })());
+  const words = [...new Set((term.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((w) => w.length >= 3 && !STOP.has(w)).map((w) => (w.length > 5 ? w.replace(/(ing|ed|es|s)$/, '') : w)))].slice(0, 6);
+  const pats = (words.length ? words : [term.toLowerCase().replace(/[^a-z0-9 ]/g, '')]).map((w) => `%${w}%`);
+  const sc = (col: string) => sql`(SELECT count(*)::int FROM unnest(${pats}::text[]) AS p(x) WHERE ${sql(col)} ILIKE p.x)`;
+  const idPrefix = /^[0-9a-f-]{6,}$/i.test(term) ? term.toLowerCase() + '%' : null;
+  type C = { id: string; title: string; status: string; department: string; kind: string };
+  const ISSUE_KINDS = ['incident', 'finance_exception', 'security'];
+  const cases = async (inKinds: boolean) => ok('/work/x') ? sql<C[]>`SELECT id, title, status, department, kind FROM cases WHERE (${sc('title')} > 0 OR id::text LIKE ${idPrefix}) AND (kind = ANY(${ISSUE_KINDS}::text[])) = ${inKinds} AND (${founder} OR sensitivity <> 'restricted') ORDER BY ${sc('title')} DESC, closed_at NULLS FIRST, created_at DESC LIMIT 5` : Promise.resolve([] as C[]);
+  const caseItem = (c: C): SearchItem => ({ label: c.title, href: `/work/${c.id}`, hint: `${deptName(c.department)} · ${humanize(c.status)}` });
+  push('Work', (await cases(false)).map(caseItem));
+  const ql = term.toLowerCase();
+  push('Agents', ROLES.filter((r) => words.some((w) => `${r.title} ${r.id} ${deptName(r.dept)}`.toLowerCase().includes(w)) || r.title.toLowerCase().includes(ql)).slice(0, 5).map((r) => ({ label: r.title, href: `/agents/${r.id}`, hint: `${deptName(r.dept)} agent` })));
+  if (founder) {
+    const msgs = await sql<{ id: string; department: string; body: string }[]>`SELECT id, department, body FROM chat_messages WHERE ${sc('body')} > 0 ORDER BY ${sc('body')} DESC, at DESC LIMIT 5`;
+    push('Conversations', msgs.map((m) => ({ label: m.body.length > 90 ? m.body.slice(0, 89) + '…' : m.body, href: tabHref(m.department, 'Advisor'), hint: `${deptName(m.department)} advisor conversation` })));
+  }
+  const docs: SearchItem[] = [];
+  if (ok('/knowledge')) {
+    const hide = founder ? [] : ['founder_only', 'restricted'];
+    const k = await sql<{ slug: string; title: string; kind: string }[]>`SELECT slug, title, kind FROM knowledge k WHERE ${sc('title')} > 0 AND status = 'approved' AND classification <> ALL(${hide}::text[]) AND version = (SELECT max(version) FROM knowledge k2 WHERE k2.slug = k.slug) ORDER BY ${sc('title')} DESC, title LIMIT 5`;
+    docs.push(...k.map((d) => ({ label: d.title, href: '/knowledge', hint: `Knowledge ${d.kind}` })));
+  }
+  if (ok('/compliance')) {
+    const vis = DOC_VISIBLE[s.role];
+    const r = await sql<{ ref: string; title: string; access_class: string }[]>`SELECT ref, title, access_class FROM document_register WHERE access_class = ANY(${vis}::text[]) AND retired_at IS NULL AND (${sc('title')} > 0 OR ref ILIKE ANY(${pats}::text[])) ORDER BY ${sc('title')} DESC, ref LIMIT 5`;
+    docs.push(...r.map((d) => ({ label: d.title, href: '/compliance', hint: `Document ${d.ref} · ${humanize(d.access_class)}` })));
+  }
+  if (ok('/records/policy/x')) {
+    const pol = await sql<{ id: string; name: string; status: string }[]>`SELECT id, name, status FROM policies WHERE ${sc('name')} > 0 ORDER BY ${sc('name')} DESC, name LIMIT 5`;
+    docs.push(...pol.map((x) => ({ label: x.name, href: `/records/policy/${x.id}`, hint: `Policy · ${humanize(x.status)}` })));
+  }
+  push('Documents', docs);
+  const issues = (await cases(true)).map(caseItem);
+  if (ok('/departments/x')) {
+    const f = await sql<{ title: string; severity: string; status: string }[]>`SELECT title, severity, status FROM security_findings WHERE ${sc('title')} > 0 ORDER BY ${sc('title')} DESC, detected_at DESC LIMIT 5`;
+    issues.push(...f.map((x) => ({ label: x.title, href: tabHref('security', 'Findings'), hint: `Security finding · ${x.severity} · ${humanize(x.status)}` })));
+  }
+  push('Issues', issues);
+  if (ok('/decisions/x')) {
+    const past = await sql<{ id: string; title: string; status: string }[]>`SELECT id, title, status FROM decisions WHERE status <> 'pending' AND ${sc('title')} > 0 ORDER BY ${sc('title')} DESC, created_at DESC LIMIT 5`;
+    push('Decisions', past.map((d) => ({ label: d.title, href: `/decisions/${d.id}`, hint: humanize(d.status) })));
+  }
+  const pages: SearchItem[] = PAGES.filter(([l]) => words.some((w) => l.toLowerCase().includes(w))).map(([l, h]) => ({ label: l, href: h, hint: 'Page' }));
+  for (const d of DEPARTMENTS) {
+    if (words.some((w) => d.name.toLowerCase().includes(w))) pages.push({ label: `${d.name} department record`, href: `/records/department/${d.id}`, hint: 'Department record' });
+    for (const t of tabsOf(d.id).slice(1)) { const hay = `${d.name} ${t.label}`.toLowerCase(); if (words.length && words.every((w) => hay.includes(w))) pages.push({ label: `${d.name}: ${t.label}`, href: `/departments/${d.id}?tab=${t.slug}`, hint: 'Department view' }); }
+  }
+  push('Pages', pages);
+  return groups;
+}
+
+/** Old flat shape, kept for callers that have not moved to groups. */
+export async function searchAll(sql: Sql, s: Session, q: string): Promise<SearchHit[]> {
+  return (await searchGrouped(sql, s, q)).flatMap((g) => g.items.map((i) => ({ ...i, group: g.label })));
 }

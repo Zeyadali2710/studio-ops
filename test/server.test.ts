@@ -407,8 +407,11 @@ test('settings keeps its old anchors on the landing view and its actions on thei
   const { cookie, csrf } = await signIn('founder');
   const landing = (await app.inject({ method: 'GET', url: '/settings', headers: { cookie } })).body;
   for (const id of ['emergency', 'budgets', 'integrations', 'routing', 'policies', 'schedules', 'people']) assert.match(landing, new RegExp(`<article id="${id}" class="setting-card[^"]*">.*?href="/settings\\?tab=`, 's'), id);
-  const controls = (await app.inject({ method: 'GET', url: '/settings?tab=controls', headers: { cookie } })).body;
-  for (const action of ['/pause/global/on', '/settings/budget', '/settings/concurrency', '/finance/materiality']) assert.match(controls, new RegExp(`action="${action}"`), action);
+  const emergency = (await app.inject({ method: 'GET', url: '/settings?tab=emergency', headers: { cookie } })).body;
+  assert.match(emergency, /action="\/pause\/global\/on"/);
+  const budgets = (await app.inject({ method: 'GET', url: '/settings?tab=budgets', headers: { cookie } })).body;
+  for (const action of ['/settings/budget', '/settings/concurrency', '/finance/materiality']) assert.match(budgets, new RegExp(`action="${action}"`), action);
+  assert.match((await app.inject({ method: 'GET', url: '/settings?tab=controls', headers: { cookie } })).body, /action="\/settings\/budget"/, 'the old controls tab still opens (budgets)');
   assert.match((await app.inject({ method: 'GET', url: '/settings?tab=integrations', headers: { cookie } })).body, /action="\/integrations\/[\w-]+\/pause"/);
   assert.equal((await app.inject({ method: 'GET', url: '/settings?tab=nonsense', headers: { cookie } })).statusCode, 200, 'unknown tab shows the landing view');
   // The budget is entered in dollars and stored in cents; the older cents field still works.

@@ -1,7 +1,7 @@
 import type { DeptModule } from './types.ts';
 import type { Sql } from '../db.ts';
 import { listAssets, channelOverview, attributionSummary, listAudiences } from '../svc/growth.ts';
-import { html, raw, section, kpi, stats, table, badge, emptyState, callout, meter, miniBars, humanize, time, plural, money, dollars, form, icon, ASSET_VERSION , inlineState } from '../ui.ts';
+import { html, raw, section, kpi, stats, table, badge, emptyState, callout, meter, miniBars, humanize, time, plural, money, dollars, form, icon, ASSET_VERSION, inlineState, safePanel, shared, panelState } from '../ui.ts';
 
 /**
  * Marketing workspace. Real data: campaigns, campaign_items (the content queue), integrations (channels), contacts (consent, lead source).
@@ -11,7 +11,7 @@ import { html, raw, section, kpi, stats, table, badge, emptyState, callout, mete
 const BASE = '/departments/growth';
 const assets = html`<link rel="stylesheet" href="/assets/dept-growth.css?v=${ASSET_VERSION}">`;
 const awaiting = (what: string) => inlineState('awaiting_backend', what);
-const notConnected = (what: string) => html`<span class="pill t-off">Not connected</span> <span class="dim">${what}</span>`;
+const notConnected = (what: string) => inlineState('not_connected', what);
 
 interface Camp { id: string; name: string; channel: string; status: string; approved_policy: string | null; weekly_post_cap: number; weekly_spend_cap_cents: number; spend_cents: number; goal: string; demo: boolean }
 interface Item { id: string; campaign_id: string; scheduled_for: Date; content: string; claims_checked: boolean; state: string; reject_reason: string | null; cname: string; channel: string; cstatus: string }
@@ -85,68 +85,81 @@ async function pendingDecisions(sql: Sql) {
 }
 
 async function overview(sql: Sql) {
-  const camps = await loadCampaigns(sql); const all = await loadItems(sql); const dec = await pendingDecisions(sql);
-  const q = attention(all); const approval = all.filter((i) => postStatus(i) === 'pending');
-  const prog = camps.map((c) => { const it = all.filter((i) => i.campaign_id === c.id); return { c, total: it.length, sent: it.filter((i) => i.state === 'sent').length }; });
-  const cal = await calendar(sql, {}, true, camps);
-  const rail = html`<div class="mk-rail">
-    ${section('Approval queue', html`${dec.length ? html`<ul class="mk-q">${dec.map((d) => html`<li><a href="/decisions#${d.id}">${d.title}</a> <span class="dim">expires ${time(d.expires_at)}</span></li>`)}</ul>` : ''}
-      ${approval.length ? html`<ul class="mk-q">${approval.slice(0, 5).map((i) => html`<li>${psPill('pending')} ${trunc(i.content, 60)} <span class="dim">${trunc(i.cname, 24)}</span></li>`)}</ul>` : ''}
-      ${!dec.length && !approval.length ? emptyState('Nothing waits for approval.') : ''}`, `${dec.length + approval.length} waiting`, { id: 'mk-approval' })}
-    ${section('Campaign progress', prog.length ? html`<ul class="mk-q">${prog.slice(0, 5).map(({ c, total, sent }) => html`<li><span class="strong">${c.name}</span> ${badge(c.status)}<br>${meter(total ? sent / total : 0, `${c.name}: ${sent} of ${total} posts published`)} <span class="num dim">${sent} of ${plural(total, 'post')} published</span></li>`)}</ul>` : emptyState('No campaigns yet.'), '', { id: 'mk-progress' })}
-    ${section('Needs attention next', q.length ? html`<ul class="mk-q">${q.slice(0, 4).map((i) => html`<li>${psPill(postStatus(i))} ${trunc(i.content, 70)}<br><span class="dim">${trunc(i.cname, 26)} · ${time(i.scheduled_for)}${i.reject_reason ? ` · ${i.reject_reason}` : ''}</span></li>`)}</ul>` : emptyState('No content needs attention.'), '', { id: 'mk-next' })}</div>`;
+  const campsQ = shared(() => loadCampaigns(sql)); const allQ = shared(() => loadItems(sql)); const decQ = shared(() => pendingDecisions(sql));
+  const [tiles, cal, approvalP, progress, next] = await Promise.all([
+    safePanel('Key figures', async () => { const [camps, all, dec] = await Promise.all([campsQ(), allQ(), decQ()]); const approval = all.filter((i) => postStatus(i) === 'pending');
+      return stats(kpi('Campaigns live', camps.filter((c) => ['running', 'approved'].includes(c.status)).length, `${camps.length} in total`), kpi('Awaiting approval', approval.length + dec.length, 'Posts and decisions'), kpi('Published', all.filter((i) => i.state === 'sent').length, 'Posts sent, all time'), kpi('Failed or rejected', all.filter((i) => postStatus(i) === 'failed').length, 'Needs a look', all.some((i) => postStatus(i) === 'failed') ? 'bad' : '')); }, { id: 'mk-tiles' }),
+    safePanel('Content calendar', async () => section('Content calendar', await calendar(sql, {}, true, await campsQ()), html`<a href="${BASE}?tab=calendar">Open calendar</a>`, { id: 'mk-cal', cls: 'mk-main' }), { id: 'mk-cal' }),
+    // Decisions come from one table and queued posts from another: if the posts cannot be read, the decisions still show with a partial-data notice.
+    safePanel('Approval queue', async () => { const dec = await decQ(); let approval: Item[] | null = null; try { approval = (await allQ()).filter((i) => postStatus(i) === 'pending'); } catch { /* shown as partial */ }
+      return section('Approval queue', html`${dec.length ? html`<ul class="mk-q">${dec.map((d) => html`<li><a href="/decisions#${d.id}">${d.title}</a> <span class="dim">expires ${time(d.expires_at)}</span></li>`)}</ul>` : ''}
+      ${approval === null ? panelState('partial', { detail: 'Queued posts could not be read, so only decisions are listed.' }) : ''}
+      ${approval?.length ? html`<ul class="mk-q">${approval.slice(0, 5).map((i) => html`<li>${psPill('pending')} ${trunc(i.content, 60)} <span class="dim">${trunc(i.cname, 24)}</span></li>`)}</ul>` : ''}
+      ${!dec.length && approval !== null && !approval.length ? emptyState('Nothing waits for approval.') : ''}`, `${dec.length + (approval?.length ?? 0)} waiting`, { id: 'mk-approval' }); }, { id: 'mk-approval' }),
+    safePanel('Campaign progress', async () => { const [camps, all] = await Promise.all([campsQ(), allQ()]); const prog = camps.map((c) => { const it = all.filter((i) => i.campaign_id === c.id); return { c, total: it.length, sent: it.filter((i) => i.state === 'sent').length }; });
+      return section('Campaign progress', prog.length ? html`<ul class="mk-q">${prog.slice(0, 5).map(({ c, total, sent }) => html`<li><span class="strong">${c.name}</span> ${badge(c.status)}<br>${meter(total ? sent / total : 0, `${c.name}: ${sent} of ${total} posts published`)} <span class="num dim">${sent} of ${plural(total, 'post')} published</span></li>`)}</ul>` : emptyState('No campaigns yet.'), '', { id: 'mk-progress' }); }, { id: 'mk-progress' }),
+    safePanel('Needs attention next', async () => { const q = attention(await allQ());
+      return section('Needs attention next', q.length ? html`<ul class="mk-q">${q.slice(0, 4).map((i) => html`<li>${psPill(postStatus(i))} ${trunc(i.content, 70)}<br><span class="dim">${trunc(i.cname, 26)} · ${time(i.scheduled_for)}${i.reject_reason ? ` · ${i.reject_reason}` : ''}</span></li>`)}</ul>` : emptyState('No content needs attention.'), '', { id: 'mk-next' }); }, { id: 'mk-next' }),
+  ]);
   return html`${assets}
-    ${stats(kpi('Campaigns live', camps.filter((c) => ['running', 'approved'].includes(c.status)).length, `${camps.length} in total`), kpi('Awaiting approval', approval.length + dec.length, 'Posts and decisions'), kpi('Published', all.filter((i) => i.state === 'sent').length, 'Posts sent, all time'), kpi('Failed or rejected', all.filter((i) => postStatus(i) === 'failed').length, 'Needs a look', all.some((i) => postStatus(i) === 'failed') ? 'bad' : ''))}
-    <div class="mk-layout">${section('Content calendar', cal, html`<a href="${BASE}?tab=calendar">Open calendar</a>`, { id: 'mk-cal', cls: 'mk-main' })}${rail}</div>`;
+    ${tiles}
+    <div class="mk-layout">${cal}<div class="mk-rail">
+    ${approvalP}
+    ${progress}
+    ${next}</div></div>`;
 }
 
-const campaignsTab = async (sql: Sql) => {
+const campaignsTab = async (sql: Sql) => html`${assets}${await safePanel('Campaigns', async () => {
+  let partial = false; const soft = async <T>(p: PromiseLike<T>, d: unknown): Promise<T> => { try { return await p; } catch { partial = true; return d as T; } };
   const camps = await loadCampaigns(sql); const all = await loadItems(sql);
-  const aud = new Map((await sql<{ id: string; audience_id: string | null }[]>`SELECT id, audience_id FROM campaigns`).map((r) => [r.id, r.audience_id])); const auds = await listAudiences(sql); const attr = await attributionSummary(sql);
-  return html`${assets}${section('Campaigns', table(camps, [
+  const aud = new Map((await soft(sql<{ id: string; audience_id: string | null }[]>`SELECT id, audience_id FROM campaigns`, [])).map((r) => [r.id, r.audience_id])); const auds = await soft(listAudiences(sql), []); const attr = await soft(attributionSummary(sql), []);
+  return section('Campaigns', html`${partial ? panelState('partial', { detail: 'Audience or outcome records could not be read, so those columns may be incomplete.' }) : ''}${table(camps, [
     ['Campaign', (c) => html`<span class="strong">${c.name}</span> ${c.demo ? html`<span class="chip chip-demo">Demo</span>` : ''}<br>${badge(c.status)}`],
     ['Objective', (c) => c.goal || html`<span class="dim">Not set</span>`],
     ['Audience', (c) => { const a = auds.find((x) => x.id === aud.get(c.id)); return a ? html`<span class="strong">${a.name}</span><br><span class="dim">${a.reachable == null ? `${humanize(a.channel)}: size unknown, no contact-level identity` : `${a.reachable} reachable of ${a.matching} matching (consent and opt-outs applied)`}</span>` : html`${humanize(c.channel)}<br><span class="dim">No audience defined</span>`; }],
     ['Budget', (c) => html`${meter(c.weekly_spend_cap_cents ? c.spend_cents / c.weekly_spend_cap_cents : 0, `${c.name}: spend against weekly cap`)} <span class="num">${money(c.spend_cents)}</span> <span class="dim">of ${dollars(c.weekly_spend_cap_cents)} weekly cap</span><br><span class="dim">${plural(c.weekly_post_cap, 'post')} per week cap</span>`],
     ['Outcomes', (c) => { const it = all.filter((i) => i.campaign_id === c.id); return html`<span class="num">${it.filter((i) => i.state === 'sent').length}</span> published · <span class="num">${it.filter((i) => postStatus(i) === 'failed').length}</span> failed<br>${(() => { const rows = attr.filter((r) => r.campaign_id === c.id); return rows.length ? html`${rows.map((r) => html`<span class="chip">${humanize(r.outcome)}: ${r.n}${r.method === 'self_reported' ? ' (self-reported)' : ''}</span> `)}` : html`<span class="dim">No attributed outcomes recorded</span>`; })()}`; }],
     ['Policy', (c) => c.approved_policy ? html`${icon('check')} ${humanize(c.approved_policy)}` : html`<span class="dim">No approved policy</span>`],
-  ], 'No campaigns yet.'), 'Posting needs an approved campaign and the social-posting policy')}`;
-};
+  ], 'No campaigns yet.')}`, 'Posting needs an approved campaign and the social-posting policy');
+}, { id: 'mk-campaigns' })}`;
 
 const studioTab = async (sql: Sql) => {
-  const items = await loadItems(sql); const rows = [...items].reverse().slice(0, 24); const assetsList = await listAssets(sql);
+  const itemsQ = shared(() => loadItems(sql));
   const preview = (i: Item) => i.channel === 'email'
     ? html`<div class="mk-prev mk-prev-email" role="group" aria-label="Email preview"><p class="dim">Email · from the studio sender</p><p>${trunc(i.content, 220)}</p></div>`
     : html`<div class="mk-prev mk-prev-social" role="group" aria-label="${humanize(i.channel)} post preview"><p>${trunc(i.content, 220)}</p></div>`;
   return html`${assets}${callout('Drafts are created only under an approved campaign and integration policy. Nothing here publishes by itself.', 'info', 'info')}
-    <div class="mk-two">${section('Drafts and review state', rows.length ? html`<ul class="mk-studio">${rows.map((i) => { const p = postStatus(i); return html`<li class="mk-studio-item">${preview(i)}<div class="mk-studio-side">${psPill(p)}<span class="chip">${humanize(i.channel)}</span><span class="dim">${trunc(i.cname, 30)}</span>
-      <span class="dim">${i.claims_checked ? html`${icon('check')} Claims checked` : html`${icon('alert')} Claims not checked`}</span>${i.reject_reason ? html`<span class="dim">Reason: ${i.reject_reason}</span>` : ''}<span class="dim">${time(i.scheduled_for)}</span></div></li>`; })}</ul>` : emptyState('No drafts yet.', 'Marketing agents draft here once a campaign is approved.'), `${items.length} total`)}
-    ${section('Assets', assetsList.length ? table(assetsList, [['Asset', (a) => html`<span class="strong">${a.name}</span>${a.demo ? html` <span class="chip chip-demo">Demo</span>` : ''}<div class="dim">${humanize(a.kind)}${a.campaign ? ` · ${a.campaign}` : ''}</div>`], ['Approval', (a) => badge(a.approval_state)], ['Claims', (a) => a.claims_checked ? html`${icon('check')} Checked` : html`<span class="dim">Not checked</span>`], ['Decided by', (a) => a.decided_by ?? '—'], ['Stored', (a) => a.location ? html`<code>${a.location}</code>` : html`<span class="dim">No file stored yet</span>`]], 'No assets.') : emptyState('No creative assets recorded.', 'Approval records an editorial decision only; publishing still needs an approved campaign.'), plural(assetsList.length, 'asset'))}</div>`;
+    <div class="mk-two">${await safePanel('Drafts and review state', async () => { const items = await itemsQ(); const rows = [...items].reverse().slice(0, 24);
+      return section('Drafts and review state', rows.length ? html`<ul class="mk-studio">${rows.map((i) => { const p = postStatus(i); return html`<li class="mk-studio-item">${preview(i)}<div class="mk-studio-side">${psPill(p)}<span class="chip">${humanize(i.channel)}</span><span class="dim">${trunc(i.cname, 30)}</span>
+      <span class="dim">${i.claims_checked ? html`${icon('check')} Claims checked` : html`${icon('alert')} Claims not checked`}</span>${i.reject_reason ? html`<span class="dim">Reason: ${i.reject_reason}</span>` : ''}<span class="dim">${time(i.scheduled_for)}</span></div></li>`; })}</ul>` : emptyState('No drafts yet.', 'Marketing agents draft here once a campaign is approved.'), `${items.length} total`); }, { id: 'mk-drafts' })}
+    ${await safePanel('Assets', async () => { const assetsList = await listAssets(sql);
+      return section('Assets', assetsList.length ? table(assetsList, [['Asset', (a) => html`<span class="strong">${a.name}</span>${a.demo ? html` <span class="chip chip-demo">Demo</span>` : ''}<div class="dim">${humanize(a.kind)}${a.campaign ? ` · ${a.campaign}` : ''}</div>`], ['Approval', (a) => badge(a.approval_state)], ['Claims', (a) => a.claims_checked ? html`${icon('check')} Checked` : html`<span class="dim">Not checked</span>`], ['Decided by', (a) => a.decided_by ?? '—'], ['Stored', (a) => a.location ? html`<code>${a.location}</code>` : html`<span class="dim">No file stored yet</span>`]], 'No assets.') : emptyState('No creative assets recorded.', 'Approval records an editorial decision only; publishing still needs an approved campaign.'), plural(assetsList.length, 'asset')); }, { id: 'mk-assets' })}</div>`;
 };
 
 const channelsTab = async (sql: Sql, s: Parameters<typeof form>[0]) => {
+  return html`${assets}${await safePanel('Channel connections', async () => {
   const ch = await sql<{ id: string; provider: string; environment: string; scopes: string[]; secret_ref: string | null; status: string; paused: boolean; last_success_at: Date | null; last_error: string | null; next_action: string | null }[]>`SELECT id, provider, environment, scopes, secret_ref, status, paused, last_success_at, last_error, next_action FROM integrations WHERE id IN ('social-channel','resend','search-console') ORDER BY id`;
-  const [{ email_ok, email_blocked }] = await sql<{ email_ok: number; email_blocked: number }[]>`SELECT count(*) FILTER (WHERE NOT suppressed AND consent_basis IN ('express','inferred'))::int email_ok, count(*) FILTER (WHERE suppressed OR consent_basis IS NULL OR consent_basis = 'none')::int email_blocked FROM contacts`;
-  const meas = await channelOverview(sql);
-  return html`${assets}${section('Channel connections', html`<div class="mk-channels">${ch.map((c) => { const ok = c.status === 'ok' && !c.paused; const st = c.paused ? 'paused' : c.status;
+  let analyticsFailed = false; const meas = await channelOverview(sql).catch(() => { analyticsFailed = true; return [] as Awaited<ReturnType<typeof channelOverview>>; });
+  return section('Channel connections', html`${analyticsFailed ? panelState('partial', { detail: 'Channel analytics records could not be read; connection status below is from the integrations table.' }) : ''}<div class="mk-channels">${ch.map((c) => { const ok = c.status === 'ok' && !c.paused; const st = c.paused ? 'paused' : c.status;
     return html`<article class="mk-channel" aria-label="${c.provider}"><header><h3>${c.provider}</h3>${badge(st)}</header>
       <dl class="mk-dl"><dt>Environment</dt><dd>${humanize(c.environment)}</dd><dt>Permissions</dt><dd>${c.scopes.join(', ') || '—'}</dd><dt>Credential</dt><dd>${c.secret_ref ? html`<code>${c.secret_ref}</code> ${ok ? '' : html`<span class="dim">(environment variable name)</span>`}` : 'None needed'}</dd><dt>Last success</dt><dd>${time(c.last_success_at)}</dd></dl>
-      ${c.last_error ? callout(c.last_error, 'bad', 'alert') : ''}${c.status === 'not_configured' ? html`<p>${notConnected(c.next_action ?? 'Connect the account and set the credential.')}</p>` : c.next_action ? html`<p class="dim">${c.next_action}</p>` : ''}
-      ${(() => { const m = meas.find((x) => x.channel === (c.id === 'resend' ? 'email' : c.id === 'search-console' ? 'search' : 'social')); return m && m.state !== 'connected' ? html`<p class="dim">Analytics: not connected. Needed: ${m.requiredCredential}</p>` : m ? html`<p class="dim">Analytics connected${m.metrics.length ? '' : ', nothing reported yet'}.</p>` : ''; })()}${c.status === 'not_configured' ? '' : form(s, `/integrations/${c.id}/${c.paused ? 'resume' : 'pause'}`, '', c.paused ? 'Resume' : 'Pause', '', { icon: c.paused ? 'play' : 'pause' })}</article>`; })}</div>${ch.length ? '' : emptyState('No marketing channels registered.')}`)}
-    ${section('Email reach by consent', html`<p><span class="num strong">${email_ok}</span> contacts can receive email (express or inferred consent, not suppressed). <span class="num strong">${email_blocked}</span> cannot (no consent recorded, or suppressed). Channel-specific posting limits (format, length, rate) are ${awaiting('not recorded per channel')}</p>`)}`;
+      ${c.last_error ? callout(c.last_error, 'bad', 'alert') : ''}${c.status === 'not_configured' ? html`<p>${notConnected(c.next_action ?? `Integration ${c.id}: connect the account and set ${c.secret_ref ?? 'the credential'}.`)}</p>` : c.next_action ? html`<p class="dim">${c.next_action}</p>` : ''}
+      ${(() => { const m = meas.find((x) => x.channel === (c.id === 'resend' ? 'email' : c.id === 'search-console' ? 'search' : 'social')); return m && m.state !== 'connected' ? html`<p class="dim">Analytics: not connected. Needed: ${m.requiredCredential}</p>` : m ? html`<p class="dim">Analytics connected${m.metrics.length ? '' : ', nothing reported yet'}.</p>` : ''; })()}${c.status === 'not_configured' ? '' : form(s, `/integrations/${c.id}/${c.paused ? 'resume' : 'pause'}`, '', c.paused ? 'Resume' : 'Pause', '', { icon: c.paused ? 'play' : 'pause' })}</article>`; })}</div>${ch.length ? '' : emptyState('No marketing channels registered.')}`); }, { id: 'mk-channels' })}
+    ${await safePanel('Email reach by consent', async () => { const [{ email_ok, email_blocked }] = await sql<{ email_ok: number; email_blocked: number }[]>`SELECT count(*) FILTER (WHERE NOT suppressed AND consent_basis IN ('express','inferred'))::int email_ok, count(*) FILTER (WHERE suppressed OR consent_basis IS NULL OR consent_basis = 'none')::int email_blocked FROM contacts`;
+      return section('Email reach by consent', html`<p><span class="num strong">${email_ok}</span> contacts can receive email (express or inferred consent, not suppressed). <span class="num strong">${email_blocked}</span> cannot (no consent recorded, or suppressed). Channel-specific posting limits (format, length, rate) are ${awaiting('not recorded per channel')}</p>`); }, { id: 'mk-email-reach' })}`;
 };
 
 const analyticsTab = async (sql: Sql) => {
-  const all = await loadItems(sql); const sent = all.filter((i) => i.state === 'sent');
-  const weeks = Array.from({ length: 6 }, (_, n) => { const k = addDays(mondayOf(dayKey(new Date())), (n - 5) * 7); return { label: `Week of ${dlabel(k, { day: 'numeric', month: 'short' })}`, value: sent.filter((i) => { const d = dayKey(i.scheduled_for); return d >= k && d < addDays(k, 7); }).length }; });
-  const src = await sql<{ source: string; n: number }[]>`SELECT source, count(*)::int n FROM contacts WHERE kind = 'salon' GROUP BY source ORDER BY n DESC LIMIT 8`;
-  const ch = await channelOverview(sql); const measured = (name: string) => { const vals = ch.filter((c) => c.state === 'connected').flatMap((c) => c.metrics.filter((m) => m.metric === name && m.value != null)); return vals.length ? vals.reduce((a, m) => a + (m.value ?? 0), 0) : null; };
-  const attr = await attributionSummary(sql); const attrN = attr.reduce((a, r) => a + r.n, 0); const attrTracked = attr.filter((r) => r.method !== 'self_reported').reduce((a, r) => a + r.n, 0);
-  const metric = (l: string, key: string, what: string) => { const v = measured(key); return kpi(l, v == null ? html`<span class="pill t-off">Not connected</span>` : v.toLocaleString('en-AU'), v == null ? what : 'Latest reported period per channel, as the provider measured it'); };
+  const itemsQ = shared(() => loadItems(sql));
+  const metric = (ch: Awaited<ReturnType<typeof channelOverview>>, l: string, key: string, what: string) => { const vals = ch.filter((c) => c.state === 'connected').flatMap((c) => c.metrics.filter((m) => m.metric === key && m.value != null)); const v = vals.length ? vals.reduce((a, m) => a + (m.value ?? 0), 0) : null; return kpi(l, v == null ? notConnected(what) : v.toLocaleString('en-AU'), v == null ? '' : 'Latest reported period per channel, as the provider measured it'); };
   return html`${assets}${callout('Reach, impressions, views and engagement are different measures and are never added together or shown as equivalents. A measure with no connected provider shows Not connected, never zero.', 'info', 'info')}
-    ${stats(kpi('Posts published', sent.length, 'Counted by the system when sent'), metric('Reach', 'reach', 'Unique accounts. Needs a connected channel analytics account (see Channels).'), metric('Impressions', 'impressions', 'Times shown. Needs a connected channel analytics account.'), metric('Engagement', 'engagement', 'Likes, replies, clicks. Needs a connected channel analytics account.'), kpi('Attributed outcomes', attrN ? attrN : html`<span class="pill t-muted">None recorded</span>`, attrN ? `${attrTracked} with tracked evidence, ${attrN - attrTracked} self-reported` : 'Recorded with a method and evidence; none yet'))}
-    ${section('Posts published per week', miniBars(weeks, String, 'Posts published per week') || emptyState('Not enough published posts to show a trend.'), 'Measured by this system; not audience reach')}
-    ${section('Salon leads by recorded source', src.length ? table(src, [['Source', (r) => humanize(r.source)], ['Salons', (r) => r.n]]) : emptyState('No salon leads yet.'), 'Source as entered on the contact; not campaign attribution')}
+    ${await safePanel('Key figures', async () => { const [all, ch, attr] = await Promise.all([itemsQ(), channelOverview(sql), attributionSummary(sql)]); const sent = all.filter((i) => i.state === 'sent'); const attrN = attr.reduce((a, r) => a + r.n, 0); const attrTracked = attr.filter((r) => r.method !== 'self_reported').reduce((a, r) => a + r.n, 0);
+      return stats(kpi('Posts published', sent.length, 'Counted by the system when sent'), metric(ch, 'Reach', 'reach', 'Needs a connected channel analytics account (see Channels). Unique accounts.'), metric(ch, 'Impressions', 'impressions', 'Needs a connected channel analytics account. Times shown.'), metric(ch, 'Engagement', 'engagement', 'Needs a connected channel analytics account. Likes, replies, clicks.'), kpi('Attributed outcomes', attrN ? attrN : html`<span class="pill t-muted">None recorded</span>`, attrN ? `${attrTracked} with tracked evidence, ${attrN - attrTracked} self-reported` : 'Recorded with a method and evidence; none yet')); }, { id: 'mk-an-tiles' })}
+    ${await safePanel('Posts published per week', async () => { const sent = (await itemsQ()).filter((i) => i.state === 'sent');
+      const weeks = Array.from({ length: 6 }, (_, n) => { const k = addDays(mondayOf(dayKey(new Date())), (n - 5) * 7); return { label: `Week of ${dlabel(k, { day: 'numeric', month: 'short' })}`, value: sent.filter((i) => { const d = dayKey(i.scheduled_for); return d >= k && d < addDays(k, 7); }).length }; });
+      return section('Posts published per week', miniBars(weeks, String, 'Posts published per week') || emptyState('Not enough published posts to show a trend.'), 'Measured by this system; not audience reach'); }, { id: 'mk-an-weekly' })}
+    ${await safePanel('Salon leads by recorded source', async () => { const src = await sql<{ source: string; n: number }[]>`SELECT source, count(*)::int n FROM contacts WHERE kind = 'salon' GROUP BY source ORDER BY n DESC LIMIT 8`;
+      return section('Salon leads by recorded source', src.length ? table(src, [['Source', (r) => humanize(r.source)], ['Salons', (r) => r.n]]) : emptyState('No salon leads yet.'), 'Source as entered on the contact; not campaign attribution'); }, { id: 'mk-an-leads' })}
     ${section('Limitations', html`<ul class="mk-lim"><li>Lead source is a free-text label, not proof a campaign caused the lead.</li><li>Spend comes from the campaign record, not from the ad platform.</li><li>No channel analytics feed is connected, so audience measures are unavailable rather than zero.</li></ul>`)}`;
 };
 
@@ -154,7 +167,7 @@ export const dept: DeptModule = {
   overview: async (sql) => overview(sql),
   tab: async (sql, s, slug, q) => {
     switch (slug) {
-      case 'calendar': { const camps = await loadCampaigns(sql); return html`${assets}${section('Content calendar', await calendar(sql, q, false, camps), 'Governed by campaign approval', { id: 'mk-cal', cls: 'mk-main' })}`; }
+      case 'calendar': return html`${assets}${await safePanel('Content calendar', async () => section('Content calendar', await calendar(sql, q, false, await loadCampaigns(sql)), 'Governed by campaign approval', { id: 'mk-cal', cls: 'mk-main' }), { id: 'mk-cal' })}`;
       case 'campaigns': return campaignsTab(sql);
       case 'content-studio': return studioTab(sql);
       case 'channels': return channelsTab(sql, s);

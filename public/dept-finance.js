@@ -17,6 +17,13 @@
     const fwd = l.kind === 'forecast'; // forecasts look forward from their first week, actuals look back from the latest point
     return { ...l, pts: all.filter(([t]) => fwd ? t <= first + range * DAY : t >= last - range * DAY) };
   });
+  // Carry the selected period into the drawer record: actuals cannot be in the future and the record accepts at most 366 days.
+  const iso = (t) => new Date(t).toISOString().slice(0, 10);
+  function chartLink(xs) {
+    const a = $('[data-chart-link]'); if (!a) return;
+    const to = Math.min(xs[xs.length - 1], Date.now()), from = Math.max(Math.min(xs[0], to), to - 365 * DAY);
+    a.setAttribute('href', '/records/chart?series=cash&from=' + iso(from) + '&to=' + iso(to) + '&dept=finance');
+  }
   function draw() {
     const s = series.find((x) => x.id === sid); const lines = windowed(s);
     svg.replaceChildren(); const pts = lines.flatMap((l) => l.pts);
@@ -33,6 +40,7 @@
     if (!pts.length) { cols = []; $('[data-readout]').textContent = 'No data in this period.'; return; }
     const W = 760, H = 280, L = 62, R = 16, T = 14, B = 30;
     const xs = [...new Set(pts.map((p) => p[0]))].sort((a, b) => a - b); cols = xs;
+    chartLink(xs);
     const useRes = s.reserve != null && sid === 'cash';
     const vals = pts.map((p) => p[1]).concat(useRes ? [s.reserve] : []);
     const hi = Math.max(0, ...vals), lo = Math.min(0, ...vals); const span = hi - lo || 1;

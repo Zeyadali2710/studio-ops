@@ -11,10 +11,9 @@ import { getSetting } from './db.ts';
 import type { Session, Role } from './auth.ts';
 import {
   html, raw, table, kpi, stats, plural, section, badge, money, dollars, time, short, form, json, sourceRecord, demo, icon, avatar, statePill, humanize, roleTitle, deptName, deptDot, emptyState, callout,
-  idChip, inspectLink, sydney, ago, tabs, meter, miniBars, toneOf, DEPT_HUE, STATE_LABEL, SETTINGS_TABS, type Raw, type LayoutOpts, type AgentState,
+  idChip, inspectLink, sydney, ago, tabs, meter, miniBars, DEPT_HUE, STATE_LABEL, type Raw, type LayoutOpts, type AgentState,
 } from './ui.ts';
-import { DEPARTMENTS, SCHEDULES, SUBSCRIPTIONS, KIND_DEPARTMENT } from './org.ts';
-import { budgetStatus } from './policy.ts';
+import { DEPARTMENTS, SUBSCRIPTIONS, KIND_DEPARTMENT } from './org.ts';
 import { COMMAND_TTL_MINUTES, commandExpired } from './advisor.ts';
 import { lifecycleView, loadExecutions, lifecycleOf, scopeLabel, approvalsCss } from './approvals.ts';
 import { candidates } from './agents.ts';
@@ -743,7 +742,7 @@ export async function decisionsPage(sql: Sql, s: Session): Promise<PageOut> {
       <details class="source"><summary>${icon('chevronRight')}Tools and limits</summary><p class="tags">${p.tools.map((t) => html`<code class="tag">${t}</code>`)}${Object.entries(p.limits ?? {}).map(([k, v]) => html`<code class="tag">${k}: ${String(v)}</code>`)}</p></details></div>
       <div class="row-actions"><a class="btn btn-ghost" href="/policies/${p.id}/simulate">Simulate</a>${founder ? form(s, `/policies/${p.id}/activate`, '', 'Approve standing policy', 'primary', { confirm: `Approve the standing policy ${p.name}? Matching routine work then runs without asking again.` }) : ''}</div></li>`)}</ul>` : emptyState('No policies are proposed.', 'Agents propose a standing policy when the same approval keeps recurring.'), 'Standing: applies to future work. Approving one lets that routine work run without asking again', { id: 'policies' })}
   ${section('History', table(rows.filter((d) => d.status !== 'pending'), [['Decision', (d) => html`<span id="${d.id}" class="anchor">${d.title}</span><br><span class="pill t-muted">${scopeLabel(d.kind)}</span>`], ['Outcome', (d) => badge(d.status)],
-    ['Execution', (d) => { const L = lifecycleOf(d, exec.get(d.id)!); return L.approved ? html`${badge(L.completed ? 'succeeded' : L.stage === 'failed' || L.stage === 'unverified' || L.stage === 'cancelled' ? 'failed' : 'pending')} <span class="dim">${L.completed ? 'Completed, with evidence' : humanize(L.stage)}</span>${L.lapse ? html`<br><span class="dim">${L.lapse.state === 'lapsed' ? 'Authorisation lapsed' : 'Authorisation lapses'} ${time(L.lapse.at)}</span>` : ''}` : html`<span class="dim">Not run</span>`; }],
+    ['Execution', (d) => { const L = lifecycleOf(d, exec.get(d.id)!); return L.approved ? html`${badge(L.completed ? 'succeeded' : L.stage === 'failed' || L.stage === 'unverified' || L.stage === 'cancelled' ? 'failed' : 'pending')} <span class="dim">${L.completed ? 'Completed, with evidence' : L.stage === 'authorised_unverified' ? 'Authorised, execution unverified' : humanize(L.stage)}</span>${L.lapse ? html`<br><span class="dim">${L.lapse.state === 'lapsed' ? 'Authorisation lapsed' : 'Authorisation lapses'} ${time(L.lapse.at)}</span>` : ''}` : html`<span class="dim">Not run</span>`; }],
     ['By', (d) => d.decided_by ?? '—'], ['When', (d) => time(d.decided_at)], ['Note', (d) => d.note ?? ''],
     ['Lifecycle', (d) => html`<details class="source"><summary>${icon('chevronRight')}Show</summary>${lifecycleView(s, d, exec.get(d.id)!)}</details>`]], 'No decisions yet.'), '', { id: 'history' })}` };
 }
@@ -754,81 +753,10 @@ export async function decisionsPage(sql: Sql, s: Session): Promise<PageOut> {
 export const FOUNDER_ONLY_AUDIT = ['privacy.', 'compliance.privacy_log.', 'security.', 'support.csat'];
 export const auditVisible = (sql: Sql, role: Role) => role === 'founder' ? sql`true` : sql`NOT EXISTS (SELECT 1 FROM unnest(${FOUNDER_ONLY_AUDIT}::text[]) fp WHERE starts_with(audit.action, fp))`;
 
-export async function audit(sql: Sql, q: Q, role: Role = 'viewer'): Promise<PageOut> {
-  const rows = await sql<{ id: string; at: Date; actor: string; action: string; result: string; policy: string | null; resource: string | null; case_id: string | null; evidence_digest: string | null }[]>`
-    SELECT id, at, actor, action, result, policy, resource, case_id, evidence_digest FROM audit
-     WHERE (${q.actor ?? null}::text IS NULL OR actor ILIKE ${'%' + (q.actor ?? '') + '%'}) AND (${q.action ?? null}::text IS NULL OR action ILIKE ${'%' + (q.action ?? '') + '%'})
-       AND (${q.result || null}::text IS NULL OR result = ${q.result || null}) AND ${auditVisible(sql, role)} ORDER BY id DESC LIMIT 300`;
-  const qs = new URLSearchParams(Object.entries(q).filter(([k, v]) => v && ['actor', 'action', 'result'].includes(k)) as [string, string][]).toString();
-  return { subtitle: `${rows.length === 300 ? 'Latest 300 entries' : plural(rows.length, 'entry', 'entries')}${qs ? ' matching your filters' : ''}. The log is append-only.`, actions: html`<a class="btn" href="/audit.csv?${qs}" download>${icon('arrowDown')}Export CSV</a>`, body: html`<form class="filters" method="get" role="search" aria-label="Search the audit log">
-    <label class="field"><span>Actor</span><input name="actor" value="${q.actor ?? ''}" placeholder="e.g. founder"></label><label class="field"><span>Action</span><input name="action" value="${q.action ?? ''}" placeholder="e.g. decision"></label>
-    <label class="field"><span>Result</span><input name="result" value="${q.result ?? ''}" placeholder="ok, denied…" size="10"></label><div class="filter-actions"><button class="btn">${icon('search')}Search</button>${qs ? html`<a class="btn btn-ghost" href="/audit">Clear</a>` : ''}</div></form>
-  <section class="panel">${table(rows, [['When', (r) => time(r.at)], ['Actor', (r) => html`<span title="${r.actor}">${roleTitle(r.actor)}</span>`], ['Action', (r) => html`<code>${r.action}</code>`], ['Result', (r) => html`<span class="pill t-${toneOf(r.result)}">${humanize(r.result)}</span>`], ['Policy', (r) => r.policy ?? ''], ['Case', (r) => r.case_id ? caseLink(r.case_id) : ''], ['Entry', (r) => html`<code title="${r.evidence_digest ? `digest ${r.evidence_digest}` : ''}">${r.id}</code>`]], 'No entries match.', 'dense')}</section>` };
-}
+/** Audit History and Settings live in src/centre/ (lazy import avoids a load-time cycle with this file). */
+export async function audit(sql: Sql, q: Q, role: Role = 'viewer'): Promise<PageOut> { return (await import('./centre/audit.ts')).auditPage(sql, q, role); }
 
-export async function settings(sql: Sql, s: Session, q: Q = {}): Promise<PageOut> {
-  const tab = pick(q.tab, ['overview', ...SETTINGS_TABS.map(([id]) => id)]);
-  const founder = s.role === 'founder';
-  const integrations = await sql<{ id: string; provider: string; account_owner: string; environment: string; scopes: string[]; secret_ref: string | null; webhook_url: string | null; status: string; paused: boolean; last_success_at: Date | null; last_error: string | null; renewal_date: Date | null; failure_owner: string; next_action: string | null; cursor: { founderConfirmation?: { note: string; at: string } } }[]>`SELECT * FROM integrations ORDER BY (status = 'failing') DESC, (status = 'ok') DESC, id`;
-  const scheds = await sql<{ id: string; department: string; cadence: string; timezone: string; enabled: boolean; next_run_at: Date | null; overlap: string }[]>`SELECT id, department, cadence, timezone, enabled, next_run_at, overlap FROM schedules ORDER BY next_run_at NULLS LAST`;
-  const routing = await getSetting<Record<string, { provider: string; model: string }[]>>(sql, 'routing', (await import('./agents.ts')).DEFAULT_ROUTING);
-  const users = await sql<{ id: string; role: string; created_at: Date }[]>`SELECT id, role, created_at FROM users`;
-  const policies = await sql<{ id: string; name: string; version: number; status: string; autonomy: string; approved_by: string | null; effective_from: Date | null }[]>`SELECT id, name, version, status, autonomy, approved_by, effective_from FROM policies ORDER BY status, name`;
-  const total = await getSetting(sql, 'budget.monthly_total_cents', 30000);
-  const concurrency = await getSetting(sql, 'coding_concurrency', 1);
-  const paused = await getSetting(sql, 'pause.global', false);
-  const materiality = await getSetting<number | null>(sql, 'finance.materiality_cents', null);
-  const budgets = await Promise.all(DEPARTMENTS.map((d) => budgetStatus(sql, d.id)));
-  const spent = budgets.reduce((a, b) => a + b.actualCents + b.reservedCents, 0);
-  const failing = integrations.filter((i) => i.status === 'failing' && !i.paused); const connected = integrations.filter((i) => i.status === 'ok' && !i.paused);
-  const nextRun = scheds.find((x) => x.enabled && x.next_run_at);
-  const nav = html`<nav class="tabs" aria-label="Settings categories"><a href="/settings" class="tab" ${tab === 'overview' ? raw('aria-current="page"') : ''}>Overview</a>${SETTINGS_TABS.map(([id, l]) => html`<a href="/settings?tab=${id}" class="tab" ${tab === id ? raw('aria-current="page"') : ''}>${l}</a>`)}</nav>`;
-  let content: Raw;
-  if (tab === 'controls') {
-    content = html`${section('Emergency stop', html`<div class="emergency ${paused ? 'is-paused' : ''}"><div><p>${statePill(paused ? 'paused' : 'working')} <strong>${paused ? 'Everything is paused.' : 'The company is running.'}</strong></p><p class="dim">Pausing stops new claims and blocks side effects; running work receives cancellation. Monitoring and the emergency channel stay on.</p></div>
-        ${founder ? form(s, paused ? '/pause/global/off' : '/pause/global/on', '', paused ? 'Resume everything' : 'Pause everything', paused ? 'primary' : '', { danger: !paused, icon: paused ? 'play' : 'pause', confirm: paused ? 'Resume every department? Workers start claiming work again.' : 'Pause the whole company? No new work is claimed, side effects are blocked and running work receives cancellation. Monitoring stays on.' }) : ''}</div>`, '', { id: 'emergency' })}
-      ${section('Budgets', html`<p>Monthly AI budget <strong>${money(total)}</strong>; ${money(spent)} used or reserved this month. <span class="dim">Warn at 70%, defer non-urgent scheduled work at 85%, stop new spending at 100%. A 10% reserve funds reliability, security and knowledge.</span></p>
-        ${founder ? html`<div class="action-row">${form(s, '/settings/budget', html`<label class="field"><span>Monthly AI budget, AUD</span><input name="dollars" type="number" min="0" step="1" value="${Math.round(Number(total) / 100)}"></label>`, 'Save budget', '', { confirm: 'Change the monthly AI budget? Department caps scale with it.' })}
-          ${form(s, '/settings/concurrency', html`<label class="field"><span>Coding tasks at once (1 to 4)</span><input name="n" type="number" min="1" max="4" value="${concurrency}"></label>`, 'Save')}</div>` : ''}
-        ${table(budgets, [['Department', (b) => html`${deptDot(b.department)}${deptName(b.department)}`], ['Used', (b) => html`${meter(b.capCents ? (b.actualCents + b.reservedCents) / b.capCents : 0, `${deptName(b.department)} budget used`)} ${b.capCents ? `${Math.round((b.actualCents + b.reservedCents) / b.capCents * 100)}%` : '—'}`], ['Spent', (b) => money(b.actualCents)], ['Reserved', (b) => money(b.reservedCents)], ['Cap', (b) => money(b.capCents)], ['Level', (b) => b.level === 'ok' ? html`<span class="dim">Normal</span>` : badge(b.level)]], '', 'num budgets')}`, budgets[0] ? `Period ${budgets[0].period}` : '', { id: 'budgets' })}
-      ${founder ? section('Finance materiality', html`<p>${materiality == null ? 'No threshold is set, so every reconciliation difference escalates.' : html`Reconciliation differences under <strong>${money(materiality)}</strong> do not escalate.`}</p>${materialityForm(s, materiality)}`, '', { id: 'materiality' }) : ''}`;
-  } else if (tab === 'integrations') {
-    const intRow = (i: typeof integrations[number]) => html`<li class="integration">
-        <div class="int-main"><p><span class="strong">${label(i.id)}</span> ${badge(i.paused ? 'paused' : i.status)} <span class="dim">${i.provider} · ${i.environment}</span></p>
-          ${i.status === 'failing' && i.last_error ? html`<p class="int-error">${icon('alert')}${i.last_error}</p>` : ''}
-          ${i.next_action && !i.cursor.founderConfirmation ? html`<p class="int-next">${icon('arrowRight')}${i.next_action}</p>` : ''}
-          <p class="dim">${i.cursor.founderConfirmation ? html`Confirmed by founder: ${i.cursor.founderConfirmation.note}` : i.last_success_at ? html`Last success ${time(i.last_success_at)}` : 'Never succeeded'} · owned by ${humanize(i.failure_owner)}</p>
-          <details class="source"><summary>${icon('chevronRight')}Technical details</summary><dl class="facts"><div><dt>Id</dt><dd>${idChip(i.id, i.id)}</dd></div><div><dt>Secret</dt><dd>${i.secret_ref ? html`<code>${i.secret_ref}</code> (name only; the value never appears here)` : 'None'}</dd></div>${i.scopes.length ? html`<div><dt>Scopes</dt><dd>${i.scopes.join(', ')}</dd></div>` : ''}${i.renewal_date ? html`<div><dt>Renews</dt><dd>${date(i.renewal_date)}</dd></div>` : ''}</dl></details></div>
-        ${founder ? html`<div class="action-row">${(['uptime-monitor', 'trigger-dev', 'hosted-worker'].includes(i.id)) ? (i.cursor.founderConfirmation
-          ? form(s, `/integrations/${i.id}/clear`, '', 'Clear', 'btn-sm', { confirm: `Clear the founder confirmation for ${i.id}?` })
-          : form(s, `/integrations/${i.id}/confirm`, html`<label class="field"><span>Set-up note</span><input name="note" required maxlength="300" placeholder="Uptime Kuma watches /ready"></label>`, 'Mark as set up', 'btn-sm')) : ''}
-          ${form(s, `/integrations/${i.id}/${i.paused ? 'resume' : 'pause'}`, '', i.paused ? 'Resume' : 'Pause', 'btn-sm', { confirm: i.paused ? `Resume ${i.id}?` : `Pause ${i.id}? Ops stops calling it until resumed.` })}</div>` : ''}</li>`;
-    // Grouped by what the founder can do about them: fix, leave alone, or set up.
-    const groups: [string, (typeof integrations)[number][]][] = [['Needs attention', integrations.filter((i) => i.status === 'failing' && !i.paused)], ['Connected', integrations.filter((i) => i.status === 'ok' && !i.paused)], ['Paused', integrations.filter((i) => i.paused)], ['Not set up', integrations.filter((i) => !i.paused && i.status !== 'ok' && i.status !== 'failing')]];
-    content = section('Integrations', html`${groups.filter(([, g]) => g.length).map(([name, g]) => html`<div class="group"><h3 class="group-head">${name} <span class="n">${g.length}</span></h3><ul class="plain integrations">${g.map(intRow)}</ul></div>`)}`, `${connected.length} of ${integrations.length} connected${failing.length ? ` · ${failing.length} failing` : ''}`, { id: 'integrations' });
-  } else if (tab === 'routing') {
-    content = section('Model routing', html`<p class="dim">Each agent has a tier. A tier tries its models in order: risk first, then availability, then cost.</p>${table(Object.entries(routing), [['Tier', ([tier]) => html`<span class="strong">${humanize(tier)}</span>`], ['Models, in order', ([, c]) => html`<span class="tags">${c.map((x) => html`<code class="tag">${x.provider}/${x.model}</code>`)}</span>`]])}`, html`<a href="/agents?tab=infra">Provider health</a>`, { id: 'routing' });
-  } else if (tab === 'policies') {
-    content = section('Policies', table(policies, [['Policy', (p) => html`<a href="/policies/${p.id}/simulate" class="strong">${label(p.name)}</a> <span class="dim">v${p.version}</span>`], ['Status', (p) => badge(p.status)], ['Autonomy', (p) => humanize(p.autonomy)], ['Approved by', (p) => p.approved_by ?? '—'], ['Effective', (p) => time(p.effective_from)]]), html`Open a policy to replay recent tool calls against it · <a href="/decisions#policies">Proposed policies</a>`, { id: 'policies' });
-  } else if (tab === 'schedules') {
-    content = section('Schedules', table(scheds, [['Schedule', (x) => html`<span class="strong">${workflowName(x.id)}</span><div class="dim">${deptName(x.department)}</div>`], ['Runs', (x) => cadence(x.cadence)], ['Next run', (x) => !x.enabled ? html`<span class="dim">Disabled</span>` : x.next_run_at ? html`${time(x.next_run_at)} <span class="dim">${sydney(x.next_run_at)}</span>` : html`<span class="dim">Not planned yet</span>`], ['If still running', (x) => x.overlap === 'skip' ? 'Skip this run' : humanize(x.overlap)]]), `${SCHEDULES.length} schedules · Sydney time`, { id: 'schedules' });
-  } else if (tab === 'people') {
-    content = section('People', html`${table(users, [['User', (u) => u.id], ['Role', (u) => humanize(u.role)], ['Since', (u) => time(u.created_at)]])}<p class="hint">Accounts are added from the server: <code>node src/main.ts user:add &lt;id&gt; &lt;role&gt;</code></p>`, 'Founder, accountant, legal and viewer roles', { id: 'people' });
-  } else {
-    // The landing view answers "where is it?" with live state. Ids keep the old deep links working.
-    const card = (id: string, tabId: string, title: string, ic: string, liveState: unknown, detail: unknown, cls = '') => html`<article id="${id}" class="setting-card ${cls}"><span class="setting-icon">${icon(ic)}</span><div class="setting-card-main"><h2>${title}</h2><div class="setting-card-state">${liveState}</div><p>${detail}</p></div><a href="/settings?tab=${tabId}${tabId === 'controls' ? `#${id}` : ''}" class="setting-manage">Manage ${icon('arrowRight')}</a></article>`;
-    content = html`<div class="settings-grid">
-      ${card('emergency', 'controls', 'Emergency stop', 'pause', statePill(paused ? 'paused' : 'working'), paused ? 'Everything is paused; monitoring and the emergency channel remain on.' : 'The company is running; use this to stop new claims and side effects.', 'setting-emergency')}
-      ${card('budgets', 'controls', 'Budgets', 'finance', html`${meter(total ? spent / Number(total) : 0, 'Monthly budget used')} ${total ? Math.round(spent / Number(total) * 100) : 0}% used`, `${dollars(spent)} of ${dollars(total)} this month · ${plural(concurrency, 'coding task')} at once`)}
-      ${card('integrations', 'integrations', 'Integrations', 'plug', failing.length ? badge('failing') : html`<span class="pill t-good">${connected.length} connected</span>`, failing.length ? `${failing.map((i) => label(i.id)).join(', ')} ${failing.length === 1 ? 'needs' : 'need'} attention` : `${integrations.length - connected.length} not set up`)}
-      ${card('routing', 'routing', 'Model routing', 'cpu', `${plural(Object.keys(routing).length, 'tier')}`, 'Models each agent tier tries, in order')}
-      ${card('policies', 'policies', 'Policies', 'compliance', `${policies.filter((p) => p.status === 'active').length} active`, policies.some((p) => p.status === 'proposed') ? `${plural(policies.filter((p) => p.status === 'proposed').length, 'proposal')} waiting for approval` : 'What agents may do without asking')}
-      ${card('schedules', 'schedules', 'Schedules', 'calendar', `${scheds.filter((x) => x.enabled).length} enabled`, nextRun ? html`Next: ${workflowName(nextRun.id)} ${time(nextRun.next_run_at)}` : 'Nothing planned yet')}
-      ${card('people', 'people', 'People', 'team', plural(users.length, 'account'), 'Who can sign in, and with which role')}
-    </div>`;
-  }
-  return { subtitle: 'Company-wide controls · every change is audited.', body: html`${nav}${content}` };
-}
+export async function settings(sql: Sql, s: Session, q: Q = {}): Promise<PageOut> { return (await import('./centre/settings.ts')).settingsPage(sql, s, q); }
 
 // ---------------------------------------------------------------- search (command menu)
 

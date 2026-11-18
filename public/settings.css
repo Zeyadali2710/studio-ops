@@ -1,0 +1,38 @@
+/* Settings and Audit History (redesign-03). Tokens only; layered on app.css. */
+.settings-page { display: grid; gap: var(--s4); }
+.settings-page .setting-card-main p { white-space: normal; overflow: visible; }
+.settings-page .setting-card-state { flex-wrap: wrap; }
+.settings-page .setting-emergency { min-height: 0; }
+.st-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); }
+.st-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); font-size: var(--fs-sm); }
+.st-list li { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; padding: var(--s2) 0; border-top: 1px solid var(--line); } .st-list li:first-child { border-top: 0; }
+.st-bar { display: flex; }
+.st-seg { display: inline-flex; gap: 2px; padding: 3px; background: var(--sunken); border: 1px solid var(--line); border-radius: var(--r-pill); }
+.st-seg-btn { padding: 4px 14px; border-radius: var(--r-pill); color: var(--ink-3); font-size: var(--fs-sm); font-weight: 500; min-height: 28px; display: inline-flex; align-items: center; }
+.st-seg-btn:hover { color: var(--ink); text-decoration: none; } .st-seg-btn[aria-current] { background: var(--accent-soft); color: var(--accent); }
+.st-matrix th[scope="row"] { text-align: left; font-weight: 500; }
+.st-route { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s1); } .st-route li { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+.st-strip, .au-strip { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--s3); }
+.st-strip li, .au-strip li { display: flex; align-items: baseline; gap: var(--s2); padding: var(--s2) var(--s4); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); }
+.st-strip-n, .au-n { font-size: var(--fs-xl, 22px); font-weight: 600; font-variant-numeric: tabular-nums; }
+.st-cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s3); }
+.int-card { display: grid; gap: var(--s3); align-content: space-between; padding: var(--s4); background: var(--sunken); border: 1px solid var(--line); border-radius: var(--r-lg); scroll-margin-top: 80px; }
+.int-card:target { border-color: var(--accent); }
+.st-policies { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s3); }
+.st-policy { display: grid; gap: var(--s3); align-content: start; padding: var(--s4); background: var(--sunken); border: 1px solid var(--line); border-radius: var(--r-lg); min-width: 0; }
+.st-policy header { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); } .st-policy h3 { font-size: var(--fs-md); }
+/* Audit timeline */
+.audit-page { display: grid; gap: var(--s4); }
+.au-chips { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+.au-strip li.t-bad .au-n { color: var(--bad); } .au-strip li.t-warn .au-n { color: var(--warn); } .au-strip li.t-good .au-n { color: var(--good); }
+.au-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.au-entry { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: var(--s4); padding: var(--s3) 0 var(--s3) var(--s4); border-top: 1px solid var(--line); border-left: 3px solid var(--line-2); scroll-margin-top: 80px; }
+.au-entry:first-child { border-top: 0; } .au-entry.t-bad { border-left-color: var(--bad); } .au-entry.t-warn { border-left-color: var(--warn); } .au-entry.t-good { border-left-color: var(--good); }
+.au-entry:target { background: var(--accent-soft); }
+.au-when { color: var(--ink-3); font-size: var(--fs-sm); }
+.au-what { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+.au-facts { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s5); margin: var(--s2) 0 0; font-size: var(--fs-sm); }
+.au-facts > div { display: flex; gap: var(--s2); align-items: center; } .au-facts dt { color: var(--ink-3); } .au-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.au-more { display: flex; justify-content: center; }
+@media (max-width: 900px) { .st-two, .st-cards, .st-policies { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 600px) { .au-entry { grid-template-columns: minmax(0, 1fr); gap: var(--s1); } }

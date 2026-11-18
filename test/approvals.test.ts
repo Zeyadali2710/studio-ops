@@ -26,9 +26,13 @@ test('approval alone never shows completion; the work order must record it', () 
   assert.equal(lifecycleOf(dec(), x(wo('failed', { last_error: 'boom' })), now).retryable, true);
   assert.equal(lifecycleOf(dec(), x(wo('cancelled')), now).retryable, false);
   assert.equal(lifecycleOf(dec({ status: 'rejected' }), x(null), now).stage, 'none');
-  // no work order: complete only with the decision.decided audit row
+  // no work order: only effects decide() performs in its transaction can complete (policy_activation with an applied policy)
+  const decided = [{ at: now, actor: 'founder', action: 'decision.decided', result: 'approved' }];
   assert.equal(lifecycleOf(dec({ work_order_id: null }), x(null), now).stage, 'unverified');
-  assert.equal(lifecycleOf(dec({ work_order_id: null }), x(null, [{ at: now, actor: 'founder', action: 'decision.decided', result: 'approved' }]), now).stage, 'in_transaction');
+  assert.equal(lifecycleOf(dec({ work_order_id: null }), x(null, decided), now).stage, 'authorised_unverified', 'a decision.decided row alone proves nothing about the effect');
+  assert.equal(lifecycleOf(dec({ work_order_id: null }), x(null, decided), now).completed, false);
+  assert.equal(lifecycleOf(dec({ kind: 'policy_activation', work_order_id: null }), { ...x(null, decided), policy: { id: 'p', name: 'n', status: 'active' } }, now).stage, 'in_transaction');
+  assert.equal(lifecycleOf(dec({ kind: 'policy_activation', work_order_id: null }), { ...x(null, decided), policy: { id: 'p', name: 'n', status: 'proposed' } }, now).completed, false);
 });
 
 test('an authorised but unexecuted decision shows when its authorisation lapses', () => {
@@ -128,7 +132,7 @@ test('advisor: a stale proposal is refused against current state', async () => {
   assert.match((await state(r)).reason, /no work order matches/);
 });
 
-test('decision lifecycle from the database: approval resets the window and is complete only with its audit row', async () => {
+test('decision lifecycle from the database: approval resets the window and is complete only with evidence of its effect', async () => {
   const id = await requestDecision(sql, { kind: 'spend', title: 'Raise cap', action: { cap: 1 }, impact: 'More spend', evidence: [], requestedBy: 'finance.lead' });
   await decide(sql, id, 'founder', true, 'ok');
   const [row] = await sql<DecisionLike[]>`SELECT * FROM decisions WHERE id = ${id}`;
@@ -136,6 +140,6 @@ test('decision lifecycle from the database: approval resets the window and is co
   assert.ok(hours > 23 && hours <= 24, 'approval sets a 24 hour window');
   const ex = (await loadExecutions(sql, [row!])).get(id)!;
   const L = lifecycleOf(row!, ex);
-  assert.equal(L.stage, 'in_transaction'); assert.equal(L.completed, true);
+  assert.equal(L.stage, 'authorised_unverified'); assert.equal(L.completed, false, 'spend is not applied by decide(), so approval alone is not completion');
   assert.equal(L.standing, false);
 });

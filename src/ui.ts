@@ -192,6 +192,14 @@ export async function safePanel(title: string, loader: () => Promise<unknown> | 
     return section(title, panelState('error', { detail: reasonFor(e), action: raw('<a class="btn btn-sm" href="" data-retry>Retry</a>') }), opts.meta, { id: opts.id, region: opts.region });
   }
 }
+/**
+ * One memoised load shared by several panels. Each panel awaits it inside its own safePanel, so if the query fails only the panels
+ * that need it show an error; panels that do not call it are unaffected.
+ */
+export function shared<T>(fn: () => Promise<T> | T): () => Promise<T> {
+  let p: Promise<T> | undefined;
+  return () => { if (!p) { p = Promise.resolve().then(fn); p.catch(() => {}); } return p; };
+}
 /** Empty string while data is inside its freshness window; otherwise a stale state to place above the panel body. */
 export function staleNote(asOf: Date | string | null | undefined, maxAgeMinutes: number): Raw | '' {
   if (!asOf) return '';
@@ -224,10 +232,10 @@ function commands(s: Session) {
   }
   if (canOpen(s.role, '/agents/x')) for (const r of ROLES) out.push({ label: r.title, href: `/agents/${r.id}`, group: 'Agents', hint: deptName(r.dept) });
   if (canOpen(s.role, '/settings')) for (const [id, label] of SETTINGS_TABS) out.push({ label: `Settings: ${label}`, href: `/settings?tab=${id}`, group: 'Settings' });
-  if (s.role === 'founder') out.push({ label: 'Pause or resume everything', href: '/settings?tab=controls#emergency', group: 'Controls' }, { label: 'Review decisions', href: '/attention?tab=decisions', group: 'Controls' }, { label: 'Run the engineering planner', href: '/engineering#planner', group: 'Controls' });
+  if (s.role === 'founder') out.push({ label: 'Pause or resume everything', href: '/settings?tab=emergency', group: 'Controls' }, { label: 'Review decisions', href: '/attention?tab=decisions', group: 'Controls' }, { label: 'Run the engineering planner', href: '/engineering#planner', group: 'Controls' });
   return out;
 }
-export const SETTINGS_TABS: [string, string][] = [['controls', 'Controls and budgets'], ['integrations', 'Integrations'], ['routing', 'Model routing'], ['policies', 'Policies'], ['schedules', 'Schedules'], ['people', 'People']];
+export const SETTINGS_TABS: [string, string][] = [['general', 'General'], ['permissions', 'Permissions'], ['ai-models', 'AI Models'], ['integrations', 'Integrations'], ['budgets', 'Budgets & Limits'], ['policies', 'Policies'], ['schedules', 'Schedules'], ['emergency', 'Emergency Controls']];
 
 // ---------------------------------------------------------------- shell
 
