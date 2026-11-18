@@ -11,10 +11,12 @@
 ## Not done
 Everything in REQUIREMENTS.md still marked todo: tokens/component doc, 12 distinctive overviews, ~75 secondary screens, universal drawer rebuild, contracts + demo adapter, charts/Gantt/service map islands, Pass B backend, Codex reviews, accessibility and responsive polish.
 
-## Blocked on you
-1. G-ENV-1: start Docker Desktop and run `docker compose up -d` (or give `OPS_TEST_DATABASE_URL`) so I can run the app and `test/server.test.ts`. I edited that test (rail links per role, department tabs, attention badge) without being able to run it.
-2. G-ENV-2: Impeccable and Taste skills are not installed here; say whether to install them or accept the `design-skills:*` substitution.
-3. Package manager: `pnpm` is not on PATH; I used `npx pnpm`.
+## Verified (checkpoint 2, Docker up)
+- `docker compose up -d` (Postgres on 54330) plus `CREATE DATABASE studio_ops_test`. `test/server.test.ts` 26/26 pass. Full `test/*.test.ts`: 75/83; the 7 failures are engineering-scope/release/docker-sandbox tests (git and sandbox behaviour on Windows), 2 of which also fail with my changes stashed. Not caused by the UI work, not investigated further.
+- Fixed a Windows-only bug in `/assets/*` (path check used `/`, so all assets 404'd on Windows); now uses `path.sep`.
+- Rendered the real app in the browser (founder login against the dev DB): `/attention`, `/workforce?tab=live-activity`, `/departments/engineering?tab=work-board`. Found and fixed rail overlap (groups shrank over each other).
 
-## Next
-Tokens + DESIGN-SYSTEM.md, then Headquarters, Engineering and Finance high-fidelity overviews with the demo adapter and typed contracts, then Codex review.
+## Known issues / next
+- The top-bar "Live" dot is green while every department shows Unavailable (no worker running). Spec requires Live only when connected and fresh: todo.
+- Remaining work is unchanged from "Not done" above. Next: tokens + DESIGN-SYSTEM.md, then Headquarters, Engineering, Finance overviews with typed contracts and the demo adapter, then Codex review.
+- Impeccable/Taste skills still not installed (G-ENV-2).

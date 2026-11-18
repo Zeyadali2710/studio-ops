@@ -436,5 +436,5 @@ test('the attention count and the Decisions and Incidents badges come from recor
   await sql.begin((tx) => openCase(tx, { kind: 'incident', source: 't', sourceExternalId: 'ui02-incident', department: 'reliability', owner: 'rel.incident_coord', title: 'Readiness failing', severity: 'P1', actor: 't' }));
   const page = (await app.inject({ method: 'GET', url: '/overview', headers: { cookie } })).body;
   assert.match(page, new RegExp(`aria-label="${n + 1} items? need you"`));
-  assert.match(page, /<a href="\/attention" title="Needs Your Attention">.*?<span class="count" aria-label="\d+ waiting">/s, 'open items surface on the attention entry');
+  assert.match(page, /<a href="\/attention"\s+title="Needs Your Attention">.*?<span class="count" aria-label="\d+ waiting">/s, 'open items surface on the attention entry');
 });

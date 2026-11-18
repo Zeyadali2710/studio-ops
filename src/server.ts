@@ -6,7 +6,7 @@
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
-import { join, normalize } from 'node:path';
+import { join, normalize, sep } from 'node:path';
 import type { Sql } from './db.ts';
 import { audit, getSetting, setSetting, sha256 } from './db.ts';
 import { login, logout, sessionFor, canOpen, type Session } from './auth.ts';
@@ -127,7 +127,7 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     const rel = normalize(String((req.params as any)['*'] ?? '')).replace(/^(\.\.(\/|\\|$))+/, '');
     const file = join(PUBLIC, rel);
     const type = TYPES[rel.split('.').pop() ?? ''];
-    if (!type || !file.startsWith(PUBLIC + '/') || !existsSync(file)) return reply.code(404).send('Not found');
+    if (!type || !file.startsWith(PUBLIC + sep) || !existsSync(file)) return reply.code(404).send('Not found');
     reply.header('Cache-Control', (req.query as any).v ? 'public, max-age=31536000, immutable' : 'no-cache');
     return reply.type(type).send(readFileSync(file));
   });

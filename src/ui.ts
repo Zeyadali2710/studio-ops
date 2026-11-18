@@ -19,7 +19,7 @@ export function html(strings: TemplateStringsArray, ...vals: unknown[]): Raw {
 }
 
 /** Bump when public/ assets change so browsers refetch them. */
-export const ASSET_VERSION = '20261118a';
+export const ASSET_VERSION = '20261118b';
 
 export const money = (cents: number | null | undefined) => cents == null ? '—' : `A$${(Number(cents) / 100).toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 export function ago(d: Date | string | null | undefined): string {

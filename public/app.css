@@ -765,7 +765,7 @@ html:not([data-view="office"]) .floor-bar [aria-label="Show"] { display: none; }
 }
 
 /* ------------------------------------------------------------------ redesign-03: grouped rail, rounded segmented department tabs */
-.nav-group { display: grid; gap: 2px; }
+.nav-group { display: grid; gap: 2px; flex: none; }
 .nav-group + .nav-group { margin-top: var(--s2); }
 .nav-group .nav-label { margin-top: var(--s3); }
 .rail .nav-group:has(#nav-departments) { min-height: 0; }
