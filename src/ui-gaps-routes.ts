@@ -63,5 +63,19 @@ export function registerUiGaps(app: FastifyInstance, sql: Sql) {
     return reply.redirect(`${to}${to.includes('?') ? '&' : '?'}b=${r}`, 303);
   });
   route('/objectives/dates', '/departments/executive?tab=objectives', (a, b) => setObjectiveDates(sql, a, b));
+  app.post('/knowledge/:id/approve', async (req, reply) => {
+    const s = req.session; if (!s || s.role !== 'founder') return reply.code(404).send('Not found');
+    const b = (req.body ?? {}) as Body; if (!b.csrf || b.csrf !== s.csrf) return reply.code(403).send('CSRF token missing or wrong');
+    const id = (req.params as { id: string }).id; let r: Outcome = 'invalid';
+    if (UUID.test(id)) r = await sql.begin(async (tx): Promise<Outcome> => {
+      const [k] = await tx<{ slug: string; version: number; status: string }[]>`SELECT slug, version, status FROM knowledge WHERE id = ${id} FOR UPDATE`;
+      if (!k) return 'not_found'; if (k.status !== 'draft') return 'unchanged';
+      await tx`UPDATE knowledge SET status = 'approved', approved_by = ${s.userId}, effective_from = now(), checked_at = now() WHERE id = ${id}`;
+      await audit(tx, { actor: s.userId, action: 'knowledge.approved', result: 'ok', resource: id, detail: { slug: k.slug, version: k.version, role: 'founder' } });
+      return 'done';
+    });
+    const to = back(req, '/departments/knowledge?tab=change-review');
+    return reply.redirect(`${to}${to.includes('?') ? '&' : '?'}b=${r}`, 303);
+  });
   route('/org/reports-to', '/workforce?tab=organisation', (a, b) => setReportsTo(sql, a, b));
 }
