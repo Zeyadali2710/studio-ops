@@ -1,5 +1,6 @@
 import type { Sql } from '../db.ts';
 import { runGsc, type GscFetcher } from './gsc.ts';
+import { runInstagram } from './instagram.ts';
 import { syncApplicationFees } from './finance.ts';
 import { syncDisputes } from './complaints.ts';
 import { queueSurveys } from './support.ts';
@@ -13,7 +14,7 @@ import { SvcError } from './shared-b.ts';
  */
 export type IngestStatus = 'ok' | 'unavailable' | 'failed' | 'skipped';
 export interface IngestOutcome { status: IngestStatus; reason?: string; [k: string]: unknown }
-export type IngestSummary = Record<'gsc' | 'commission' | 'disputes' | 'surveys', IngestOutcome>;
+export type IngestSummary = Record<'gsc' | 'social' | 'commission' | 'disputes' | 'surveys', IngestOutcome>;
 
 const DAY = 86_400;
 let running = false;
@@ -35,11 +36,12 @@ const unavailable = (reason: string): IngestOutcome => ({ status: 'unavailable',
 export async function runIngestion(sql: Sql, o: { env?: NodeJS.ProcessEnv; fetcher?: GscFetcher } = {}): Promise<IngestSummary> {
   const env = o.env ?? process.env;
   const skipped: IngestOutcome = { status: 'skipped', reason: 'a run is already in progress' };
-  if (running) return { gsc: skipped, commission: skipped, disputes: skipped, surveys: skipped };
+  if (running) return { gsc: skipped, social: skipped, commission: skipped, disputes: skipped, surveys: skipped };
   running = true;
   try {
     const system = { userId: 'system.ingest', role: 'founder' as const };
     const gsc = env.GSC_SERVICE_ACCOUNT ? await gated(sql, 'gsc', DAY, async () => ({ ...(await runGsc(sql, { env, fetcher: o.fetcher })) })) : unavailable('GSC_SERVICE_ACCOUNT is not set');
+    const social = env.SOCIAL_TOKEN ? await gated(sql, 'social', DAY, async () => ({ ...(await runInstagram(sql, { env, fetcher: o.fetcher })) })) : unavailable('SOCIAL_TOKEN is not set');
     const key = env.STRIPE_RESTRICTED_KEY;
     const commission = key ? await gated(sql, 'commission', DAY, async () => ({ ...(await syncApplicationFees(sql, { key, fetcher: o.fetcher })) })) : unavailable('STRIPE_RESTRICTED_KEY is not set');
     const disputes = key ? await gated(sql, 'disputes', DAY, async (): Promise<IngestOutcome> => {
@@ -50,6 +52,6 @@ export async function runIngestion(sql: Sql, o: { env?: NodeJS.ProcessEnv; fetch
       }
     }) : unavailable('STRIPE_RESTRICTED_KEY is not set');
     const surveys = await gated(sql, 'surveys', 900, async () => { const r = await queueSurveys(sql, { env }); return { ...r }; });
-    return { gsc, commission, disputes, surveys };
+    return { gsc, social, commission, disputes, surveys };
   } finally { running = false; }
 }
