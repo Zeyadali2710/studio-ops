@@ -132,7 +132,7 @@ html[data-rail="mini"] .who { justify-content: center; padding-inline: 0; }
 .attention-btn:hover { text-decoration: none; }
 .attention-btn.has { color: var(--ink); }
 .attention-btn .count { position: absolute; top: 0; right: -2px; min-width: 16px; height: 16px; padding: 0 4px; font-size: 11px; background: var(--bad); color: var(--bg); }
-main { padding: var(--s5) var(--s5) var(--s7); width: 100%; max-width: 1360px; margin: 0 auto; display: grid; gap: var(--s4); align-content: start; grid-template-columns: minmax(0, 1fr); }
+main { padding: var(--s5) var(--s5) var(--s7); width: 100%; margin: 0 auto; display: grid; gap: var(--s4); align-content: start; grid-template-columns: minmax(0, 1fr); }
 main.wide { max-width: none; }
 main:focus { outline: none; }
 .page-head { display: grid; gap: var(--s1); padding-bottom: var(--s1); min-width: 0; }
