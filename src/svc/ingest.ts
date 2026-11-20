@@ -26,7 +26,7 @@ async function gated(sql: Sql, job: string, everySec: number, fn: () => Promise<
   if (!claimed) return { status: 'skipped' };
   let out: IngestOutcome;
   try { out = await fn(); } catch (e) { out = { status: 'failed', reason: String((e as Error).message ?? e).slice(0, 200) }; }
-  const back = out.status === 'failed' ? Math.max(0, everySec - 3600) : 0; // a failure may retry in an hour
+  const back = out.status === 'failed' || out.status === 'unavailable' ? Math.max(0, everySec - 3600) : 0; // a failure may retry in an hour
   await sql`UPDATE heartbeats SET status = ${out.status}, detail = ${sql.json(out as never)}, at = now() - ${back}::int * interval '1 second' WHERE component = ${component}`.catch(() => {});
   return out;
 }
