@@ -32,7 +32,7 @@ function kpis(cases: CxCase[], replies: Map<string, Date>, csat: Csat): Raw {
     kpi('Overdue', m.late.length, m.open.length ? `of ${m.open.length} open, past deadline` : 'nothing open', m.late.length ? 'bad' : ''),
     kpi('First response', m.frt.length ? dur(median(m.frt)) : '—', m.frt.length ? `median, ${plural(m.frt.length, 'case')} replied` : 'no replies recorded yet'),
     kpi('Resolution', m.res.length ? dur(median(m.res)) : '—', m.res.length ? `median, ${plural(m.res.length, 'closed case')}` : 'no closed cases yet'),
-    kpi('Satisfaction', csat.responses ? `${csat.average} / 5` : raw('<span class="pill t-muted">No ratings yet</span>'), csat.responses ? `average of ${plural(csat.responses, 'recorded rating')}; ${Math.round((csat.satisfiedShare ?? 0) * 100)}% scored 4 or 5` : 'ratings are recorded by hand; the survey link channel is not connected'));
+    kpi('Satisfaction', csat.responses ? `${csat.average} / 5` : raw('<span class="pill t-muted">No ratings yet</span>'), csat.responses ? `average of ${plural(csat.responses, 'recorded rating')}; ${Math.round((csat.satisfiedShare ?? 0) * 100)}% scored 4 or 5` : 'ratings come from survey email links (once the support-csat template is approved and email is configured) or are recorded by hand'));
 }
 
 function list(cases: CxCase[], sel: string | undefined, founder: boolean, base: string): Raw {
@@ -122,7 +122,7 @@ async function slaSection(sql: Sql, s: Session): Promise<Raw> {
 }
 async function csatSection(sql: Sql, s: Session): Promise<Raw> {
   const c = await csatSummary(sql, { userId: s.userId, role: s.role });
-  return section('Customer satisfaction', c.responses ? html`<p class="lede"><strong>${c.average} / 5</strong> <span>${plural(c.responses, 'recorded rating')}</span></p>${table(c.distribution, [['Score', (d) => d.score], ['Ratings', (d) => d.count]], '', 'num dense')}<p class="hint">${c.basis}.</p>${c.recent.some((r) => r.comment) ? html`<ul class="plain">${c.recent.filter((r) => r.comment).map((r) => html`<li>${r.score}/5 · ${r.comment}</li>`)}</ul>` : ''}` : html`<p class="dim">No records yet. Record a rating from a closed case in the Inbox. Sending surveys to customers is not connected.</p>`, 'Comments are customer text: founder only', { id: 'cx-csat' });
+  return section('Customer satisfaction', c.responses ? html`<p class="lede"><strong>${c.average} / 5</strong> <span>${plural(c.responses, 'recorded rating')}</span></p>${table(c.distribution, [['Score', (d) => d.score], ['Ratings', (d) => d.count]], '', 'num dense')}<p class="hint">${c.basis}.</p>${c.recent.some((r) => r.comment) ? html`<ul class="plain">${c.recent.filter((r) => r.comment).map((r) => html`<li>${r.score}/5 · ${r.comment}</li>`)}</ul>` : ''}` : html`<p class="dim">No records yet. Record a rating from a closed case in the Inbox. Survey emails are sent after a case resolves once the support-csat template is approved in Knowledge and email delivery is configured.</p>`, 'Comments are customer text: founder only', { id: 'cx-csat' });
 }
 async function articleSection(sql: Sql, s: Session, slugs: string[]): Promise<Raw> {
   const st = await articleStats(sql, { userId: s.userId, role: s.role }, 30);

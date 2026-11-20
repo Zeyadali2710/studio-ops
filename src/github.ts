@@ -58,9 +58,25 @@ export async function pushBranch(cwd: string, repo: string, ref: string, branch:
   await run(['push', '-q', `--force-with-lease=refs/heads/${branch}:${tip}`, url, `${ref}:refs/heads/${branch}`]);
 }
 
-export interface PullRequest { number: number; html_url: string; head: { sha: string }; state: string; merged: boolean; merge_commit_sha?: string | null; mergeable_state?: string }
+export interface PullRequest { number: number; html_url: string; head: { sha: string; ref?: string }; state: string; merged: boolean; merge_commit_sha?: string | null; mergeable_state?: string; title?: string; additions?: number; deletions?: number; changed_files?: number; created_at?: string }
 
 export type GithubFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+async function ghGet<T>(path: string, token: string, fetcher: GithubFetch): Promise<T> {
+  const res = await fetcher(`${API}${path}`, { headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', Authorization: `token ${token}`, 'User-Agent': 'studio-ops' }, signal: AbortSignal.timeout(30_000) });
+  const text = await res.text();
+  const body = text ? JSON.parse(text) : {};
+  if (res.status !== 200) throw new Error(`GitHub GET ${path.split('?')[0]} failed (HTTP ${res.status}): ${(body as { message?: string }).message ?? ''}`);
+  return body as T;
+}
+
+/** Most recently updated PRs (open, closed and merged). The list payload has no diff stats or merged flag: use getPullRequest per PR for those. */
+export const listPullRequests = (repo: string, token: string, fetcher: GithubFetch = fetch, perPage = 30) =>
+  ghGet<(Omit<PullRequest, 'merged'> & { merged_at?: string | null })[]>(`/repos/${repo}/pulls?state=all&sort=updated&direction=desc&per_page=${perPage}`, token, fetcher);
+
+export interface CheckRun { id: number; name: string; status: string; conclusion: string | null; started_at?: string | null; completed_at?: string | null; html_url?: string }
+export const listCheckRuns = async (repo: string, token: string, sha: string, fetcher: GithubFetch = fetch): Promise<CheckRun[]> =>
+  (await ghGet<{ check_runs?: CheckRun[] }>(`/repos/${repo}/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`, token, fetcher)).check_runs ?? [];
 
 /** Reads a PR through the same GitHub App installation token used to open it. */
 export async function getPullRequest(repo: string, token: string, pr: number, fetcher: GithubFetch = fetch): Promise<PullRequest> {

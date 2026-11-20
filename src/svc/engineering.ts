@@ -1,6 +1,7 @@
 /** Engineering delivery data: dated plan (with dependency-enforced moves), milestones, code changes, build/test results. No external effects. */
 import type { Sql, Tx } from '../db.ts';
-import { audit } from '../db.ts';
+import { audit, heartbeat } from '../db.ts';
+import { ownerRepo, installationToken, listPullRequests, listCheckRuns, getPullRequest, type GithubFetch, type CheckRun } from '../github.ts';
 import type { GanttResponse, GanttTask, MoveResult } from '../contracts/gantt.ts';
 import { CreatePlanItem, type BuildRunRow, type CodeChangeRow, type MilestoneRow } from '../contracts/engineering.ts';
 import { idempotent, requireFounder } from './idem.ts';
@@ -90,4 +91,59 @@ export async function listBuildRuns(sql: Sql, limit = 60): Promise<BuildRunRow[]
 export async function listCodeChanges(sql: Sql, limit = 40): Promise<CodeChangeRow[]> {
   const rows = await sql<{ id: string; repo: string; branch: string | null; pr_number: number | null; pr_url: string | null; title: string; status: CodeChangeRow['status']; files_changed: number; additions: number; deletions: number; case_id: string | null; created_at: Date }[]>`SELECT id, repo, branch, pr_number, pr_url, title, status, files_changed, additions, deletions, case_id, created_at FROM code_changes ORDER BY created_at DESC LIMIT ${limit}`;
   return rows.map((r) => ({ id: r.id, repo: r.repo, branch: r.branch, prNumber: r.pr_number, prUrl: r.pr_url, title: r.title, status: r.status, filesChanged: r.files_changed, additions: r.additions, deletions: r.deletions, caseId: r.case_id, createdAt: r.created_at.toISOString() }));
+}
+
+// ---------------------------------------------------------------- GitHub ingestion
+
+const checkKind = (name: string): BuildRunRow['kind'] => /lint/i.test(name) ? 'lint' : /type/i.test(name) ? 'typecheck' : /smoke/i.test(name) ? 'smoke' : /test|spec/i.test(name) ? 'test' : 'build';
+const checkStatus = (c: CheckRun): BuildRunRow['status'] => c.status !== 'completed' ? 'running' : c.conclusion === 'skipped' ? 'skipped' : ['success', 'neutral'].includes(c.conclusion ?? '') ? 'passed' : 'failed';
+
+/** owner/repo for each configured repo that has a GitHub remote; others are skipped. */
+async function githubRepos(sql: Sql): Promise<Record<string, string>> {
+  const { repos, sh } = await import('../engineering.ts'); // lazy: engineering.ts imports the supervisor, which imports this file
+  const out: Record<string, string> = {};
+  for (const [id, r] of Object.entries(await repos(sql))) {
+    try {
+      const url = r.remote && r.remote !== 'origin' ? r.remote : (await sh('git remote get-url origin', r.path)).out;
+      out[id] = ownerRepo(url);
+    } catch { /* not a GitHub repo, or checkout missing */ }
+  }
+  return out;
+}
+
+/**
+ * Stores recent PRs (code_changes, counts and links only, never diffs) and the check runs on their head commits (build_runs).
+ * Idempotent: PRs upsert on (repo, pr_number); a check run is one row keyed by its GitHub id inside detail. Tests inject everything.
+ */
+export async function ingestGithub(sql: Sql, o: { fetcher?: GithubFetch; token?: (gh: string) => Promise<string>; repos?: Record<string, string> } = {}): Promise<{ prs: number; checks: number }> {
+  const fetcher = o.fetcher ?? fetch; const tokenFor = o.token ?? installationToken;
+  let prs = 0; let checks = 0;
+  for (const [repoId, gh] of Object.entries(o.repos ?? await githubRepos(sql))) {
+    const token = await tokenFor(gh);
+    for (const item of await listPullRequests(gh, token, fetcher)) {
+      const pr = await getPullRequest(gh, token, item.number, fetcher);
+      const status = pr.merged ? 'merged' : pr.state === 'closed' ? 'closed' : 'open';
+      const runs = await listCheckRuns(gh, token, pr.head.sha, fetcher);
+      await sql.begin(async (tx) => {
+        await tx`SELECT pg_advisory_xact_lock(hashtext('ingest-github'))`;
+        const [c] = await tx<{ id: string }[]>`SELECT id FROM cases WHERE data->>'pr' = ${pr.html_url} LIMIT 1`;
+        const [row] = await tx<{ case_id: string | null }[]>`INSERT INTO code_changes (case_id, repo, branch, pr_number, pr_url, title, status, files_changed, additions, deletions, created_at)
+          VALUES (${c?.id ?? null}, ${repoId}, ${pr.head.ref ?? null}, ${pr.number}, ${pr.html_url}, ${(pr.title ?? `PR #${pr.number}`).slice(0, 300)}, ${status}, ${pr.changed_files ?? 0}, ${pr.additions ?? 0}, ${pr.deletions ?? 0}, ${pr.created_at ?? new Date().toISOString()})
+          ON CONFLICT (repo, pr_number) WHERE pr_number IS NOT NULL DO UPDATE SET title = EXCLUDED.title, branch = EXCLUDED.branch, status = EXCLUDED.status, files_changed = EXCLUDED.files_changed,
+            additions = EXCLUDED.additions, deletions = EXCLUDED.deletions, case_id = COALESCE(code_changes.case_id, EXCLUDED.case_id) RETURNING case_id`;
+        for (const r of runs) {
+          const upd = { kind: checkKind(r.name), status: checkStatus(r), ms: r.started_at && r.completed_at ? Math.max(0, Date.parse(r.completed_at) - Date.parse(r.started_at)) : null };
+          const detail = { checkRunId: r.id, name: r.name.slice(0, 200), conclusion: r.conclusion, url: r.html_url ?? null, repoFullName: gh };
+          const done = await tx`UPDATE build_runs SET kind = ${upd.kind}, status = ${upd.status}, duration_ms = ${upd.ms}, case_id = COALESCE(case_id, ${row?.case_id ?? null}), detail = ${tx.json(detail as never)}
+            WHERE source = 'github' AND repo = ${repoId} AND detail->>'checkRunId' = ${String(r.id)} RETURNING 1`;
+          if (!done.length) await tx`INSERT INTO build_runs (case_id, repo, commit_sha, kind, status, duration_ms, source, detail, started_at)
+            VALUES (${row?.case_id ?? null}, ${repoId}, ${pr.head.sha}, ${upd.kind}, ${upd.status}, ${upd.ms}, 'github', ${tx.json(detail as never)}, ${r.started_at ?? new Date().toISOString()})`;
+          checks++;
+        }
+        prs++;
+      });
+    }
+  }
+  await heartbeat(sql, 'ingest:github', 'ok', { prs, checks });
+  return { prs, checks };
 }

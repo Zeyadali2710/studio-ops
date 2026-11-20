@@ -160,7 +160,7 @@ const analyticsTab = async (sql: Sql) => {
       return section('Posts published per week', miniBars(weeks, String, 'Posts published per week') || emptyState('Not enough published posts to show a trend.'), 'Measured by this system; not audience reach'); }, { id: 'mk-an-weekly' })}
     ${await safePanel('Salon leads by recorded source', async () => { const src = await sql<{ source: string; n: number }[]>`SELECT source, count(*)::int n FROM contacts WHERE kind = 'salon' GROUP BY source ORDER BY n DESC LIMIT 8`;
       return section('Salon leads by recorded source', src.length ? table(src, [['Source', (r) => humanize(r.source)], ['Salons', (r) => r.n]]) : emptyState('No salon leads yet.'), 'Source as entered on the contact; not campaign attribution'); }, { id: 'mk-an-leads' })}
-    ${section('Limitations', html`<ul class="mk-lim"><li>Lead source is a free-text label, not proof a campaign caused the lead.</li><li>Spend comes from the campaign record, not from the ad platform.</li><li>No channel analytics feed is connected, so audience measures are unavailable rather than zero.</li></ul>`)}`;
+    ${section('Limitations', html`<ul class="mk-lim"><li>Lead source is a free-text label, not proof a campaign caused the lead.</li><li>Spend comes from the campaign record, not from the ad platform.</li><li>Only Search Console (clicks and impressions) can report measured values, and only once its key works; other channels are unavailable rather than zero.</li></ul>`)}`;
 };
 
 export const dept: DeptModule = {

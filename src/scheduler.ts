@@ -79,8 +79,8 @@ export function currentPeriod(cadence: string, now: Date, tz: string): { key: st
 export async function runDueSchedules(sql: Sql, now = new Date()): Promise<string[]> {
   const fired: string[] = [];
   const rows = await sql<{ id: string; department: string; workflow: string; cadence: string; timezone: string; overlap: string; paused: boolean; budget_mode: string | null }[]>`
-    SELECT s.id, s.department, s.workflow, s.cadence, s.timezone, s.overlap, d.paused
-      FROM schedules s JOIN departments d ON d.id = s.department WHERE s.enabled`;
+    SELECT s.id, s.department, s.workflow, COALESCE(s.cadence_override, s.cadence) AS cadence, s.timezone, s.overlap, d.paused
+      FROM schedules s JOIN departments d ON d.id = s.department WHERE s.enabled AND NOT s.paused`; // founder pause/disable: not consumed, fires after resume
   for (const s of rows) {
     const per = currentPeriod(s.cadence, now, s.timezone);
     await sql`UPDATE schedules SET next_run_at = ${now >= per.dueAt ? per.nextAt : per.dueAt} WHERE id = ${s.id}`;

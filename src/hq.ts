@@ -105,20 +105,22 @@ export function healthCard(sql: Sql): Promise<Raw> {
 // ---------------------------------------------------------------- Company Roadmap
 
 type Plan = Awaited<ReturnType<typeof objectivePlan>>;
-const MS_HINT = 'Bars run from an objective’s first milestone to its target date; the filled part is the recorded percent complete. Dates are the ones entered on objectives and milestones. A projection appears only when a start and a percent are recorded, and it is labelled as an estimate.';
+const MS_HINT = 'Bars run from an objective’s start date (or first milestone) to its target date; the filled part is the recorded percent complete. Dates are the ones entered on objectives and milestones. A start date is the one entered on the objective; without one the bar starts at the first milestone. A projection appears only when a start and a percent are recorded, and it is labelled as an estimate.';
 
 export function roadmapPanel(sql: Sql, s: Session, today: string): Promise<Raw> {
   return safePanel('Company roadmap', async () => {
     const [plan, eng] = await Promise.all([objectivePlan(sql, actorOf(s), today), listMilestones(sql)]);
-    return renderRoadmap(plan, eng, today);
+    const starts = new Map((await sql<{ id: string; start_date: string }[]>`SELECT id, start_date::text FROM objectives WHERE start_date IS NOT NULL`).map((r) => [r.id, r.start_date]));
+    return renderRoadmap(plan, eng, today, starts);
   }, { id: 'roadmap', region: 'roadmap' });
 }
 
-export function renderRoadmap(plan: Plan, eng: Awaited<ReturnType<typeof listMilestones>>, today: string): Raw {
+/** `starts` maps objective id to a recorded start date (objectives.start_date); without one the bar falls back to the first milestone. */
+export function renderRoadmap(plan: Plan, eng: Awaited<ReturnType<typeof listMilestones>>, today: string, starts: Map<string, string> = new Map()): Raw {
   const open = plan.objectives.filter((o) => o.status === 'proposed' || o.status === 'approved').slice(0, 8);
   const link = html`<a href="/departments/executive?tab=company-plan">Company plan</a>`;
   if (!open.length && !eng.length) return section('Company roadmap', emptyState('No roadmap recorded yet.', html`Objectives, target dates and milestones are set under ${link}; engineering milestones under Engineering.`), '', { id: 'roadmap', region: 'roadmap' });
-  const dates = [today, ...open.flatMap((o) => [o.target_date, ...o.milestones.map((m) => m.due_on)]), ...eng.map((m) => m.date)].filter(Boolean) as string[];
+  const dates = [today, ...open.flatMap((o) => [starts.get(o.id), o.target_date, ...o.milestones.map((m) => m.due_on)]), ...eng.map((m) => m.date)].filter(Boolean) as string[];
   const lo = dates.reduce((a, b) => (a < b ? a : b)); const hiRaw = dates.reduce((a, b) => (a > b ? a : b));
   const hi = hiRaw === lo ? addDays(lo, 30) : hiRaw;
   const total = (Date.parse(hi) - Date.parse(lo)) / DAY;
@@ -132,7 +134,9 @@ export function renderRoadmap(plan: Plan, eng: Awaited<ReturnType<typeof listMil
 
   const row = (o: typeof open[number]) => {
     const due = o.milestones.map((m) => m.due_on).filter((d) => !o.target_date || d <= o.target_date).sort()[0];
-    const start = due && o.target_date && due < o.target_date ? due : null;
+    const real = starts.get(o.id) ?? null;
+    const start = real && (!o.target_date || real <= o.target_date) ? real : due && o.target_date && due < o.target_date ? due : null;
+    const startKind = start && start === real ? 'recorded' : 'first milestone';
     const pct = o.progress_pct;
     let proj: string | null = null;
     if (start && pct && pct > 0 && pct < 100 && start < today) proj = addDays(start, Math.round((Date.parse(today) - Date.parse(start)) / DAY / (pct / 100)));
@@ -141,7 +145,7 @@ export function renderRoadmap(plan: Plan, eng: Awaited<ReturnType<typeof listMil
     return html`<li class="hq-rm-row ${o.overdue ? 'is-late' : ''}"><div class="hq-rm-label">
         <p class="hq-rm-title">${o.title}</p>
         <p class="hq-rm-meta">${o.owner_dept ? html`${deptDot(o.owner_dept)}${deptName(o.owner_dept)}` : 'No owner department'} · ${badge(o.status)}</p>
-        <p class="hq-rm-meta">${pct == null ? 'Progress not recorded' : `${pct}% complete`}${o.target_date ? ` · target ${o.target_date}` : ' · no target date'}${o.overdue ? html` · <strong class="hq-late">${icon('clock')}Late</strong>` : ''}</p>
+        <p class="hq-rm-meta">${pct == null ? 'Progress not recorded' : `${pct}% complete`}${start ? ` · start ${start} (${startKind})` : ' · no start date'}${o.target_date ? ` · target ${o.target_date}` : ' · no target date'}${o.overdue ? html` · <strong class="hq-late">${icon('clock')}Late</strong>` : ''}</p>
         ${proj ? html`<p class="hq-rm-meta">Projected ${proj} <span class="pill t-warn">Estimate</span>${o.target_date && proj > o.target_date ? ' after the target' : ''}</p>` : ''}
         ${waits.length ? html`<p class="hq-rm-meta">Waits on: ${waits.join(', ')}</p>` : ''}
         ${lateMs.map((m) => html`<p class="hq-rm-meta hq-late">${icon('clock')}Late milestone: ${m.title}, due ${m.due_on}</p>`)}</div>
@@ -180,7 +184,8 @@ export async function deptHealthPanel(sql: Sql, s: Session, f: Floor, spendHtml:
         ${founder ? html`<span class="hq-dept-line"><span class="dim">Priority</span> ${priority ?? 'No open case'}</span>` : ''}
         <span class="hq-dept-line"><span class="dim">Agents</span> ${active} active of ${team.length}${blockers ? html` · <strong class="hq-late">${plural(blockers, 'blocker')}</strong>` : ' · no blockers'}</span>
         <span class="hq-dept-sum">${st.state === 'idle' ? (st.why.replace(/^Idle: queue empty\.\s*/, '') || 'Queue empty.') : st.why}</span>`;
-      return html`<li>${open ? html`<a class="hq-dept s-${st.state}" data-dept-tile="${d.id}" href="/departments/${d.id}">${inner}</a>` : html`<div class="hq-dept s-${st.state}" data-dept-tile="${d.id}">${inner}</div>`}</li>`;
+      // Clicking a tile filters the Company floor to that department (public/hq.js); without JavaScript the link opens the department as before.
+      return html`<li>${open ? html`<a class="hq-dept s-${st.state}" data-dept-tile="${d.id}" data-dept-filter="${d.id}" aria-pressed="false" href="/departments/${d.id}">${inner}</a>` : html`<button type="button" class="hq-dept s-${st.state}" data-dept-tile="${d.id}" data-dept-filter="${d.id}" aria-pressed="false">${inner}</button>`}</li>`;
     });
     return section('Department health', html`<ul class="hq-depts" role="list">${tiles}</ul>`, spendHtml, { id: 'dept-health', region: 'dept-health' });
   }, { id: 'dept-health', region: 'dept-health' });

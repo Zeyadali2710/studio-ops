@@ -1,6 +1,6 @@
 import type { DeptModule } from './types.ts';
 import type { Sql } from '../db.ts';
-import { listFindings, listVulnerabilities, listAccessReviews, latestReviews, scannerSources } from '../svc/security.ts';
+import { listFindings, listVulnerabilities, listAccessReviews, latestReviews, scannerSources, scannersLastRun } from '../svc/security.ts';
 import { html, raw, section, kpi, stats, table, badge, humanize, time, emptyState, callout, inspectLink, icon, roleTitle, plural, safePanel, shared } from '../ui.ts';
 
 /**
@@ -44,8 +44,8 @@ async function overview(sql: Sql) {
   const openQ = async () => (await allQ()).filter(open);
   const [tiles, heat, timeline, activity, posture, queue, affected] = await Promise.all([
     safePanel('Key figures', async () => {
-      const [all, sources] = await Promise.all([allQ(), scannerSources(sql)]); const items = all.filter(open); const crit = items.filter((f) => f.severity === 'P0' || f.severity === 'P1').length;
-      return stats(kpi('Unresolved findings', items.length, all.length ? `Of ${all.length} recorded` : 'None recorded', items.length ? 'warn' : ''), kpi('Critical or high', crit, 'P0 and P1, unresolved', crit ? 'bad' : ''), kpi('Scanner sources reporting', sources.length || 'None', sources.length ? sources.map((x) => x.source).join(', ') : 'No scan or monitor records exist yet', sources.length ? '' : 'warn'), kpi('Past deadline', items.filter((f) => f.deadline && +new Date(f.deadline) < Date.now()).length, 'Unresolved findings'));
+      const [all, sources, scanned] = await Promise.all([allQ(), scannerSources(sql), scannersLastRun(sql)]); const items = all.filter(open); const crit = items.filter((f) => f.severity === 'P0' || f.severity === 'P1').length;
+      return stats(kpi('Unresolved findings', items.length, all.length ? `Of ${all.length} recorded` : 'None recorded', items.length ? 'warn' : ''), kpi('Critical or high', crit, 'P0 and P1, unresolved', crit ? 'bad' : ''), kpi('Scanner sources reporting', sources.length || 'None', (sources.length ? sources.map((x) => x.source).join(', ') : 'No scan or monitor records exist yet') + (scanned ? `. Nightly scan last ran ${time(scanned)}` : '. Nightly scan has not run yet'), sources.length ? '' : 'warn'), kpi('Past deadline', items.filter((f) => f.deadline && +new Date(f.deadline) < Date.now()).length, 'Unresolved findings'));
     }, { id: 'sec-tiles' }),
     safePanel('Risk by area and severity', async () => section('Risk by area and severity', heatmap(await openQ()), 'Unresolved findings only', { id: 'risk-heatmap' }), { id: 'risk-heatmap' }),
     safePanel('Threat timeline', async () => {

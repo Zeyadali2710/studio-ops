@@ -33,7 +33,7 @@ const WORKER_WRITES: Record<string, string> = {
   roles: 'UPDATE (last_heartbeat)',
 };
 // Founder-only text (privacy log, security notes, access-review notes, customer CSAT comments, review notes, restricted document registers): no worker reads these.
-const WORKER_NO_READ = ['users', 'sessions', 'privacy_case_log', 'security_findings', 'access_reviews', 'csat_responses', 'compliance_review_decisions', 'document_register', 'document_versions'];
+const WORKER_NO_READ = ['users', 'sessions', 'privacy_case_log', 'security_findings', 'access_reviews', 'csat_responses', 'compliance_review_decisions', 'document_register', 'document_versions', 'bank_statement_lines'];
 const DECISION_INSERT_COLUMNS = 'kind, title, proposed_action, action_digest, impact, evidence, case_id, work_order_id, requested_by, expires_at';
 
 export async function grantWorker(tx: Tx): Promise<boolean> {

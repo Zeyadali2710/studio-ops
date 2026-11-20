@@ -99,6 +99,16 @@ export const ROLES: RoleDef[] = [
   r('kq.eval', 'knowledge', 'Evaluation analyst', 'rules', ['read.runs']),
 ];
 
+/** Every tool org.ts gives any role: the only tools a founder may add to a role. */
+export const KNOWN_TOOLS: string[] = [...new Set(ROLES.flatMap((x) => x.tools))].sort();
+/** Restricted mode keeps read tools only. */
+export const isReadOnlyTool = (t: string) => t.startsWith('read.');
+/** What a role may call: code-given tools, minus founder removals, plus founder additions (known tools only), then read-only when restricted. */
+export function effectiveTools(base: string[], removed: string[], added: string[], restricted: boolean): string[] {
+  const t = [...base.filter((x) => !removed.includes(x)), ...added.filter((x) => KNOWN_TOOLS.includes(x) && !base.includes(x))];
+  return restricted ? t.filter(isReadOnlyTool) : t;
+}
+
 /** Spec §15, Australia/Sydney wall clock. weekly:<isoDay>:HH:MM, monthly:<day>:HH:MM. */
 export const SCHEDULES: ScheduleDef[] = [
   { id: 'reliability.heartbeat', dept: 'reliability', workflow: 'reliability.check', cadence: 'every:300' },

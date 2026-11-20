@@ -14,8 +14,12 @@ import { DEPARTMENTS, RESERVE_DEPARTMENTS } from './org.ts';
 import { reconcileResendAmbiguous, runIntegrationProbes } from './integrations.ts';
 import { syncStripe } from './stripe.ts';
 import { githubConfigured } from './github.ts';
+import { runScanners } from './svc/scanners.ts';
+import { runIngestion } from './svc/ingest.ts';
+import { ingestGithub } from './svc/engineering.ts';
 import { reconcileEngineeringPullRequests } from './engineering-reconcile.ts';
 import { purgeCustomerContent } from './retention.ts';
+import { runProbes } from './svc/prober.ts';
 
 export interface Ctx {
   sql: Sql; lease: Lease; wo: Lease['wo']; signal: AbortSignal;
@@ -182,7 +186,11 @@ export async function runSupervisor(sql: Sql, stop?: AbortSignal): Promise<void>
       if (tick % 3600 === 0 && process.env.RESEND_API_KEY) void runResendReconciliationHourly(sql).catch((e) => console.error('[resend reconcile]', (e as Error).message));
       if (tick % 86_400 === 0 && process.env.STRIPE_RESTRICTED_KEY) void syncStripe(sql, { onlyIfOlderThanMs: 86_400_000 }).catch(() => {});
       if (tick % 86_400 === 0) void purgeCustomerContent(sql, { reason: 'retention' }).catch((e) => console.error('[retention]', (e as Error).message));
+      if (tick % 30 === 0) void runProbes(sql).catch((e) => console.error('[probes]', (e as Error).message));
       if (tick % 900 === 0) await sweepHandoffs(sql);
+      if (tick % 300 === 0) void runIngestion(sql).catch((e) => console.error('[ingest]', (e as Error).message));
+      if (tick % 86_400 === 0) void runScanners(sql).catch((e) => console.error('[scanners]', (e as Error).message));
+      if (tick % 600 === 0 && githubConfigured()) void ingestGithub(sql).catch((e) => console.error('[github ingest]', (e as Error).message));
     } catch (e) {
       console.error('[supervisor]', (e as Error).message);
     }

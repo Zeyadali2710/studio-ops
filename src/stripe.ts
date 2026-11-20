@@ -116,3 +116,26 @@ export async function syncStripe(sql: Sql, o: { key?: string; fetcher?: StripeFe
     throw new Error(safe);
   } finally { running = false; }
 }
+
+/** One read-only GET /v1/<path> list, paginated (newest first). A refusal or network failure is returned, never thrown, so callers can show "unavailable". */
+export type StripeList<T> = { ok: true; data: T[]; complete: boolean } | { ok: false; status: number; message: string; permission: boolean };
+export async function fetchStripeList<T extends { id: string }>(key: string, path: string, params: Record<string, string>, fetcher: StripeFetcher = fetch, maxPages = 20): Promise<StripeList<T>> {
+  const out: T[] = []; let after: string | undefined; let more = false;
+  for (let page = 0; page < maxPages; page++) {
+    const q = new URLSearchParams({ limit: '100', ...params }); if (after) q.set('starting_after', after);
+    let res: Response;
+    try { res = await fetcher(`https://api.stripe.com/v1/${path}?${q}`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15_000) }); }
+    catch (e) { return { ok: false, status: 0, permission: false, message: `Stripe request failed: ${String((e as Error).message ?? e).replaceAll(key, '[redacted]').slice(0, 160)}` }; }
+    if (!res.ok) {
+      let detail = '';
+      try { detail = String(((await res.json()) as { error?: { message?: unknown } }).error?.message ?? '').replaceAll(key, '[redacted]').slice(0, 160); } catch { /* status is enough */ }
+      return { ok: false, status: res.status, permission: res.status === 401 || res.status === 403, message: `Stripe HTTP ${res.status}${detail ? `: ${detail}` : ''}` };
+    }
+    const body = await res.json() as { data?: T[]; has_more?: boolean };
+    out.push(...(body.data ?? []));
+    more = !!body.has_more && !!body.data?.length;
+    after = body.data?.at(-1)?.id;
+    if (!more) break;
+  }
+  return { ok: true, data: out, complete: !more };
+}

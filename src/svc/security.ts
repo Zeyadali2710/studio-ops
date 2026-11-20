@@ -51,3 +51,6 @@ export async function recordAccessReview(sql: Sql, actor: string, role: string, 
     return { ok: true, reviewId: r!.id };
   });
 }
+
+/** When the nightly scanners last ran (heartbeat), or null if never. Findings' detected_at only says when something was first seen. */
+export const scannersLastRun = async (sql: Sql): Promise<Date | null> => (await sql<{ at: Date }[]>`SELECT at FROM heartbeats WHERE component = 'scanner:last-run'`)[0]?.at ?? null;

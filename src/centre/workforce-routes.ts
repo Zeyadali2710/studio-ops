@@ -14,6 +14,7 @@ import type { Session } from '../auth.ts';
 import { ROLES } from '../org.ts';
 import { DEFAULT_ROUTING, type Candidate } from '../agents.ts';
 import { mutateCase, updateCase } from '../cases.ts';
+import { CONTROL_KINDS, revertControl, registerControls } from './workforce-controls.ts';
 
 export const KNOWN_PROVIDERS = ['claude-cli', 'anthropic-api', 'codex-cli', 'ollama'];
 export const EDITABLE_TIERS = ['local', 'fast', 'strong', 'critical'];
@@ -57,7 +58,7 @@ export function reassignTargets(fromRole: string): { id: string; title: string }
 }
 export const routingDigest = (c: Candidate[]) => digest(c);
 export const toolsDigest = (removed: string[]) => digest([...removed].sort());
-const idemOk = (k: unknown): k is string => typeof k === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(k);
+export const idemOk = (k: unknown): k is string => typeof k === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(k);
 
 // ---------------------------------------------------------------- state readers (used by the preview and the writes)
 
@@ -83,12 +84,12 @@ export async function recentChanges(sql: Sql, kinds: string[], limit = 10): Prom
 // ---------------------------------------------------------------- writes
 
 /** Inserts the change row; null means this idempotency key was already used (the caller returns "unchanged"). */
-async function record(tx: Tx, key: string, kind: string, target: string, before: unknown, after: unknown, actor: string): Promise<string | null> {
+export async function record(tx: Tx, key: string, kind: string, target: string, before: unknown, after: unknown, actor: string): Promise<string | null> {
   const [r] = await tx<{ id: string }[]>`INSERT INTO workforce_changes (idem_key, kind, target, before, after, actor) VALUES (${key}, ${kind}, ${target}, ${tx.json(before as never)}, ${tx.json(after as never)}, ${actor})
     ON CONFLICT (idem_key) DO NOTHING RETURNING id`;
   return r?.id ?? null;
 }
-const lock = (tx: Tx, k: string) => tx`SELECT pg_advisory_xact_lock(hashtext(${`workforce:${k}`}))`;
+export const lock = (tx: Tx, k: string) => tx`SELECT pg_advisory_xact_lock(hashtext(${`workforce:${k}`}))`;
 
 export async function setRouting(sql: Sql, actor: string, i: { tier: string; candidates: Candidate[]; base: string; idem: string }): Promise<{ changed: boolean }> {
   const p = parseRouting(i.tier, Object.fromEntries(i.candidates.flatMap((c, n) => [[`p${n + 1}`, c.provider], [`m${n + 1}`, c.model]])));
@@ -175,6 +176,7 @@ export async function revertChange(sql: Sql, actor: string, id: string): Promise
     if (!c) throw new WfError('notfound', 'Unknown change.');
     if (c.kind === 'revert') throw new WfError('invalid', 'A revert cannot be reverted; make the change again instead.');
     if (c.reverted_by) return { changed: false };
+    if (c.kind === 'stop') throw new WfError('invalid', 'Stopped work cannot be restarted by a revert; requeue it from the work order instead.');
     const rid = await record(tx, `wf:revert:${c.id}`, 'revert', `${c.kind}:${c.target}`, c.after, c.before, actor);
     if (!rid) return { changed: false };
     const stale = () => new WfError('stale', 'It has changed again since, so reverting would overwrite newer work.');
@@ -189,6 +191,8 @@ export async function revertChange(sql: Sql, actor: string, id: string): Promise
       if (toolsDigest(map[c.target] ?? []) !== toolsDigest(c.after)) throw stale();
       const next = { ...map }; if ((c.before as string[]).length) next[c.target] = c.before; else delete next[c.target];
       await setSetting(tx, 'role_tool_restrictions', next, actor);
+    } else if (CONTROL_KINDS.includes(c.kind)) {
+      await revertControl(tx, c, stale);
     } else if (c.kind === 'reassign_case') {
       const [k] = await tx<{ owner: string; version: number; status: string }[]>`SELECT owner, version, status FROM cases WHERE id = ${c.target} FOR UPDATE`;
       if (!k || k.owner !== c.after.owner || CLOSED.includes(k.status)) throw stale();
@@ -217,7 +221,7 @@ export function registerWorkforce(app: FastifyInstance, sql: Sql) {
   });
   const idem = (b: Body) => { if (!idemOk(b.idem)) throw new WfError('invalid', 'Missing idempotency key.'); return b.idem; };
   const MP = '/workforce?tab=models-and-permissions';
-  const tab = (b: Body) => `/workforce?tab=${b.tab === 'employees' ? 'employees' : 'models-and-permissions'}`;
+  const tab = (b: Body) => b.tab === 'schedules' ? '/settings?tab=schedules' : `/workforce?tab=${b.tab === 'employees' ? 'employees' : 'models-and-permissions'}`;
 
   post('/workforce/routing', () => MP, async (s, b) => {
     const p = parseRouting(String(b.tier), b); if (!p.ok) throw new WfError('invalid', p.error);
@@ -233,6 +237,7 @@ export function registerWorkforce(app: FastifyInstance, sql: Sql) {
     if (b.kind === 'work_order') return reassignWorkOrder(sql, s.userId, { id: String(b.id), ...i });
     throw new WfError('invalid', 'Unknown kind.');
   });
+  registerControls(app, post, idem, sql);
   post('/workforce/revert', tab, async (s, b) => {
     if (!/^\d{1,18}$/.test(String(b.id))) throw new WfError('invalid', 'Bad change id.');
     return revertChange(sql, s.userId, String(b.id));

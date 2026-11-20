@@ -10,13 +10,13 @@ import { notice, bform, field, hidden, sel } from '../svc/b-ui.ts';
  * built from the objectives table. Target dates, percent complete, milestones, dependencies and stored briefings come from the Backend B
  * tables; where none has been entered the panel says "no records yet" instead of drawing an invented plan.
  */
-interface Obj { id: string; title: string; detail: string; status: string; owner_dept: string | null; approved_by: string | null; created_at: Date }
+interface Obj { id: string; title: string; detail: string; status: string; owner_dept: string | null; approved_by: string | null; created_at: Date; start_date: string | null }
 interface Dec { id: string; title: string; kind: string; impact: string; status: string; owner: string; requested_by: string; expires_at: Date; decided_by: string | null; decided_at: Date | null; note: string | null; created_at: Date }
 const css = raw('<link rel="stylesheet" href="/assets/dept-executive.css"><script src="/assets/dept-executive.js" defer></script>');
 const STATUSES = ['proposed', 'approved', 'done', 'dropped'];
 const noRecords = (what: string) => html`<p class="dim">No records yet. ${what}</p>`;
 
-const objectives = (sql: Sql) => sql<Obj[]>`SELECT id, title, detail, status, owner_dept, approved_by, created_at FROM objectives ORDER BY created_at DESC LIMIT 200`;
+const objectives = (sql: Sql) => sql<Obj[]>`SELECT id, title, detail, status, owner_dept, approved_by, created_at, start_date::text FROM objectives ORDER BY created_at DESC LIMIT 200`;
 const decisions = (sql: Sql) => sql<Dec[]>`SELECT id, title, kind, impact, status, owner, requested_by, expires_at, decided_by, decided_at, note, created_at FROM decisions ORDER BY (status = 'pending') DESC, COALESCE(decided_at, created_at) DESC LIMIT 100`;
 const decLink = (d: { id: string; title: string }) => html`<a href="/decisions#${d.id}">${d.title}</a>`;
 const actorOf = (s: Session) => ({ userId: s.userId, role: s.role });
@@ -94,10 +94,11 @@ export const dept: DeptModule = {
       return html`${css}<div class="xo">${nt}${await safePanel('Objectives', async () => {
         const plan = await objectivePlan(sql, actorOf(s)); const objs = await objectives(sql); const p = new Map(plan.objectives.map((o) => [o.id, o]));
         return section('Objectives', table(objs, [['Objective', (o) => html`<strong>${o.title}</strong>${o.detail ? html`<p class="hint">${o.detail}</p>` : ''}`], ['Owner', (o) => ownerOf(o.owner_dept)], ['Status', (o) => badge(o.status)],
+        ['Start', (o) => o.start_date ?? html`<span class="dim">Not set</span>`],
         ['Target', (o) => { const x = p.get(o.id); return x?.target_date ? html`${x.target_date} ${x.overdue ? html`<span class="pill t-bad">Overdue</span>` : ''}` : html`<span class="dim">Not set</span>`; }],
         ['Progress', (o) => { const x = p.get(o.id); return x?.progress_pct != null ? html`${meter(x.progress_pct / 100, `${x.progress_pct}% complete`)} ${x.progress_pct}%` : html`<span class="dim">Not set</span>`; }],
         ['Approved by', (o) => o.approved_by ?? '—'],
-        ['', (o) => founderOnly(s) ? html`<details><summary>Set plan</summary>${bform(s, 'executive/objective-plan', html`${hidden('objectiveId', o.id)}<div class="action-row">${field('Target date', html`<input name="targetDate" type="date" value="${p.get(o.id)?.target_date ?? ''}">`)}${field('Percent complete', html`<input name="progressPct" type="number" min="0" max="100" value="${p.get(o.id)?.progress_pct ?? ''}">`)}</div>${field('Note', html`<input name="progressNote" maxlength="500" value="${p.get(o.id)?.progress_note ?? ''}">`)}`, 'Save', { key: false })}</details>` : '']], 'No objectives recorded.', 'dense'), `${plural(objs.length, 'objective')} · newest first`, { id: 'xo-objectives' });
+        ['', (o) => founderOnly(s) ? html`<details><summary>Set dates</summary><form method="post" action="/objectives/dates" class="stack form-narrow"><input type="hidden" name="csrf" value="${s.csrf}">${hidden('objectiveId', o.id)}<div class="action-row">${field('Start date', html`<input name="startDate" type="date" value="${o.start_date ?? ''}">`)}${field('Target date', html`<input name="targetDate" type="date" value="${p.get(o.id)?.target_date ?? ''}">`)}</div><p class="hint">Bars on the roadmap start at the start date; blank means the roadmap uses the first milestone. Start may not be after target.</p><div><button class="btn btn-sm">Save dates</button></div></form></details><details><summary>Set plan</summary>${bform(s, 'executive/objective-plan', html`${hidden('objectiveId', o.id)}<div class="action-row">${field('Target date', html`<input name="targetDate" type="date" value="${p.get(o.id)?.target_date ?? ''}">`)}${field('Percent complete', html`<input name="progressPct" type="number" min="0" max="100" value="${p.get(o.id)?.progress_pct ?? ''}">`)}</div>${field('Note', html`<input name="progressNote" maxlength="500" value="${p.get(o.id)?.progress_note ?? ''}">`)}`, 'Save', { key: false })}</details>` : '']], 'No objectives recorded.', 'dense'), `${plural(objs.length, 'objective')} · newest first`, { id: 'xo-objectives' });
       }, { id: 'xo-objectives' })}
         ${section('Targets and key results', html`<p class="hint">Target date and percent complete are stored per objective and are entered by you. Key results (measurable targets with current values) are not recorded.</p>`)}</div>`;
     }

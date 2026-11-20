@@ -18,6 +18,7 @@ import {
   STATE_LABEL, DEPT_HUE, miniBars, type AgentState, type Raw,
 } from './ui.ts';
 import { recordPanes, advisorConversation, attentionCounts } from './records.ts';
+import type { ReportsTo } from './centre/org-tree.ts';
 
 // ---------------------------------------------------------------- department state
 
@@ -74,12 +75,12 @@ export interface Agent {
   lastActive: Date | null; lastRun: { provider: string | null; model: string | null; outcome: string | null; at: Date } | null;
   blockedOrder: { id: string; caseId: string | null } | null;
 }
-export interface Floor { agents: Agent[]; depts: Map<string, DeptInfo>; stale: boolean; supervisorAt: Date | null; workersLive: Record<string, { live: number; last: Date | null }> }
+export interface Floor { reportsTo: ReportsTo; agents: Agent[]; depts: Map<string, DeptInfo>; stale: boolean; supervisorAt: Date | null; workersLive: Record<string, { live: number; last: Date | null }> }
 
 const isCodingRole = (tools: string[]) => tools.includes('repo.write.owned') || tools.includes('review.write');
 
 export async function floor(sql: Sql, s?: Session): Promise<Floor> {
-  const roles = await sql<{ id: string; department_id: string; title: string; tier: string; tools: string[]; paused: boolean; last_heartbeat: Date | null }[]>`SELECT id, department_id, title, tier, tools, paused, last_heartbeat FROM roles ORDER BY department_id, id`;
+  const roles = await sql<{ id: string; department_id: string; title: string; tier: string; tools: string[]; paused: boolean; last_heartbeat: Date | null; reports_to: string | null }[]>`SELECT id, department_id, title, tier, tools, paused, last_heartbeat, reports_to FROM roles ORDER BY department_id, id`;
   const wos = await sql<{ id: string; role: string; status: string; kind: string; mission: string; wait_reason: string | null; last_error: string | null; case_id: string | null; lease_owner: string | null; updated_at: Date; not_before: Date; title: string | null; sensitivity: string | null }[]>`
     SELECT w.id, w.role, w.status, w.kind, w.mission, w.wait_reason, w.last_error, w.case_id, w.lease_owner, w.updated_at, w.not_before, c.title, c.sensitivity
       FROM work_orders w LEFT JOIN cases c ON c.id = w.case_id
@@ -129,7 +130,8 @@ export async function floor(sql: Sql, s?: Session): Promise<Floor> {
       blockedOrder: blocked ? { id: blocked.id, caseId: blocked.case_id } : null,
     };
   });
-  return { agents, depts, stale: !sup || Date.now() - new Date(sup.at).getTime() > 120_000, supervisorAt: sup?.at ?? null, workersLive: live };
+  const reportsTo: ReportsTo = Object.fromEntries(roles.filter((r) => r.reports_to).map((r) => [r.id, r.reports_to!]));
+  return { reportsTo, agents, depts, stale: !sup || Date.now() - new Date(sup.at).getTime() > 120_000, supervisorAt: sup?.at ?? null, workersLive: live };
 }
 
 // ---------------------------------------------------------------- rendering
@@ -196,9 +198,10 @@ export function directoryView(f: Floor, s: Session): Raw {
   })}</div>`;
 }
 
-/** Organisation: founder, executive advisor, each department lead and their team. Lines are department membership (org.ts has no finer reporting tree), so no other relationship is drawn. */
+/** Organisation: founder, executive advisor, each department lead and their team. A line is a recorded `reports_to` where the founder set one, else department membership; a recorded line to another department is named on the person. */
 export function organisationView(f: Floor, s: Session): Raw {
   const open = canOpen(s.role, '/agents/x');
+  const rt = f.reportsTo ?? {};
   const node = (id: string) => { const a = f.agents.find((x) => x.id === id); const title = roleTitle(id);
     const inner = html`${avatar(id, 30)}<span class="org-text"><span class="org-name">${title}</span><span class="org-state">${a ? STATE_LABEL[a.state] : ''}</span></span>`;
     return open ? html`<a href="/agents/${id}" data-inspect class="org-node s-${a?.state ?? 'idle'}" data-agent="${id}">${inner}</a>` : html`<span class="org-node s-${a?.state ?? 'idle'}" tabindex="0">${inner}</span>`; };
@@ -207,8 +210,16 @@ export function organisationView(f: Floor, s: Session): Raw {
     <p class="org-top"><span class="org-node org-founder">${avatar('founder:' + s.userId, 30)}<span class="org-text"><span class="org-name">Founder</span><span class="org-state">Decides and approves</span></span></span></p>
     <p class="org-top">${node('exec.ceo_advisor')}</p>
     <ul class="org-depts" role="group">${depts.map((d) => { const st = f.depts.get(d.id)!; const team = ROLES.filter((r) => r.dept === d.id && r.id !== d.lead);
+      // In-department parent: the recorded manager if they sit in this department, else the lead. A recorded manager elsewhere is noted, not drawn across departments.
+      const here = new Set(ROLES.filter((r) => r.dept === d.id).map((r) => r.id));
+      const inParent = (id: string) => rt[id] && here.has(rt[id]!) && rt[id] !== id ? rt[id]! : d.lead;
+      const seen = new Set<string>();
+      const sub = (id: string): Raw => { if (seen.has(id)) return html``; seen.add(id); const kin = team.filter((r) => inParent(r.id) === id && r.id !== id);
+        const away = rt[id] && !here.has(rt[id]!) ? html`<span class="org-state">Reports to ${roleTitle(rt[id]!)}</span>` : '';
+        return html`<li role="treeitem" aria-expanded="true">${node(id)}${away}${kin.length ? html`<ul class="org-team" role="group">${kin.map((k) => sub(k.id))}</ul>` : ''}</li>`; };
+      const lead = rt[d.lead] ? html`<span class="org-state">Reports to ${roleTitle(rt[d.lead]!)}</span>` : '';
       return html`<li role="treeitem" aria-expanded="true" data-room="${d.id}" style="--hue:${DEPT_HUE[d.id] ?? '#667085'}"><div class="org-dept"><span class="dept-dot" aria-hidden="true"></span><h3>${canOpen(s.role, '/departments/x') ? html`<a href="/departments/${d.id}">${d.name}</a>` : d.name}</h3>${statePill(st.state, f.stale, true)}</div>
-        ${node(d.lead)}<ul class="org-team" role="group">${team.map((r) => html`<li role="treeitem">${node(r.id)}</li>`)}</ul></li>`; })}</ul></div>`;
+        ${node(d.lead)}${lead}<ul class="org-team" role="group">${team.filter((r) => inParent(r.id) === d.lead).map((r) => sub(r.id))}</ul></li>`; })}</ul></div>`;
 }
 
 export interface HandoffRow { id: string; from_dept: string; to_dept: string; status: string; kind: string; reason: string | null; deadline: Date; created_at: Date; parent_case: string; title: string; sensitivity: string }
@@ -216,7 +227,7 @@ export interface HandoffRow { id: string; from_dept: string; to_dept: string; st
 export function handoffsView(rows: HandoffRow[], s: Session): Raw {
   if (!rows.length) return emptyState('No handoffs between departments yet.', 'When one department asks another for work, the request appears here with its status.');
   const founder = s.role === 'founder';
-  return html`<ul class="handoffs" role="list" aria-label="Handoffs between departments">${rows.map((h) => html`<li class="handoff s-${h.status}"><span class="ho-route"><span class="ho-from">${deptName(h.from_dept)}</span>${icon('arrowRight')}<span class="ho-to">${deptName(h.to_dept)}</span></span>
+  return html`<ul class="handoffs" role="list" aria-label="Handoffs between departments">${rows.map((h) => html`<li class="handoff s-${h.status}" data-depts="${h.from_dept} ${h.to_dept}"><span class="ho-route"><span class="ho-from">${deptName(h.from_dept)}</span>${icon('arrowRight')}<span class="ho-to">${deptName(h.to_dept)}</span></span>
     <span class="ho-what">${founder || h.sensitivity !== 'restricted' ? html`<a href="/work/${h.parent_case}" data-inspect>${h.title}</a>` : 'Restricted case'}<span class="dim"> · ${humanize(h.kind)}${h.reason ? ` · ${h.reason}` : ''}</span></span>
     <span class="ho-state">${badge(h.status)}</span><span class="ho-when dim">${time(h.created_at)}${h.status === 'proposed' || h.status === 'accepted' ? html` · due ${time(h.deadline)}` : ''}</span></li>`)}</ul>`;
 }
@@ -310,6 +321,7 @@ export async function hq(sql: Sql, s: Session): Promise<{ body: Raw; subtitle: R
   const spend = founder ? spendLink(daily.reduce((a, d) => a + d.value, 0), miniBars(daily, money, 'AI spend per day, last 14 days'), from14, today, money) : '';
   const floorPanel = html`<section class="panel floor" aria-labelledby="h-floor">
       <header class="panel-head"><h2 id="h-floor">Company floor</h2>${f.stale ? html`<span class="pill t-warn">${icon('clock')}${f.supervisorAt ? `Last known · ${sydney(f.supervisorAt)}` : 'No supervisor report yet'}</span>` : ''}${floorToolbar(f, founder)}</header>
+      <p class="hq-filter" data-hq-filter role="status" hidden></p>
       <div data-region="floor"><div class="view view-departments">${departmentsView(f, s)}</div><div class="view view-organisation">${organisationView(f, s)}</div>${founder ? html`<div class="view view-handoffs">${handoffsView(handoffRows, s)}</div>` : ''}<div class="view view-office">${officeView(f, s)}</div><div class="view view-directory">${directoryView(f, s)}</div></div>
     </section>`;
   const needs = section('Needs you', shown.length ? html`<ul class="attention">${shown.map((i, n) => html`<li class="att t-${i.tone}">
@@ -318,7 +330,7 @@ export async function hq(sql: Sql, s: Session): Promise<{ body: Raw; subtitle: R
           ${i.href ? html`<a class="btn btn-sm ${n === 0 ? 'btn-primary' : ''} att-act" href="${i.href}" ${i.inspect ? raw('data-inspect') : ''} aria-label="${i.action}: ${i.text}">${i.action}</a>` : ''}</div></li>`)}</ul>${more > 0 ? html`<p class="more">${more} more: ${canOpen(s.role, '/decisions') ? html`<a href="/decisions">decisions</a>, <a href="/incidents">incidents</a>, <a href="/work">all cases</a>` : 'ask the founder'}</p>` : ''}`
         : emptyState('Nothing needs you right now.', 'Decisions, incidents, blocked agents and failing integrations appear here.'), need ? `${need} open, most urgent first` : '', { region: 'attention', id: 'attention' });
 
-  const body = html`<link rel="stylesheet" href="/assets/hq.css">
+  const body = html`<link rel="stylesheet" href="/assets/hq.css"><script src="/assets/hq.js" defer></script>
   <div class="hq-ov">
     ${cards.length ? html`<div data-region="status">${stats(...cards)}</div>` : ''}
     <div class="hq-main">

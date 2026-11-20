@@ -100,3 +100,8 @@ a.ctr-node:hover { border-color: var(--accent); text-decoration: none; }
 .ctr-tool-off > span:not(.pill) { color: var(--ink-3); }
 @media (max-width: 700px) { .ctr-viewport.is-enhanced { height: 60vh; } }
 @media (prefers-reduced-motion: reduce) { .ctr-stage, .ctr-stage.is-anim { transition: none; } }
+
+/* Workforce controls */
+.ctr-card-flags { display: flex; flex-wrap: wrap; gap: var(--s-2, 8px); margin: 6px 0; }
+.ctr-grant { margin-top: 8px; }
+.ctr-grant form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }

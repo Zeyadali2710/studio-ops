@@ -12,8 +12,8 @@ import { join } from 'node:path';
 import type { Sql, Tx } from './db.ts';
 import { audit, digest, getSetting } from './db.ts';
 import { assertActive, type Lease } from './queue.ts';
-import { RESERVE_DEPARTMENTS } from './org.ts';
-import { zonedParts } from './scheduler.ts';
+import { RESERVE_DEPARTMENTS, effectiveTools } from './org.ts';
+import { zonedParts, zonedToUtc } from './scheduler.ts';
 
 export class ToolDenied extends Error {
   tool: string; reason: string;
@@ -59,12 +59,14 @@ export function approvalMatchesRequest(d: { kind: string; action_digest: string;
 }
 
 export async function authorize(tx: Tx, q: AuthzRequest): Promise<AuthzResult> {
-  const [role] = await tx<{ tools: string[]; seniority: string; paused: boolean }[]>`SELECT tools, seniority, paused FROM roles WHERE id = ${q.role}`;
+  const [role] = await tx<{ tools: string[]; seniority: string; paused: boolean; restricted: boolean }[]>`SELECT tools, seniority, paused, restricted FROM roles WHERE id = ${q.role}`;
   if (!role) return { ok: false, reason: `unknown role ${q.role}`, hard: true };
   if (role.paused) return { ok: false, reason: `role ${q.role} is paused`, hard: true };
-  // Founder restrictions (Workforce > Models & Permissions) can only remove tools the role already holds; they never add any.
+  // Founder controls (Workforce > Models & Permissions): removals, additions (known tools only; a policy must still cover them) and restricted (read-only) mode.
   const removed = (await getSetting<Record<string, string[]>>(tx, 'role_tool_restrictions', {}))[q.role] ?? [];
-  if (!role.tools.filter((t) => !removed.includes(t)).some((t) => matches(t, q.tool))) return { ok: false, reason: `role ${q.role} does not hold tool ${q.tool}${removed.length ? ' (a founder restriction may apply)' : ''}`, hard: true };
+  const added = (await getSetting<Record<string, string[]>>(tx, 'role_tool_additions', {}))[q.role] ?? [];
+  if (!effectiveTools(role.tools, removed, added, role.restricted).some((t) => matches(t, q.tool)))
+    return { ok: false, reason: role.restricted ? `role ${q.role} is in restricted mode (read-only), so ${q.tool} is refused` : `role ${q.role} does not hold tool ${q.tool}${removed.length ? ' (a founder restriction may apply)' : ''}`, hard: true };
 
   const candidates = await tx<PolicyRow[]>`SELECT * FROM policies WHERE status IN ('active','proposed')
     AND (effective_from IS NULL OR effective_from <= now()) AND (expires_at IS NULL OR expires_at > now())
@@ -134,19 +136,22 @@ export async function useTool<T>(sql: Sql, l: Lease, tool: string, req: Omit<Aut
   }
   if (!r.ok) {
     const key = req.idemKey ?? null;
-    const cands = (await sql<{ id: string; kind: string; action_digest: string; work_order_id: string | null; proposed_action: { tool?: unknown }; uses_remaining: number; consumed_key: string | null; use_result: { v: unknown } | null }[]>`
-      SELECT id, kind, action_digest, work_order_id, proposed_action, uses_remaining, consumed_key, use_result FROM decisions
-      WHERE action_digest = ${actionDigest} AND status = 'approved' AND (uses_remaining > 0 OR (${key}::text IS NOT NULL AND consumed_key = ${key})) ORDER BY created_at`)
+    const cands = (await sql<{ id: string; kind: string; action_digest: string; work_order_id: string | null; proposed_action: { tool?: unknown }; uses_remaining: number; consumed_key: string | null; use_result: { v: unknown } | null; grant_mode: string }[]>`
+      SELECT id, kind, action_digest, work_order_id, proposed_action, uses_remaining, consumed_key, use_result, grant_mode FROM decisions
+      WHERE action_digest = ${actionDigest} AND status = 'approved' AND (uses_remaining > 0 OR (grant_mode = 'timed' AND expires_at > now()) OR (${key}::text IS NOT NULL AND consumed_key = ${key})) ORDER BY created_at`)
       .filter((d) => approvalMatchesRequest(d, l.wo.id, tool, actionDigest));
     const stored = key ? cands.find((d) => d.consumed_key === key && d.use_result) : undefined;
     if (stored) return stored.use_result!.v as T;
     // Single use: the decrement is one atomic statement, so two concurrent identical calls cannot both pass. A retry carrying the key that
     // consumed the use (effect never finished) re-runs without consuming again.
-    let approved: { id: string } | undefined = key ? cands.find((d) => d.consumed_key === key) : undefined;
+    let approved: { id: string; timed?: boolean } | undefined = key ? cands.find((d) => d.consumed_key === key) : undefined;
     for (const d of approved ? [] : cands) {
-      const [u] = await sql<{ id: string }[]>`UPDATE decisions SET uses_remaining = uses_remaining - 1, consumed_at = now(), consumed_key = ${key}
+      // Time-boxed grant: the same exact action (digest, tool, work order) may repeat until expires_at, so nothing is decremented.
+      const [u] = d.grant_mode === 'timed'
+        ? await sql<{ id: string }[]>`UPDATE decisions SET consumed_at = now() WHERE id = ${d.id} AND status = 'approved' AND expires_at > now() RETURNING id`
+        : await sql<{ id: string }[]>`UPDATE decisions SET uses_remaining = uses_remaining - 1, consumed_at = now(), consumed_key = ${key}
         WHERE id = ${d.id} AND uses_remaining > 0 AND status = 'approved' AND expires_at > now() RETURNING id`;
-      if (u) { approved = u; break; }
+      if (u) { approved = { id: u.id, timed: d.grant_mode === 'timed' }; break; }
     }
     if (!approved) {
       await audit(sql, { actor: l.wo.role, action: `tool.${tool}`, result: r.proposed ? 'needs_decision' : 'denied', workOrderId: l.wo.id, caseId: l.wo.case_id, resource: JSON.stringify(req.resource ?? {}), detail: { reason: r.reason } });
@@ -164,7 +169,7 @@ export async function useTool<T>(sql: Sql, l: Lease, tool: string, req: Omit<Aut
     }
     await audit(sql, { actor: l.wo.role, action: `tool.${tool}`, result: 'allowed', workOrderId: l.wo.id, caseId: l.wo.case_id, policy: `decision:${approved.id}` });
     const out = await effect();
-    if (key) { try { await sql`UPDATE decisions SET use_result = ${sql.json({ v: out ?? null } as never)} WHERE id = ${approved.id}`; } catch { /* unserialisable result: a retry re-runs the effect */ } }
+    if (key && !approved.timed) { try { await sql`UPDATE decisions SET use_result = ${sql.json({ v: out ?? null } as never)} WHERE id = ${approved.id}`; } catch { /* unserialisable result: a retry re-runs the effect */ } }
     return out;
   }
   await audit(sql, { actor: l.wo.role, action: `tool.${tool}`, result: 'allowed', workOrderId: l.wo.id, caseId: l.wo.case_id, policy: `${r.policy.name}@${r.policy.version}`, resource: JSON.stringify(req.resource ?? {}) });
@@ -198,15 +203,17 @@ export async function requestDecision(tx: Tx, d: DecisionSpec): Promise<string> 
 /** Founder-only (enforced at the HTTP layer by role). Approving resumes the waiting work order. */
 export async function decide(sql: Sql, id: string, by: string, approve: boolean, note = ''): Promise<void> {
   await sql.begin(async (tx) => {
-    const [d] = await tx<{ id: string; kind: string; status: string; expires_at: Date; work_order_id: string | null; proposed_action: any; case_id: string | null }[]>`
+    const [d] = await tx<{ id: string; kind: string; status: string; expires_at: Date; work_order_id: string | null; proposed_action: any; case_id: string | null; grant_mode: string; grant_hours: number | null }[]>`
       SELECT * FROM decisions WHERE id = ${id} FOR UPDATE`;
     if (!d || d.status !== 'pending') throw new Error('decision is not pending');
     if (d.expires_at < new Date()) {
       await tx`UPDATE decisions SET status = 'expired' WHERE id = ${id}`;
       throw new Error('decision expired; the action must be re-requested against current state');
     }
+    // Time-boxed grant (chosen on the pending decision): only policy_exception can be time-boxed; the window is the grant length.
+    const timedHours = d.grant_mode === 'timed' && d.kind === 'policy_exception' ? d.grant_hours : null;
     await tx`UPDATE decisions SET status = ${approve ? 'approved' : 'rejected'}, decided_by = ${by}, decided_at = now(), note = ${note},
-      expires_at = CASE WHEN ${approve} THEN now() + interval '24 hours' ELSE expires_at END WHERE id = ${id}`;
+      expires_at = CASE WHEN ${approve} THEN now() + make_interval(hours => ${timedHours ?? 24}) ELSE expires_at END WHERE id = ${id}`;
     if (approve && d.kind === 'policy_activation') await activatePolicy(tx, d.proposed_action.policyId, by, `decision ${id}`);
     // A legal decision about an obligation records the founder's confirmation (or sends it back) on the register.
     // Only an obligation still awaiting the founder moves; earlier evidence is kept.
@@ -218,7 +225,7 @@ export async function decide(sql: Sql, id: string, by: string, approve: boolean,
       else await tx`UPDATE work_orders SET status = 'cancelled', wait_reason = ${`founder rejected: ${note}`}, finished_at = now() WHERE id = ${d.work_order_id} AND status = 'waiting'`;
     }
     if (d.case_id) await tx`INSERT INTO case_events (case_id, actor, kind, body) VALUES (${d.case_id}, ${by}, ${approve ? 'decision.approved' : 'decision.rejected'}, ${tx.json({ decision: id, note } as never)})`;
-    await audit(tx, { actor: by, action: 'decision.decided', result: approve ? 'approved' : 'rejected', caseId: d.case_id, workOrderId: d.work_order_id, detail: { decision: id, note } });
+    await audit(tx, { actor: by, action: 'decision.decided', result: approve ? 'approved' : 'rejected', caseId: d.case_id, workOrderId: d.work_order_id, detail: { decision: id, note, grant: approve ? (timedHours ? `time-boxed ${timedHours}h` : 'one use') : null } });
   });
 }
 
@@ -311,10 +318,32 @@ export async function budgetStatus(tx: Tx, department: string, period = budgetPe
  * Serialised per budget pool by an advisory lock; returns null when the
  * reservation would exceed the cap.
  */
+/** Start of the current Sydney calendar day (the per-role daily cap window). */
+export function sydneyDayStart(at = new Date()): Date { const p = zonedParts(at, 'Australia/Sydney'); return zonedToUtc(p.y, p.m, p.d, 0, 0, 'Australia/Sydney'); }
+/** Cost recorded on runs today plus unsettled reservations, per role (or for one role). */
+export async function roleDaySpend(tx: Tx, role?: string): Promise<Map<string, number>> {
+  const from = sydneyDayStart();
+  const one = role ?? null;
+  const rows = await tx<{ role: string; c: number }[]>`SELECT role, sum(c)::int AS c FROM (
+      SELECT w.role, r.cost_cents AS c FROM runs r JOIN work_orders w ON w.id = r.work_order_id WHERE r.started_at >= ${from}
+      UNION ALL SELECT w.role, rs.amount_cents FROM reservations rs JOIN work_orders w ON w.id = rs.work_order_id WHERE rs.state = 'reserved' AND rs.created_at >= ${from}) x
+    WHERE ${one}::text IS NULL OR role = ${one} GROUP BY role`;
+  return new Map(rows.map((r) => [r.role, r.c]));
+}
+
 export async function reserve(sql: Sql, department: string, workOrderId: string, amountCents: number): Promise<string | null> {
   return sql.begin(async (tx) => {
     const poolKey = RESERVE_DEPARTMENTS.includes(department) ? 'reserve' : department;
     await tx`SELECT pg_advisory_xact_lock(hashtext(${`budget:${poolKey}`}))`;
+    // Per-role daily cost cap (Workforce > Models & Permissions): an over-cap role's work is refused here, so the caller parks it.
+    const [cap] = await tx<{ role: string; cap: number }[]>`SELECT r.id AS role, r.daily_cap_cents AS cap FROM work_orders w JOIN roles r ON r.id = w.role WHERE w.id = ${workOrderId} AND r.daily_cap_cents IS NOT NULL`;
+    if (cap) {
+      const used = (await roleDaySpend(tx, cap.role)).get(cap.role) ?? 0;
+      if (used + amountCents > cap.cap) {
+        await audit(tx, { actor: 'budget', action: 'budget.role_cap_refused', result: 'denied', workOrderId, detail: { role: cap.role, amountCents, dailyCapCents: cap.cap, usedTodayCents: used } });
+        return null;
+      }
+    }
     const s = await budgetStatus(tx, department);
     if (s.reservedCents + s.actualCents + amountCents > s.capCents) {
       await audit(tx, { actor: 'budget', action: 'budget.reservation_refused', result: 'denied', workOrderId, detail: { department, amountCents, capCents: s.capCents, usedCents: s.reservedCents + s.actualCents } });

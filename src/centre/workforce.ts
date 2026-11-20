@@ -10,14 +10,17 @@ import type { Session } from '../auth.ts';
 import type { PageOut } from '../dashboard.ts';
 import { getSetting } from '../db.ts';
 import { html, raw, section, kpi, stats, badge, time, humanize, plural, icon, avatar, statePill, deptName, deptDot, roleTitle, emptyState, callout, form, meter, money, tabs, idChip, table, STATE_LABEL, DEPT_HUE, type Raw, type AgentState } from '../ui.ts';
-import { ROLES, DEPARTMENTS } from '../org.ts';
+import { ROLES, DEPARTMENTS, KNOWN_TOOLS, isReadOnlyTool } from '../org.ts';
+import { reportingTree } from './org-tree.ts';
 import { floor, type Floor, type Agent } from '../office.ts';
 import { DEFAULT_ROUTING, TIER_ESTIMATE_CENTS, type Candidate } from '../agents.ts';
 import { CODING_KINDS } from '../queue.ts';
 import { budgetStatus } from '../policy.ts';
+import { roleControls, toolCoverage, additions, parseAdditions, additionsDigest, type RoleControl, type Coverage } from './workforce-controls.ts';
 import { KNOWN_PROVIDERS, EDITABLE_TIERS, parseRouting, parseTools, routingDigest, toolsDigest, currentRouting, restrictions, routingImpact, toolsImpact, recentChanges, reassignTargets, type ChangeRow } from './workforce-routes.ts';
 
 type Q = Record<string, string | undefined>;
+
 export const WORKFORCE_TABS: [string, string][] = [['organisation', 'Organisation'], ['employees', 'Employees'], ['live-activity', 'Live Activity'], ['capacity', 'Capacity'], ['models-and-permissions', 'Models & Permissions']];
 export const STATES: AgentState[] = ['working', 'queued', 'waiting', 'blocked', 'paused', 'unavailable', 'idle'];
 const link = (id: string) => `/agents/${id}`;
@@ -47,7 +50,7 @@ const OUTCOME: Record<string, [string, 'good' | 'info' | 'warn' | 'bad']> = {
   invalid: ['Not applied: the request was not valid for this role, tier or item.', 'bad'],
   notfound: ['Not applied: that role, case or work order no longer exists.', 'bad'],
 };
-const outcome = (q: Q) => OUTCOME[q.wf ?? ''] ? callout(OUTCOME[q.wf!]![0], OUTCOME[q.wf!]![1], OUTCOME[q.wf!]![1] === 'good' ? 'check' : 'info') : '';
+export const outcome = (q: Q) => OUTCOME[q.wf ?? ''] ? callout(OUTCOME[q.wf!]![0], OUTCOME[q.wf!]![1], OUTCOME[q.wf!]![1] === 'good' ? 'check' : 'info') : '';
 const esc = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const hidden = (o: Record<string, string>) => raw(Object.entries(o).map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join(''));
 const cands = (c: { provider: string; model: string }[]) => c.length ? c.map((x) => `${x.provider}/${x.model}`).join(', then ') : 'no model';
@@ -55,6 +58,11 @@ const removedText = (r: string[]) => r.length ? `without ${r.join(', ')}` : 'eve
 
 function fmtChange(c: ChangeRow, v: any): string {
   const kind = c.kind === 'revert' ? c.target.split(':')[0] : c.kind;
+  if (kind === 'schedule') return `${v.paused ? 'paused' : 'running'}, ${v.enabled ? 'enabled' : 'disabled'}, ${v.cadence}`;
+  if (kind === 'restricted') return v.restricted ? 'restricted (read-only)' : 'normal tools';
+  if (kind === 'cap') return v.cap == null ? 'no daily cap' : `daily cap ${money(v.cap)}`;
+  if (kind === 'tools_add') return v.length ? `added: ${v.join(', ')}` : 'no added tools';
+  if (kind === 'stop') return v.stopped ? `stopped ${plural(v.stopped.length, 'work order')}` : `${plural(v.open.length, 'work order')} open`;
   return kind === 'routing' ? cands(v) : kind === 'tools' ? removedText(v) : kind === 'reassign_case' ? `owner ${roleTitle(v.owner)}` : `role ${roleTitle(v.role)}`;
 }
 /** Recent changes with a revert form on the ones still revertible. */
@@ -62,9 +70,12 @@ export function changesTable(s: Session, rows: ChangeRow[], tab: string): Raw {
   return table(rows, [
     ['When', (c) => time(c.at)], ['Change', (c) => html`${humanize(c.kind)} <code>${c.target.length > 24 ? c.target.slice(0, 8) : c.target}</code>`],
     ['Before', (c) => fmtChange(c, c.before)], ['After', (c) => fmtChange(c, c.after)], ['By', (c) => c.actor],
-    ['Revert', (c) => c.kind === 'revert' ? html`<span class="dim">Revert</span>` : c.reverted_by ? html`<span class="dim">Reverted</span>` : form(s, '/workforce/revert', hidden({ id: c.id, tab }), 'Revert', 'btn-sm', { confirm: `Revert this ${humanize(c.kind)} change on ${c.target.length > 24 ? 'one item' : c.target}? It goes back to: ${fmtChange(c, c.before)}. This is refused if the value has changed again since.` })],
+    ['Revert', (c) => c.kind === 'revert' ? html`<span class="dim">Revert</span>` : c.kind === 'stop' ? html`<span class="dim">Not revertible</span>` : c.reverted_by ? html`<span class="dim">Reverted</span>` : form(s, '/workforce/revert', hidden({ id: c.id, tab }), 'Revert', 'btn-sm', { confirm: `Revert this ${humanize(c.kind)} change on ${c.target.length > 24 ? 'one item' : c.target}? It goes back to: ${fmtChange(c, c.before)}. This is refused if the value has changed again since.` })],
   ], 'No workforce change has been made yet.');
 }
+
+/** Over-cap and restricted-mode pills (word and icon, never colour alone). */
+const controlPills = (c: RoleControl | undefined): Raw | '' => !c || (!c.over && !c.restricted) ? '' : html`<span class="ctr-card-flags">${c.over ? html`<span class="pill t-bad">${icon('alert')}Over daily cap: ${money(c.spentCents)} of ${money(c.capCents ?? 0)}, new work is parked</span>` : ''}${c.restricted ? html`<span class="pill t-warn">${icon('ban')}Restricted: read-only</span>` : ''}</span>`;
 
 // ---------------------------------------------------------------- Organisation
 
@@ -87,7 +98,7 @@ export function organisation(f: Floor, s: Session): Raw {
   const listRow = (id: string) => { const a = by.get(id); const st: AgentState = a?.state ?? 'idle'; return html`<li><a href="${link(id)}" data-inspect>${roleTitle(id)}</a> <span class="dim">${STATE_LABEL[st]}${f.stale ? ' (last known)' : ''}${a ? `. ${a.reason}` : ''}</span></li>`; };
   const list = html`<div class="ctr-orglist" data-ctr-list hidden><h3>Founder</h3><p class="dim">Decides and approves.</p>${DEPARTMENTS.map((d) => html`<h3>${deptName(d.id)}</h3><ul>${[d.lead, ...team(d.id).map((r) => r.id)].map(listRow)}</ul>`)}</div>`;
   return html`<div class="ctr-orgwrap">
-    <p class="dim ctr-caption">Lines show department membership. Studio Ops records no finer reporting tree, so none is drawn. Select a person to open their record.${f.stale ? ' State is last known: the supervisor has not reported in the last 2 minutes.' : ''}</p>
+    <p class="dim ctr-caption">Lines here show department membership; recorded reporting lines are listed under Reporting lines below. Select a person to open their record.${f.stale ? ' State is last known: the supervisor has not reported in the last 2 minutes.' : ''}</p>
     <p class="ctr-legend" aria-label="Agents by state">${STATES.filter((k) => counts[k]).map((k) => html`${statePill(k, f.stale, true)} <span class="n">${counts[k]}</span> `)}</p>
     <div class="ctr-orgtools" data-ctr-tools role="toolbar" aria-label="Chart view" hidden>
       <button type="button" class="btn btn-sm" data-ctr-act="out" aria-label="Zoom out">Zoom out</button><button type="button" class="btn btn-sm" data-ctr-act="in" aria-label="Zoom in">Zoom in</button><button type="button" class="btn btn-sm" data-ctr-act="reset">Reset view</button><button type="button" class="btn btn-sm" data-ctr-act="list" aria-pressed="false">List view</button>
@@ -132,11 +143,13 @@ export async function employees(sql: Sql, f: Floor, q: Q, s: Session): Promise<R
   const href = (st: string) => `/workforce?tab=employees${st ? `&state=${st}` : ''}${q.department ? `&department=${encodeURIComponent(q.department)}` : ''}`;
   const route = (tier: string) => tier === 'rules' ? 'No model: rules only' : (routing[tier] ?? [])[0] ? `${routing[tier]![0]!.provider}/${routing[tier]![0]!.model} first` : 'No route configured';
   const reassign = await reassignSection(sql, s);
+  const rc = await roleControls(sql);
   const card = (a: Agent) => {
     const r = ROLES.find((x) => x.id === a.id);
     const w = f.workersLive[a.workerKind]?.live ?? 0;
     return html`<li><a href="${link(a.id)}" data-inspect class="ctr-card s-${a.state}" data-state="${a.state}">
       <span class="ctr-card-head">${avatar(a.id, 40)}<span class="ctr-card-title"><strong>${a.title}</strong><span class="dim">${deptDot(a.dept)}${deptName(a.dept)}</span></span>${statePill(a.state, f.stale)}</span>
+      ${controlPills(rc.get(a.id))}
       <dl class="ctr-card-facts"><div><dt>Configured role</dt><dd>${humanize(a.tier)} tier · ${route(a.tier)} · ${plural(r?.tools.length ?? 0, 'tool')}</dd></div>
         <div><dt>Active process</dt><dd>${a.task ? html`Running on ${a.task.worker ?? 'a worker'} for ${ticking(a.task.since)}` : w ? html`${plural(w, `${a.workerKind} worker`)} running; nothing leased to this role` : html`<span class="ctr-none">No ${a.workerKind} worker process is running</span>`}</dd></div></dl>
       <span class="ctr-card-reason">${a.reason}</span></a></li>`;
@@ -151,7 +164,7 @@ export async function employees(sql: Sql, f: Floor, q: Q, s: Session): Promise<R
 
 // ---------------------------------------------------------------- Live Activity
 
-export async function liveActivity(sql: Sql, f: Floor): Promise<Raw> {
+export async function liveActivity(sql: Sql, f: Floor, s: Session): Promise<Raw> {
   const leased = await sql<{ id: string; kind: string; role: string; department: string; lease_owner: string | null; lease_expires_at: Date | null; updated_at: Date; cancel_requested: boolean; case_id: string | null; mission: string; provider: string | null; model: string | null; run_started: Date | null; attempt: number | null; hb: Date | null }[]>`
     SELECT w.id, w.kind, w.role, w.department, w.lease_owner, w.lease_expires_at, w.updated_at, w.cancel_requested, w.case_id, w.mission, r.provider, r.model, r.started_at run_started, r.attempt, k.last_heartbeat hb
       FROM work_orders w LEFT JOIN LATERAL (SELECT provider, model, started_at, attempt FROM runs WHERE work_order_id = w.id AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1) r ON true
@@ -168,6 +181,7 @@ export async function liveActivity(sql: Sql, f: Floor): Promise<Raw> {
     ['Elapsed', (w) => ticking(w.run_started ?? w.updated_at)],
     ['Model', (w) => w.provider ? `${w.provider}/${w.model ?? '?'}${w.attempt && w.attempt > 1 ? ` · attempt ${w.attempt}` : ''}` : html`<span class="dim">No active run recorded</span>`],
     ['Worker', (w) => html`<code>${w.lease_owner ?? '—'}</code><div class="dim">${w.hb ? (now - new Date(w.hb).getTime() > 120_000 ? html`<span class="pill t-warn">Silent</span> ` : '') : ''}heartbeat ${time(w.hb)}</div>`],
+    ['Stop', (w) => w.cancel_requested ? html`<span class="dim">Stopping</span>` : form(s, '/workforce/stop', hidden({ id: w.id, idem: randomUUID(), tab: 'live-activity' }), 'Stop', 'btn-sm', { danger: true, confirm: `Stop this ${humanize(w.kind)} task for ${roleTitle(w.role)}? The worker cancels it at its next check, releases the lease and marks it cancelled. The role is not paused and its other queued work is kept.` })],
     ['Lease', (w) => w.cancel_requested ? badge('cancelled') : w.lease_expires_at && new Date(w.lease_expires_at).getTime() < now ? html`<span class="pill t-bad">Expired</span> <span class="dim">awaiting recovery</span>` : html`Until ${time(w.lease_expires_at)}`],
   ]) : '';
   return html`${section('Leased work', html`${head}${rows}`, 'Working only while a work order is leased', { id: 'leased' })}
@@ -293,34 +307,83 @@ async function toolsEditor(sql: Sql, s: Session, q: Q, roleId: string): Promise<
   return section(`Change tools: ${role.title}`, html`${preview}${editor}`, 'Only removes tools; never adds', { id: 'editor' });
 }
 
+const COVER_TEXT: Record<Coverage, [string, string]> = { covered: ['t-good', 'Covered by an active policy'], decision: ['t-warn', 'Policy needs your decision each time'], none: ['t-bad', 'No active policy covers this'] };
+/** Add tools to a role: only tools org.ts defines; each shows whether a standing policy would let it run, and a preview warns when none does. */
+async function addToolsEditor(sql: Sql, s: Session, q: Q, roleId: string): Promise<Raw> {
+  const role = ROLES.find((r) => r.id === roleId)!;
+  const now = [...((await additions(sql))[roleId] ?? [])].sort();
+  const candidates = KNOWN_TOOLS.filter((t) => !role.tools.includes(t));
+  const cov = await toolCoverage(sql, role.dept, candidates);
+  const on = (t: string) => q.preview === '1' ? q[`add:${t}`] === '1' : now.includes(t);
+  const boxes = html`<ul class="ctr-tools">${candidates.map((t) => { const i = toolInfo(t); return html`<li><label><input type="checkbox" name="add:${t}" value="1" ${on(t) ? raw('checked') : ''}> <code class="tag">${t}</code> ${i.scope}: ${i.effect}.${i.external ? html` <span class="pill t-bad">External effect</span>` : ''}</label> <span class="pill ${COVER_TEXT[cov[t]!]![0]}">${COVER_TEXT[cov[t]!]![1]}</span></li>`; })}</ul>`;
+  const editor = html`<form method="get" action="/workforce">${hidden({ tab: 'models-and-permissions', edit: `add:${roleId}`, preview: '1' })}<fieldset><legend>Tools to add to ${role.title}</legend>${boxes}</fieldset><p><button class="btn btn-primary">Preview change</button> <a class="btn" href="/workforce?tab=models-and-permissions#permissions">Cancel</a></p></form>`;
+  let preview: Raw | string = '';
+  if (q.preview === '1') {
+    const p = parseAdditions(roleId, q);
+    if (!p.ok) preview = callout(p.error, 'bad', 'info');
+    else if (additionsDigest(p.value) === additionsDigest(now)) preview = callout('This matches the current additions. Nothing would change.', 'info');
+    else {
+      const gained = p.value.filter((t) => !now.includes(t)); const lost = now.filter((t) => !p.value.includes(t));
+      const open = (await sql<{ n: number }[]>`SELECT count(*)::int n FROM work_orders WHERE role = ${roleId} AND status IN ('queued','waiting','leased')`)[0]!.n;
+      const uncovered = gained.filter((t) => cov[t] !== 'covered');
+      preview = html`<div class="callout t-info"><div><p><strong>Preview</strong>: ${role.title}.</p><p>Before: ${now.length ? `added ${now.join(', ')}` : 'no added tools'}.</p><p>After: ${p.value.length ? `added ${p.value.join(', ')}` : 'no added tools'}.</p>
+        <p>Reaches ${plural(open, 'unfinished work order')} for this role. An added tool still goes through the tool gateway on every call: a covering standing policy, or a decision from you, is still required.</p>${lost.length ? html`<p>Taken back: ${lost.join(', ')}.</p>` : ''}</div></div>
+        ${uncovered.length ? callout(html`<p><strong>Policy coverage warning.</strong> ${uncovered.map((t) => `${t} (${COVER_TEXT[cov[t]!]![1].toLowerCase()})`).join(', ')}. Until a standing policy covers it, every use raises a decision for you or is denied.</p>`, 'warn', 'alert') : ''}
+        ${form(s, '/workforce/tools/add', hidden({ role: roleId, base: additionsDigest(now), idem: randomUUID(), ...Object.fromEntries(p.value.map((t) => [`add:${t}`, '1'])) }), 'Apply tool change', 'primary', { confirm: `Change the tools added to ${role.title} from ${now.join(', ') || 'none'} to ${p.value.join(', ') || 'none'}? ${uncovered.length ? `No standing policy fully covers ${uncovered.join(', ')}, so each use will ask for your decision. ` : ''}Scope: this role only. Takes effect on the next tool call. Audited; revert is under Recent changes.` })}`;
+    }
+  }
+  return section(`Add tools: ${role.title}`, html`${preview}${editor}`, 'Only tools defined in org.ts; a policy must still cover them', { id: 'editor' });
+}
+
+/** Per-role controls: today's spend against the daily cap, restricted mode, stop work. */
+function controlsTable(s: Session, rc: Map<string, RoleControl>, f: Floor): Raw {
+  const T = 'models-and-permissions';
+  const row = (r: (typeof ROLES)[number]) => {
+    const c = rc.get(r.id) ?? { restricted: false, capCents: null, spentCents: 0, over: false, leased: 0 };
+    const state = f.agents.find((a) => a.id === r.id)?.state;
+    return html`<tr><td data-label="Role"><a href="${link(r.id)}" data-inspect>${r.title}</a>${state ? html` ${statePill(state, f.stale, true)}` : ''}</td>
+      <td data-label="Spent today">${money(c.spentCents)}${c.capCents != null ? html` of ${money(c.capCents)}` : html` <span class="dim">no cap</span>`} ${c.over ? html`<span class="pill t-bad">${icon('alert')}Over cap</span>` : ''}</td>
+      <td data-label="Daily cap">${form(s, '/workforce/cap', html`${hidden({ role: r.id, base: String(c.capCents ?? 'none'), idem: randomUUID(), tab: T })}<label class="field field-inline"><input name="dollars" aria-label="Daily cost cap in dollars for ${r.title}" inputmode="decimal" size="6" maxlength="7" placeholder="No cap" value="${c.capCents != null ? (c.capCents / 100).toFixed(2) : ''}"></label>`, 'Set cap', 'btn-sm', { confirm: `Set the daily cost cap for ${r.title}? Once today's spend (Sydney day) reaches the cap, new work for this role is refused and parked as blocked until you retry it. Blank removes the cap. Audited and revertible.` })}</td>
+      <td data-label="Restricted mode">${c.restricted ? html`<span class="pill t-warn">${icon('ban')}Restricted: read-only</span> ` : ''}${form(s, '/workforce/restricted', hidden({ role: r.id, restricted: c.restricted ? '0' : '1', base: String(c.restricted), idem: randomUUID(), tab: T }), c.restricted ? 'Turn off' : 'Turn on', 'btn-sm', { confirm: c.restricted ? `Turn restricted mode off for ${r.title}? It gets its normal tools back on the next call.` : `Turn restricted mode on for ${r.title}? From the next tool call it keeps read tools only; every write, send or deploy tool is refused, whatever the policy says. Running work that needs one will fail. Audited and revertible.` })}</td>
+      <td data-label="Stop work">${c.leased ? form(s, '/workforce/stop', hidden({ role: r.id, idem: randomUUID(), tab: T }), `Stop work (${c.leased})`, 'btn-sm', { danger: true, confirm: `Stop ${r.title}'s running work? ${plural(c.leased, 'leased work order')} get cancellation: the worker releases the lease and marks each cancelled. The role is not paused and queued work is kept. This cannot be reverted; requeue the work if needed.` }) : html`<span class="dim">Nothing running</span>`}</td></tr>`;
+  };
+  return html`<p class="dim ctr-caption">The cap counts model cost recorded today plus unsettled reservations. Over-cap work is refused where it reserves budget and parked as blocked (Needs Your Attention, Blocked Work). Restricted mode keeps read tools only and cannot be overridden by a policy or approval. Stopping cancels in-flight work without pausing the role.</p>
+    ${DEPARTMENTS.map((d) => html`<details class="ctr-perm" ${ROLES.some((r) => r.dept === d.id && (rc.get(r.id)?.over || rc.get(r.id)?.restricted || rc.get(r.id)?.capCents != null)) ? raw('open') : ''}><summary>${icon('chevronRight')}${deptDot(d.id)}${deptName(d.id)}</summary>
+      <div class="tablewrap"><table><thead><tr><th scope="col">Role</th><th scope="col">Spent today</th><th scope="col">Daily cap</th><th scope="col">Restricted mode</th><th scope="col">Stop work</th></tr></thead><tbody>${ROLES.filter((r) => r.dept === d.id).map(row)}</tbody></table></div></details>`)}`;
+}
+
 export async function modelsAndPermissions(sql: Sql, s: Session, f: Floor, q: Q = {}): Promise<Raw> {
   const routing = await routingOf(sql);
   const health = new Map((await sql<{ provider: string; status: string }[]>`SELECT provider, status FROM provider_health`).map((h) => [h.provider, h.status]));
   const policies = await sql<{ name: string; version: number; autonomy: string; departments: string[]; tools: string[]; environments: string[] }[]>`SELECT name, version, autonomy, departments, tools, environments FROM policies WHERE status = 'active' ORDER BY name`;
   const paused = new Map((await sql<{ id: string; paused: boolean }[]>`SELECT id, paused FROM roles`).map((r) => [r.id, r.paused]));
   const restricted = await restrictions(sql);
-  const changes = await recentChanges(sql, ['routing', 'tools']);
+  const changes = await recentChanges(sql, ['routing', 'tools', 'tools_add', 'restricted', 'cap', 'stop']);
+  const rc = await roleControls(sql);
+  const addedMap = await additions(sql);
   const founder = s.role === 'founder';
   const tiers = ['rules', 'local', 'fast', 'strong', 'critical'];
   const cover = (dept: string, tool: string) => policies.find((p) => (p.departments.includes('*') || p.departments.includes(dept)) && p.tools.some((x) => matches(x, tool)));
   const editTier = q.edit?.startsWith('tier:') && EDITABLE_TIERS.includes(q.edit.slice(5)) ? q.edit.slice(5) : '';
   const editRole = q.edit?.startsWith('role:') && ROLES.some((r) => r.id === q.edit!.slice(5)) ? q.edit.slice(5) : '';
-  const editor = !founder ? '' : editTier ? await routingEditor(sql, s, q, editTier, health) : editRole ? await toolsEditor(sql, s, q, editRole) : '';
+  const editAdd = q.edit?.startsWith('add:') && ROLES.some((r) => r.id === q.edit!.slice(4)) ? q.edit.slice(4) : '';
+  const editor = !founder ? '' : editAdd ? await addToolsEditor(sql, s, q, editAdd) : editTier ? await routingEditor(sql, s, q, editTier, health) : editRole ? await toolsEditor(sql, s, q, editRole) : '';
   const tierRows = html`<div class="tablewrap"><table><thead><tr><th scope="col">Tier</th><th scope="col">Models, tried in order</th><th scope="col">Roles</th><th scope="col">Reserved per call</th><th scope="col">Change</th></tr></thead><tbody>${tiers.map((t) => html`<tr><td data-label="Tier"><span class="strong">${humanize(t)}</span></td>
     <td data-label="Models">${t === 'rules' ? html`<span class="dim">No model: deterministic rules only</span>` : (routing[t] ?? []).length ? html`<ol class="ctr-route">${routing[t]!.map((c) => html`<li><code class="tag">${c.provider}/${c.model}</code> ${health.has(c.provider) ? badge(health.get(c.provider)!) : html`<span class="pill t-muted">Health unknown</span>`}</li>`)}</ol>` : html`<span class="pill t-warn">No route configured</span>`}</td>
     <td data-label="Roles">${ROLES.filter((r) => r.tier === t).length}</td><td data-label="Reserved per call">${money(TIER_ESTIMATE_CENTS[t] ?? 0)}</td>
     <td data-label="Change">${!EDITABLE_TIERS.includes(t) ? html`<span class="dim">Fixed</span>` : founder ? html`<a class="btn btn-sm" href="/workforce?tab=models-and-permissions&amp;edit=tier:${t}#editor">Change routing</a>` : html`<span class="dim">Founder only</span>`}</td></tr>`)}</tbody></table></div>`;
   const perm = DEPARTMENTS.map((d) => html`<details class="ctr-perm" ${d.id === 'executive' || ROLES.some((r) => r.dept === d.id && (r.id === editRole || restricted[r.id]?.length)) ? raw('open') : ''}><summary>${icon('chevronRight')}${deptDot(d.id)}${deptName(d.id)} <span class="dim">${plural(ROLES.filter((r) => r.dept === d.id).length, 'role')}</span></summary>
     <div class="tablewrap"><table><thead><tr><th scope="col">Role</th><th scope="col">Tier</th><th scope="col">Tools: scope and effect</th><th scope="col">Role control</th></tr></thead><tbody>${ROLES.filter((r) => r.dept === d.id).map((r) => html`<tr><td data-label="Role"><a href="${link(r.id)}" data-inspect>${r.title}</a>${f.agents.find((a) => a.id === r.id) ? html` ${statePill(f.agents.find((a) => a.id === r.id)!.state, f.stale, true)}` : ''}</td><td data-label="Tier">${humanize(r.tier)}</td>
-      <td data-label="Tools"><ul class="ctr-tools">${r.tools.map((t) => { const i = toolInfo(t); const p = cover(r.dept, t); const off = restricted[r.id]?.includes(t); return html`<li class="${off ? 'ctr-tool-off' : ''}"><code class="tag">${t}</code> <span>${i.scope}: ${i.effect}.</span> ${off ? html`<span class="pill t-bad">Removed by founder</span>` : t.startsWith('read.') ? html`<span class="pill t-muted">Read only</span>` : p ? html`<span class="pill t-good" title="Active policy ${p.name} v${p.version}, ${p.autonomy}">Policy: ${humanize(p.name.replace(/-/g, ' '))}</span>` : html`<span class="pill t-warn">Needs your decision each time</span>`}${i.external ? html` <span class="pill t-bad">External effect</span>` : ''}</li>`; })}</ul></td>
-      <td data-label="Role control">${paused.get(r.id) ? form(s, `/roles/${r.id}/resume`, '', 'Resume', 'btn-sm', { confirm: `Resume ${r.title}?` }) : form(s, `/roles/${r.id}/pause`, '', 'Pause', 'btn-sm', { danger: true, confirm: `Pause ${r.title}? Its queued work is kept but nothing new starts.` })}${founder ? html` <a class="btn btn-sm" href="/workforce?tab=models-and-permissions&amp;edit=role:${r.id}#editor">Edit tools</a>` : ''}</td></tr>`)}</tbody></table></div></details>`);
+      <td data-label="Tools"><ul class="ctr-tools">${[...r.tools, ...(addedMap[r.id] ?? [])].map((t) => { const i = toolInfo(t); const p = cover(r.dept, t); const gate = rc.get(r.id)?.restricted && !isReadOnlyTool(t); const off = restricted[r.id]?.includes(t) || gate; const extra = (addedMap[r.id] ?? []).includes(t); return html`<li class="${off ? 'ctr-tool-off' : ''}"><code class="tag">${t}</code> <span>${i.scope}: ${i.effect}.</span> ${extra ? html`<span class="pill t-info">Added by founder</span> ` : ''}${gate ? html`<span class="pill t-warn">Blocked: restricted mode</span>` : off ? html`<span class="pill t-bad">Removed by founder</span>` : t.startsWith('read.') ? html`<span class="pill t-muted">Read only</span>` : p ? html`<span class="pill t-good" title="Active policy ${p.name} v${p.version}, ${p.autonomy}">Policy: ${humanize(p.name.replace(/-/g, ' '))}</span>` : html`<span class="pill t-warn">Needs your decision each time</span>`}${i.external ? html` <span class="pill t-bad">External effect</span>` : ''}</li>`; })}</ul></td>
+      <td data-label="Role control">${paused.get(r.id) ? form(s, `/roles/${r.id}/resume`, '', 'Resume', 'btn-sm', { confirm: `Resume ${r.title}?` }) : form(s, `/roles/${r.id}/pause`, '', 'Pause', 'btn-sm', { danger: true, confirm: `Pause ${r.title}? Its queued work is kept but nothing new starts.` })}${founder ? html` <a class="btn btn-sm" href="/workforce?tab=models-and-permissions&amp;edit=role:${r.id}#editor">Edit tools</a> <a class="btn btn-sm" href="/workforce?tab=models-and-permissions&amp;edit=add:${r.id}#editor">Add tools</a>` : ''}</td></tr>`)}</tbody></table></div></details>`);
   const intro = founder
-    ? callout(html`<p><strong>You can change model routing and remove role tools here.</strong> Each change shows before and after, who it reaches and provider health first, asks for confirmation, is audited with an idempotency key, and can be reverted. Tool edits only <em>remove</em> tools from what Studio Ops gives a role; adding tools is a code change. Budgets and concurrency are in <a href="/settings?tab=controls">Settings: Controls and budgets</a>, and standing policies in <a href="/attention?tab=approvals">Approvals</a>.</p>`, 'info', 'info')
+    ? callout(html`<p><strong>You can change model routing and remove role tools here.</strong> Each change shows before and after, who it reaches and provider health first, asks for confirmation, is audited with an idempotency key, and can be reverted. Tool edits remove tools Studio Ops gives a role, or add a tool from the set org.ts defines (a policy must still cover it). Under Role controls you can set a daily cost cap, turn on read-only restricted mode, or stop a role's running work without pausing it. Budgets and concurrency are in <a href="/settings?tab=controls">Settings: Controls and budgets</a>, and standing policies in <a href="/attention?tab=approvals">Approvals</a>.</p>`, 'info', 'info')
     : callout(html`<p><strong>Read-only.</strong> Only the founder can change routing or tools.</p>`, 'info', 'info');
   return html`${outcome(q)}${intro}${editor}
     ${section('Model tier routing', tierRows, html`Order is risk first, then availability, then cost`, { id: 'routing' })}
     ${section('Active standing policies', policies.length ? table(policies, [['Policy', (p) => html`<span class="strong">${humanize(p.name.replace(/-/g, ' '))}</span> <span class="dim">v${p.version}</span>`], ['Autonomy', (p) => humanize(p.autonomy)], ['Applies to', (p) => p.departments.map((d) => d === '*' ? 'every department' : deptName(d)).join(', ')], ['Environments', (p) => p.environments.join(', ')], ['Tools', (p) => plural(p.tools.length, 'tool')]]) : emptyState('No standing policy is active.', 'Without one, every non-read tool needs your decision each time.'), '', { id: 'policies' })}
     ${section('Tool permissions by role', html`<p class="dim ctr-caption">Each tool is checked on every call. A tool without a covering active policy raises a decision for you instead of running. A tool removed here is refused for that role regardless of policy.</p>${perm}`, 'Scope and effect per tool', { id: 'permissions' })}
+    ${founder ? section('Role controls', controlsTable(s, rc, f), 'Daily cost cap, restricted mode, stop work', { id: 'controls' }) : ''}
     ${section('Recent changes', changesTable(s, changes, 'models-and-permissions'), 'Newest first', { id: 'changes' })}`;
 }
 
@@ -332,7 +395,7 @@ export async function workforcePage(sql: Sql, s: Session, q: Q = {}): Promise<Pa
   const c = (k: AgentState) => f.agents.filter((a) => a.state === k).length;
   const subtitle = `${c('working')} working · ${c('blocked')} blocked · ${c('waiting')} waiting · ${c('unavailable')} unavailable of ${f.agents.length} employees.`;
   const head = tabs('/workforce', tab, WORKFORCE_TABS.map(([id, l]) => [id, l] as [string, string]), 'AI workforce views');
-  const content = tab === 'employees' ? await employees(sql, f, q, s) : tab === 'live-activity' ? await liveActivity(sql, f) : tab === 'capacity' ? await capacity(sql, f)
-    : tab === 'models-and-permissions' ? await modelsAndPermissions(sql, s, f, q) : section('Organisation', organisation(f, s), 'Roles are configured; state comes from work orders and workers', { id: 'org' });
+  const content = tab === 'employees' ? await employees(sql, f, q, s) : tab === 'live-activity' ? await liveActivity(sql, f, s) : tab === 'capacity' ? await capacity(sql, f)
+    : tab === 'models-and-permissions' ? await modelsAndPermissions(sql, s, f, q) : section('Organisation', html`${organisation(f, s)}${reportingTree(f, s, q)}`, 'Roles are configured; state comes from work orders and workers', { id: 'org' });
   return { subtitle, body: html`<link rel="stylesheet" href="/assets/centre.css"><script src="/assets/centre.js" defer></script>${head}${content}` };
 }

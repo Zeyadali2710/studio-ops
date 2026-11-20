@@ -26,10 +26,18 @@ case $base_url in
 esac
 target_url=$server_url/$target$query
 
+app_dir=${OPS_APP_DIR:-$(dirname "$0")/..}
+t0=$(date +%s)
+outcome=failed
+report() {
+  ms=$((($(date +%s) - t0) * 1000))
+  node "$app_dir/src/main.ts" restore:report database "$outcome" "$ms" "restored $newest" >/dev/null 2>&1 || echo "restore report to Ops failed" >&2
+}
+
 cleanup() {
   psql "$OPS_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS \"$target\" WITH (FORCE)" >/dev/null
 }
-trap cleanup 0
+trap 'cleanup; report' 0
 trap 'exit 1' 1 2 15
 
 psql "$OPS_DATABASE_URL" -X -v ON_ERROR_STOP=1 -c "CREATE DATABASE \"$target\"" >/dev/null
@@ -41,5 +49,7 @@ for table in audit decisions cases policies; do
   printf '%s: %s\n' "$table" "$count"
 done
 
-cleanup
+outcome=succeeded
 trap - 0 1 2 15
+cleanup
+report

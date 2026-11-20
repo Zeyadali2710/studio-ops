@@ -33,6 +33,7 @@ import { purgeCustomerContent } from './retention.ts';
 import { registerBackendC } from './svc/c-routes.ts';
 import { registerBackendB } from './svc/routes-b.ts';
 import { registerWorkforce } from './centre/workforce-routes.ts';
+import { registerUiGaps } from './ui-gaps-routes.ts';
 
 /** Confirmations shown once after a founder action (see act()). Keys only; the text never comes from the request. */
 const FLASH: Record<string, string> = {
@@ -266,6 +267,7 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   registerBackendB(app, sql);
   // AI Workforce management writes: routing, role tool restrictions, reassignment, revert (src/centre/workforce-routes.ts).
   registerWorkforce(app, sql);
+  registerUiGaps(app, sql);
 
   // Live stream: redacted audit events, resumable with Last-Event-ID.
   app.get('/events/stream', async (req, reply) => {

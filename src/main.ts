@@ -53,6 +53,23 @@ async function main() {
     console.log(`enqueued ${wo.id}`);
     return sql.end();
   }
+  if (mode === 'backup:report' || mode === 'restore:report') {
+    // backup:report <system> <path> [ok|failed]   restore:report <system> <succeeded|failed> <rto_ms> [notes]
+    const { statSync } = await import('node:fs');
+    if (mode === 'backup:report') {
+      const [system, path, status = 'ok'] = args;
+      if (!system || !path || !['ok', 'failed'].includes(status)) throw new Error('usage: backup:report <system> <path> [ok|failed]');
+      let size: number | null = null; try { size = statSync(path).size; } catch { /* a failed backup may leave no file */ }
+      await sql`INSERT INTO backups (system, taken_at, size_bytes, location, retain_until, status, rpo_minutes, rto_minutes) VALUES (${system}, now(), ${size}, ${path}, now() + interval '30 days', ${status}, 1440, 60)`;
+    } else {
+      const [system, status, ms, notes] = args;
+      if (!system || !['succeeded', 'failed'].includes(status ?? '')) throw new Error('usage: restore:report <system> <succeeded|failed> <rto_ms> [notes]');
+      await sql`INSERT INTO restore_exercises (backup_id, started_at, finished_at, status, rto_actual_ms, notes)
+        VALUES ((SELECT id FROM backups WHERE system = ${system} AND status = 'ok' ORDER BY taken_at DESC LIMIT 1), now() - make_interval(secs => ${Number(ms ?? 0) / 1000}), now(), ${status!}, ${Number(ms ?? 0)}, ${notes ?? null})`;
+    }
+    console.log(`${mode} recorded`);
+    return sql.end();
+  }
   if (mode === 'demo') { const { loadDemo } = await import('./demo.ts'); await loadDemo(sql); console.log('demo fixtures loaded (labelled demo)'); return sql.end(); }
 
   registerAll();

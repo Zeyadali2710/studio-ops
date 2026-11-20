@@ -7,7 +7,7 @@
  */
 import type { Sql } from './db.ts';
 import type { Session } from './auth.ts';
-import { html, icon, badge, humanize, time, roleTitle, form, sydney, type Raw } from './ui.ts';
+import { html, raw, icon, badge, humanize, time, roleTitle, form, sydney, type Raw } from './ui.ts';
 import { GATE_KINDS } from './policy.ts';
 
 export interface DecisionLike {
@@ -18,7 +18,7 @@ export interface WoLite { id: string; kind: string; status: string; attempts: nu
 export interface AuditLite { at: Date; actor: string; action: string; result: string }
 export interface ExecData { wo: WoLite | null; audit: AuditLite[]; artifacts: { kind: string; location: string; sha256: string }[]; policy: { id: string; name: string; status: string } | null;
   /** One-time approvals are consumed on first matching tool call (policy.useTool). Absent for rows loaded without it (tests). */
-  uses?: { granted: number; remaining: number; consumedAt: Date | null } | null }
+  uses?: { granted: number; remaining: number; consumedAt: Date | null; mode?: string; hours?: number | null } | null }
 
 export type ExecStage = 'none' | 'in_transaction' | 'authorised_unverified' | 'queued' | 'running' | 'waiting' | 'succeeded' | 'unverified' | 'failed' | 'cancelled';
 export interface Lifecycle {
@@ -79,7 +79,7 @@ export async function loadExecutions(sql: Sql, rows: Pick<DecisionLike, 'id' | '
     SELECT at, actor, action, result, work_order_id, detail->>'decision' AS decision FROM audit
      WHERE (work_order_id = ANY(${woIds}) OR detail->>'decision' = ANY(${ids})) ORDER BY id DESC LIMIT 500`;
   const arts = woIds.length ? await sql<{ work_order_id: string; kind: string; location: string; sha256: string }[]>`SELECT work_order_id, kind, location, sha256 FROM artifacts WHERE work_order_id = ANY(${woIds}) ORDER BY created_at DESC LIMIT 200` : [];
-  const uses = await sql<{ id: string; uses_granted: number; uses_remaining: number; consumed_at: Date | null }[]>`SELECT id, uses_granted, uses_remaining, consumed_at FROM decisions WHERE id = ANY(${ids})`;
+  const uses = await sql<{ id: string; uses_granted: number; uses_remaining: number; consumed_at: Date | null; grant_mode: string; grant_hours: number | null }[]>`SELECT id, uses_granted, uses_remaining, consumed_at, grant_mode, grant_hours FROM decisions WHERE id = ANY(${ids})`;
   const polIds = rows.filter((r) => isStanding(r.kind) && r.proposed_action?.policyId).map((r) => String(r.proposed_action.policyId));
   const pols = polIds.length ? await sql<{ id: string; name: string; status: string }[]>`SELECT id, name, status FROM policies WHERE id = ANY(${polIds})` : [];
   for (const r of rows) {
@@ -87,7 +87,7 @@ export async function loadExecutions(sql: Sql, rows: Pick<DecisionLike, 'id' | '
     x.wo = r.work_order_id ? byWo.get(r.work_order_id) ?? null : null;
     x.audit = aud.filter((a) => (r.work_order_id && a.work_order_id === r.work_order_id) || a.decision === r.id).slice(0, 25);
     const u = uses.find((v) => v.id === r.id);
-    x.uses = u ? { granted: u.uses_granted, remaining: u.uses_remaining, consumedAt: u.consumed_at } : null;
+    x.uses = u ? { granted: u.uses_granted, remaining: u.uses_remaining, consumedAt: u.consumed_at, mode: u.grant_mode, hours: u.grant_hours } : null;
     x.artifacts = arts.filter((a) => a.work_order_id === r.work_order_id).slice(0, 10);
     x.policy = isStanding(r.kind) ? pols.find((p) => p.id === String(r.proposed_action?.policyId)) ?? null : null;
   }
@@ -98,8 +98,19 @@ type StepState = 'done' | 'now' | 'fail' | 'todo' | 'na';
 const step = (state: StepState, label: string, body: unknown) => html`<li class="ctr-step is-${state}"><span class="ctr-step-mark" aria-hidden="true">${state === 'done' ? icon('check') : state === 'fail' ? icon('alert') : state === 'now' ? icon('activity') : ''}</span><div><strong>${label}</strong><p class="dim">${body}</p></div></li>`;
 const clip = (s: string | null | undefined, n = 300) => (s ?? '').slice(0, n);
 
-const usesLine = (L: Lifecycle, x: ExecData): Raw | '' => L.approved && x.uses && L.expiryGates
+const usesLine = (L: Lifecycle, x: ExecData, until?: Date): Raw | '' => L.approved && x.uses && L.expiryGates && x.uses.mode === 'timed'
+  ? html` <strong>Time-boxed: the same action may repeat${until ? ` until ${sydney(until)} Sydney` : ''}.</strong>`
+  : L.approved && x.uses && L.expiryGates
   ? html` <strong>${x.uses.remaining > 0 ? `${x.uses.remaining} of ${x.uses.granted} use${x.uses.granted === 1 ? '' : 's'} remaining.` : `Consumed${x.uses.consumedAt ? ` ${sydney(x.uses.consumedAt)} Sydney` : ''}: used ${x.uses.granted} of ${x.uses.granted}.`}</strong>` : '';
+
+/** Grant length chosen before approving: one use (default) or time-boxed. Only policy_exception decisions can be time-boxed; the choice is read by policy.decide. */
+export const GRANT_CHOICES: [string, string, number | null][] = [['one_use', 'One use (default)', null], ['t1', 'Time-boxed: 1 hour', 1], ['t24', 'Time-boxed: 24 hours', 24], ['t72', 'Time-boxed: 72 hours', 72]];
+function grantPicker(s: Session | null, d: DecisionLike, x: ExecData): Raw | '' {
+  if (s?.role !== 'founder' || d.kind !== 'policy_exception' || d.status !== 'pending') return '';
+  const cur = x.uses?.mode === 'timed' ? `t${x.uses.hours}` : 'one_use';
+  return html`<div class="ctr-grant"><p class="dim"><strong>Approval type:</strong> ${x.uses?.mode === 'timed' ? `time-boxed, ${x.uses.hours} h` : 'one use'} when you approve. One use authorises this exact call once. Time-boxed lets the same exact action repeat until the window closes. Save the type first, then approve.</p>
+    ${form(s, `/decisions/${d.id}/grant-mode`, html`<input type="hidden" name="back" value="/decisions/${d.id}"><label class="field field-inline"><span>Approval type</span><select name="grant">${GRANT_CHOICES.map(([v, l]) => html`<option value="${v}" ${v === cur ? raw('selected') : ''}>${l}</option>`)}</select></label>`, 'Save approval type', 'btn-sm')}</div>`;
+}
 
 /** The full lifecycle surface: scope label, four steps, lapse warning, evidence and recovery actions. */
 export function lifecycleView(s: Session | null, d: DecisionLike, x: ExecData, now = new Date()): Raw {
@@ -108,7 +119,7 @@ export function lifecycleView(s: Session | null, d: DecisionLike, x: ExecData, n
   const pending = d.status === 'pending';
   const authLabel = L.approved ? 'Authorised' : d.status === 'rejected' ? 'Rejected' : d.status === 'expired' ? 'Expired' : 'Awaiting authorisation';
   const authState: StepState = L.approved ? 'done' : pending ? 'now' : 'fail';
-  const authBody = pending ? html`Waiting for the founder. Expires ${time(d.expires_at)}.`
+  const authBody = pending ? html`Waiting for the founder. Expires ${time(d.expires_at)}.${grantPicker(s, d, x)}`
     : d.status === 'expired' ? 'No answer before the deadline; nothing ran.'
     : html`${d.decided_by ?? 'unknown'} ${time(d.decided_at)}${d.note ? html` · “${d.note}”` : ''}`;
   const execBody: Record<ExecStage, unknown> = {
@@ -132,6 +143,7 @@ export function lifecycleView(s: Session | null, d: DecisionLike, x: ExecData, n
   const compState: StepState = !L.approved ? 'na' : L.completed ? 'done' : L.stage === 'failed' || L.stage === 'cancelled' || L.stage === 'unverified' ? 'fail' : 'todo';
   const standing = L.standing
     ? html`<p class="ctr-expiry">${icon('settings')}<strong>Standing — applies to future work.</strong> ${x.policy ? html`Policy ${x.policy.name} is ${humanize(x.policy.status)}. ` : ''}${L.approved ? (x.policy?.status === 'retired' ? 'This policy is retired: matching work no longer runs without asking.' : 'Matching routine work runs without asking again until the policy is retired or superseded.') : 'Approving makes it active at once for matching work.'}${x.policy ? html` <a href="/records/policy/${x.policy.id}" data-inspect>Open policy</a>` : ''}</p>${x.policy ? retireButton(s, x.policy) : ''}`
+    : x.uses?.mode === 'timed' ? html`<p class="dim">${icon('clock')}<strong>Time-boxed${x.uses.hours ? `, ${x.uses.hours} h` : ''}.</strong> Authorises this exact action (matched by digest, tool and work order) as many times as needed until the window closes; a different action needs a new decision.${usesLine(L, x, new Date(d.expires_at))}</p>`
     : html`<p class="dim">${icon('check')}<strong>One-time.</strong> Authorises this exact action (matched by digest, tool and work order); a different action, or the same call again after it ran, needs a new decision.${usesLine(L, x)}</p>`;
   const lapse = L.lapse && L.expiryGates
     ? html`<p class="ctr-expiry">${icon('clock')}<strong>${L.lapse.state === 'lapsed' ? 'Authorisation lapsed at' : 'Authorisation lapses at'} ${sydney(L.lapse.at)} Sydney</strong> (${time(L.lapse.at)}).

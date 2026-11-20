@@ -112,16 +112,19 @@ async function overview(sql: Sql, s: Session): Promise<Raw> {
   const [demoNote, strip, chart, split, spendP, kindsP, forecast, tx, exceptionsP, alertsP, upcomingP, materialityP] = await Promise.all([
     (async () => { try { const [sp, f13] = await Promise.all([P.spend(), P.f13()]); return sp.demo || f13?.demo ? html`<p class="fo-demo"><span class="pill t-warn demo-badge">Demonstration data</span></p>` : ''; } catch { return ''; } })(),
     safePanel('Key figures', async () => {
-      const [mo, sp, f13, a] = await Promise.all([MO(), P.spend(), P.f13(), P.a()]);
-      const w: any[] = f13?.body.periods ?? []; const reserve = a ? n(a.body.reserveCents) : null;
-      const runway = f13 ? html`<span class="tile-text">${f13.body.runwayWeek ? `Below reserve in week ${f13.body.runwayWeek}` : 'Above reserve for 13 weeks'}</span>` : '—';
-      const burn = n(sp.exp30) + n(sp.ai30); const fcRev = w.reduce((x, p) => x + n(p.revenueCents), 0);
-      return stats(
-        bankKpi(mo),
-        revKpi(mo, fcRev, !!f13),
-        kpi('Operating spend', dollars(burn), html`<span class="pill t-good">Actual</span> Last 30 days: recorded expenses ${dollars(n(sp.exp30))} plus AI run cost ${dollars(n(sp.ai30))}.`),
-        kpi('Runway', runway, f13 ? html`${est} 13-week forecast against a ${reserve != null ? dollars(reserve) : 'unset'} reserve.` : 'No forecast has run yet.', f13?.body.runwayWeek ? 'bad' : ''),
-        kpi('Net movement', sp.bankRows ? dollars(n(sp.bank30)) : inlineState('awaiting_backend'), sp.bankRows ? html`<span class="pill t-good">Actual</span> Bank deposits minus withdrawals, last 30 days, from imported files.` : 'Import a bank file to see real movement.'));
+      // One tile, one query: a failing source degrades its own tile (labelled, in place), not the whole strip.
+      const SP = shared(() => P.spend()); const F13 = shared(() => P.f13()); const A = shared(() => P.a());
+      const tile = async (label: string, fn: () => Promise<Raw>) => { try { return await fn(); } catch (e: any) { console.error(`[tile] finance ${label} failed:`, e?.code ?? '', e?.message); return kpi(label, inlineState('error'), 'This figure could not be loaded. The other figures are unaffected; reload to retry.', 'bad'); } };
+      const fcRevOf = (f13: Awaited<ReturnType<typeof F13>>) => ((f13?.body.periods ?? []) as any[]).reduce((x, p) => x + n(p.revenueCents), 0);
+      return stats(...await Promise.all([
+        tile('Actual cash', async () => bankKpi(await MO())),
+        tile('Platform revenue', async () => { const [mo, f13] = await Promise.all([MO(), F13()]); return revKpi(mo, fcRevOf(f13), !!f13); }),
+        tile('Operating spend', async () => { const sp = await SP(); return kpi('Operating spend', dollars(n(sp.exp30) + n(sp.ai30)), html`<span class="pill t-good">Actual</span> Last 30 days: recorded expenses ${dollars(n(sp.exp30))} plus AI run cost ${dollars(n(sp.ai30))}.`); }),
+        tile('Runway', async () => { const [f13, a] = await Promise.all([F13(), A()]); const reserve = a ? n(a.body.reserveCents) : null;
+          const runway = f13 ? html`<span class="tile-text">${f13.body.runwayWeek ? `Below reserve in week ${f13.body.runwayWeek}` : 'Above reserve for 13 weeks'}</span>` : '—';
+          return kpi('Runway', runway, f13 ? html`${est} 13-week forecast against a ${reserve != null ? dollars(reserve) : 'unset'} reserve.` : 'No forecast has run yet.', f13?.body.runwayWeek ? 'bad' : ''); }),
+        tile('Net movement', async () => { const sp = await SP(); return kpi('Net movement', sp.bankRows ? dollars(n(sp.bank30)) : inlineState('awaiting_backend'), sp.bankRows ? html`<span class="pill t-good">Actual</span> Bank deposits minus withdrawals, last 30 days, from imported files.` : 'Import a bank file to see real movement.'); }),
+      ]));
     }, { id: 'fo-tiles' }),
     safePanel('Cash analytics', async () => chartPanel(await chartData(P)), { id: 'cash-chart' }),
     safePanel('Revenue, booking value and liabilities', async () => moneySplit(await MO()), { id: 'fo-split' }),
@@ -252,7 +255,7 @@ export const dept: DeptModule = {
     switch (slug) {
       case 'cash-flow': { const [bank, v] = [await safePanel('Bank balance', () => bankPanel(sql, s), { id: 'cf-bank' }), await cashFlow(sql)]; return html`${nt}${bank}${v}`; }
       case 'forecasts': return embed(sql, s, 'forecast', 'Forecast', nt, await safePanel('Scenarios: Base, Conservative, Optimistic', () => scenariosPanel(sql, s), { id: 'fc-scenarios' }));
-      case 'reconciliation': return embed(sql, s, 'reconciliation', 'Reconciliation', nt, await safePanel('Evidence and assignment', () => exceptionsPanel(sql, s), { id: 'rc-evidence' }));
+      case 'reconciliation': return embed(sql, s, 'reconciliation', 'Reconciliation', nt, html`${canWrite(s) ? section('Import a bank statement', html`<p class="hint">No bank feed is connected. Paste a CSV (date, amount or debit and credit, description, reference) or an OFX file from your bank. Lines already imported are skipped by line hash, so overlapping statements are safe. A line whose reference is a Stripe payout id settles that payout.</p>${bform(s, 'finance/bank-import', html`${field('Account', html`<input name="accountLabel" maxlength="80" value="Operating account">`)}${field('Statement (CSV or OFX)', html`<textarea name="statement" rows="6" required></textarea>`)}`, 'Import statement', { key: false })}`, 'Audited; founder or accountant', { id: 'rc-bank-import' }) : ''}${await safePanel('Evidence and assignment', () => exceptionsPanel(sql, s), { id: 'rc-evidence' })}`);
       case 'expenses': return embed(sql, s, 'expenses', 'Expenses', nt, await safePanel('Scheduled and upcoming expenses', () => scheduledPanel(sql, s), { id: 'ex-scheduled' }));
       case 'valuation': return embed(sql, s, 'valuation', 'Valuation', nt, await safePanel('Valuation history', () => valuationPanel(sql, s), { id: 'va-history' }));
       case 'reports': return embed(sql, s, 'reports', 'Reports', nt, html`${await safePanel('Revenue, booking value and liabilities', async () => moneySplit(await moneyOverview(sql, actorOf(s))), { id: 'fo-split' })}${await safePanel('Record platform revenue', () => revenuePanel(sql, s), { id: 're-revenue' })}${await safePanel('Exports', () => exportsPanel(sql, s), { id: 're-exports' })}`);

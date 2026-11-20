@@ -4,6 +4,7 @@
  * Every write keeps its existing route (server.ts): this file only renders the forms (POST, csrf hidden first, confirm text).
  * Model routing and tool edits stay in the workforce editors (src/centre/workforce.ts); nothing here duplicates a write path.
  */
+import { randomUUID } from 'node:crypto';
 import type { Sql } from '../db.ts';
 import { getSetting } from '../db.ts';
 import type { Session, Role } from '../auth.ts';
@@ -11,13 +12,15 @@ import { canOpen } from '../auth.ts';
 import type { PageOut } from '../dashboard.ts';
 import {
   html, raw, section, badge, time, sydney, humanize, plural, icon, statePill, deptName, deptDot, emptyState, callout, form, meter, miniBars, money, dollars, table, tabs, idChip,
-  panelState, inlineState, roleTitle, SETTINGS_TABS, type Raw,
+  panelState, roleTitle, SETTINGS_TABS, type Raw,
 } from '../ui.ts';
 import { DEPARTMENTS, ROLES, SCHEDULES } from '../org.ts';
 import { DEFAULT_ROUTING, TIER_ESTIMATE_CENTS } from '../agents.ts';
 import { budgetStatus } from '../policy.ts';
 import { spendByDay } from '../office.ts';
 import { restrictions, recentChanges } from './workforce-routes.ts';
+import { schedDigest } from './workforce-controls.ts';
+import { changesTable, outcome } from './workforce.ts';
 import { retireButton } from '../approvals.ts';
 
 type Q = Record<string, string | undefined>;
@@ -41,11 +44,11 @@ const manage = (founder: boolean, href: string, text: string) => founder ? html`
 const pageWrap = (...parts: unknown[]) => html`<link rel="stylesheet" href="/assets/settings.css"><script src="/assets/settings.js" defer></script><div class="settings-page">${parts}</div>`;
 
 interface Integ { id: string; provider: string; account_owner: string; environment: string; scopes: string[]; secret_ref: string | null; status: string; paused: boolean; last_success_at: Date | null; last_error: string | null; renewal_date: Date | null; failure_owner: string; next_action: string | null; cursor: { founderConfirmation?: { note: string; at: string } } }
-interface Sched { id: string; department: string; cadence: string; workflow: string; enabled: boolean; next_run_at: Date | null; last_run_at: Date | null; last_result: string | null; overlap: string }
+interface Sched { id: string; department: string; cadence: string; workflow: string; enabled: boolean; paused: boolean; overridden: boolean; next_run_at: Date | null; last_run_at: Date | null; last_result: string | null; overlap: string }
 interface Pol { id: string; name: string; version: number; status: string; autonomy: string; departments: string[]; tools: string[]; environments: string[]; limits: Record<string, unknown>; required_evidence: string[]; rationale: string; approved_by: string | null; effective_from: Date | null; created_at: Date }
 
 const loadIntegrations = (sql: Sql) => sql<Integ[]>`SELECT id, provider, account_owner, environment, scopes, secret_ref, status, paused, last_success_at, last_error, renewal_date, failure_owner, next_action, cursor FROM integrations ORDER BY (status = 'failing') DESC, (status = 'ok') DESC, id`;
-const loadSchedules = (sql: Sql) => sql<Sched[]>`SELECT id, department, workflow, cadence, enabled, next_run_at, last_run_at, last_result, overlap FROM schedules ORDER BY next_run_at NULLS LAST`;
+const loadSchedules = (sql: Sql) => sql<Sched[]>`SELECT id, department, workflow, COALESCE(cadence_override, cadence) AS cadence, enabled, paused, cadence_override IS NOT NULL AS overridden, next_run_at, last_run_at, last_result, overlap FROM schedules ORDER BY next_run_at NULLS LAST`;
 const loadPolicies = (sql: Sql) => sql<Pol[]>`SELECT id, name, version, status, autonomy, departments, tools, environments, limits, required_evidence, rationale, approved_by, effective_from, created_at FROM policies ORDER BY name, version DESC`;
 const intState = (i: Integ): 'connected' | 'failing' | 'paused' | 'not_configured' => i.paused ? 'paused' : i.status === 'failing' ? 'failing' : i.status === 'ok' ? 'connected' : 'not_configured';
 
@@ -80,7 +83,7 @@ async function general(sql: Sql): Promise<Raw> {
   if (level) warnings.push(callout(html`<p><strong>A department budget is at its ${level === 'paused' ? 'stop' : level === 'reduce' ? 'defer' : 'warning'} level.</strong> <a href="/settings?tab=budgets">Budgets and limits</a></p>`, level === 'paused' ? 'bad' : 'warn', 'alert'));
   if (noRoute.length) warnings.push(callout(html`<p><strong>No model route for ${noRoute.map(humanize).join(', ')}.</strong> Roles on ${noRoute.length === 1 ? 'that tier' : 'those tiers'} cannot run. <a href="/settings?tab=ai-models">AI models</a></p>`, 'bad', 'alert'));
   if (proposed.length) warnings.push(callout(html`<p><strong>${plural(new Set(proposed.map((p) => p.name)).size, 'policy proposal')} waiting for approval.</strong> <a href="/attention?tab=approvals">Review</a></p>`, 'warn', 'info'));
-  for (const x of scheds.filter((x) => x.enabled && !x.next_run_at)) warnings.push(callout(html`<p><strong>${workflowName(x.workflow)} is enabled but has no next run planned.</strong> <a href="/settings?tab=schedules">Schedules</a></p>`, 'warn', 'clock'));
+  for (const x of scheds.filter((x) => x.enabled && !x.paused && !x.next_run_at)) warnings.push(callout(html`<p><strong>${workflowName(x.workflow)} is enabled but has no next run planned.</strong> <a href="/settings?tab=schedules">Schedules</a></p>`, 'warn', 'clock'));
   const notSet = integrations.filter((i) => intState(i) === 'not_configured');
   if (notSet.length) warnings.push(callout(html`<p><strong>${plural(notSet.length, 'integration')} not set up:</strong> ${notSet.map((i) => label(i.id)).join(', ')}. <a href="/settings?tab=integrations">Integrations</a></p>`, 'info', 'plug'));
 
@@ -231,19 +234,37 @@ async function policiesTab(sql: Sql, s: Session): Promise<Raw> {
 
 // ---------------------------------------------------------------- Schedules
 
-async function schedulesTab(sql: Sql): Promise<Raw> {
+const hid = (o: Record<string, string>) => raw(Object.entries(o).map(([k, v]) => `<input type="hidden" name="${k}" value="${v.replace(/"/g, '&quot;')}">`).join(''));
+const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+/** Pause, disable and reschedule per schedule (POST /workforce/schedule: founder, CSRF, idempotency key, audit, revert under Recent changes). */
+async function schedulesTab(sql: Sql, s: Session, q: Q = {}): Promise<Raw> {
   const scheds = await loadSchedules(sql);
-  return pageWrap(section('Schedules', html`${table(scheds, [['Schedule', (x) => html`<span class="strong">${workflowName(x.workflow)}</span><div class="dim">${deptName(x.department)}</div>`], ['Runs', (x) => cadence(x.cadence)],
-      ['Next run', (x) => !x.enabled ? html`<span class="dim">Disabled</span>` : x.next_run_at ? html`${time(x.next_run_at)} <span class="dim">${sydney(x.next_run_at)}</span>` : html`<span class="dim">Not planned yet</span>`],
+  const founder = s.role === 'founder';
+  const changes = await recentChanges(sql, ['schedule']);
+  const act = (x: Sched, op: string, label: string, confirm: string, danger = false) => form(s, '/workforce/schedule', hid({ id: x.id, op, base: schedDigest({ paused: x.paused, enabled: x.enabled, cadence: x.cadence }), idem: randomUUID() }), label, 'btn-sm', { danger, confirm });
+  const resched = (x: Sched) => html`<details class="st-resched"><summary class="btn btn-sm">Reschedule</summary>${form(s, '/workforce/schedule', html`${hid({ id: x.id, op: 'reschedule', base: schedDigest({ paused: x.paused, enabled: x.enabled, cadence: x.cadence }), idem: randomUUID() })}
+      <label class="field field-inline"><span>Runs</span><select name="kind"><option value="every">Every N minutes</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="quarterly">Quarterly</option></select></label>
+      <label class="field field-inline"><span>Minutes (every)</span><input name="minutes" inputmode="numeric" size="5" placeholder="15"></label>
+      <label class="field field-inline"><span>Weekday (weekly)</span><select name="day">${WEEKDAYS.map((d, i) => html`<option value="${i + 1}">${d}</option>`)}</select></label>
+      <label class="field field-inline"><span>Day of month (monthly, quarterly: 1 to 28)</span><input name="dom" inputmode="numeric" size="3" placeholder="3"></label>
+      <label class="field field-inline"><span>Time (Sydney)</span><input name="time" type="time" value="09:00"></label>`, 'Reschedule', 'btn-sm', { confirm: `Change when ${workflowName(x.workflow)} runs (now: ${cadence(x.cadence)}, Sydney time)? It applies from the next scheduler tick. The default stays in code, and Revert under Recent changes restores this one.` })}</details>`;
+  return pageWrap(section('Schedules', html`${outcome(q)}${table(scheds, [['Schedule', (x) => html`<span class="strong">${workflowName(x.workflow)}</span><div class="dim">${deptName(x.department)}</div>`], ['Runs', (x) => html`${cadence(x.cadence)}${x.overridden ? html` <span class="pill t-info">Rescheduled</span>` : ''}`],
+      ['Next run', (x) => !x.enabled ? html`<span class="pill t-muted">Disabled</span>` : x.paused ? html`<span class="pill t-warn">${icon('pause')}Paused</span> <span class="dim">nothing runs until resumed</span>` : x.next_run_at ? html`${time(x.next_run_at)} <span class="dim">${sydney(x.next_run_at)}</span>` : html`<span class="dim">Not planned yet</span>`],
       ['Last outcome', (x) => x.last_run_at ? html`${x.last_result ? badge(x.last_result) : ''} ${time(x.last_run_at)}` : html`<span class="dim">Never run</span>`],
-      ['If still running', (x) => x.overlap === 'skip' ? 'Skip this run' : humanize(x.overlap)], ['Control', () => inlineState('awaiting_backend')]], 'No schedules.'),
-    awaiting('Pause, reschedule and disable', 'The scheduler has an enabled flag and a cadence but no audited change route yet, so these cannot be changed here. Pause everything from Emergency Controls.')}`, `${SCHEDULES.length} defined · Sydney time`, { id: 'schedules' }));
+      ['If still running', (x) => x.overlap === 'skip' ? 'Skip this run' : humanize(x.overlap)],
+      ['Control', (x) => founder ? html`<div class="row-actions">${x.enabled ? (x.paused ? act(x, 'resume', 'Resume', `Resume ${workflowName(x.workflow)}? It runs again from the next due time.`) : act(x, 'pause', 'Pause', `Pause ${workflowName(x.workflow)}? Nothing is enqueued while it is paused; the current period runs once after you resume. Work already running is not cancelled.`)) : ''}
+        ${act(x, x.enabled ? 'disable' : 'enable', x.enabled ? 'Disable' : 'Enable', x.enabled ? `Disable ${workflowName(x.workflow)}? It stops running until you enable it again. Use Pause for a temporary stop.` : `Enable ${workflowName(x.workflow)}? It runs again from the next due time.`, x.enabled)}${resched(x)}</div>` : html`<span class="dim">Founder only</span>`]], 'No schedules.')}
+    <p class="dim">Pause is temporary and keeps the schedule enabled; Disable is longer term. Both leave work already running alone. Everything at once is under Emergency Controls.</p>`, `${SCHEDULES.length} defined · Sydney time`, { id: 'schedules' }),
+    founder ? section('Recent schedule changes', changesTable(s, changes, 'schedules'), 'Newest first', { id: 'schedule-changes' }) : '');
 }
+
 
 // ---------------------------------------------------------------- Emergency Controls
 
 async function emergency(sql: Sql, s: Session): Promise<Raw> {
   const founder = s.role === 'founder';
+  const restrictedRoles = (await sql<{ id: string }[]>`SELECT id FROM roles WHERE restricted ORDER BY id`).map((r) => r.id);
   const paused = await getSetting(sql, 'pause.global', false);
   const depts = new Map((await sql<{ id: string; paused: boolean }[]>`SELECT id, paused FROM departments`).map((d) => [d.id, d.paused]));
   const ints = await loadIntegrations(sql);
@@ -260,7 +281,7 @@ async function emergency(sql: Sql, s: Session): Promise<Raw> {
     section('2. Stop active executions', html`<p>${plural(run?.running ?? 0, 'work order')} running now${run?.cancelling ? `, ${run.cancelling} already asked to cancel` : ''}.</p>${awaiting('Stop without pausing', 'Running work is cancelled only as part of a pause (company or department). A separate stop control is not built.')}`, '', { id: 'stop' }),
     section('3. Disable sensitive integrations', ints.length ? table(ints, [['Integration', (i) => html`<span class="strong">${label(i.id)}</span> <span class="dim">${i.provider}</span>`], ['State', (i) => badge(i.paused ? 'paused' : i.status)],
       ['Control', (i) => founder ? form(s, `/integrations/${i.id}/${i.paused ? 'resume' : 'pause'}`, '', i.paused ? 'Resume' : 'Pause', 'btn-sm', { danger: !i.paused, confirm: i.paused ? `Resume ${i.id}?` : `Pause ${i.id}? Ops stops calling it until resumed.` }) : html`<span class="dim">Founder only</span>`]], '', 'dense') : emptyState('No integrations.'), 'Pausing stops all calls to it', { id: 'disable-integrations' }),
-    section('4. Restricted mode', awaiting('Restricted mode', 'A mode that keeps only read and monitoring tools is not recorded or enforced yet. Use the pauses above.'), '', { id: 'restricted' }));
+    section('4. Restricted mode', html`${restrictedRoles.length ? html`<p>${plural(restrictedRoles.length, 'role')} in restricted (read-only) mode: ${restrictedRoles.map((r) => roleTitle(r)).join(', ')}.</p>` : html`<p class="dim">No role is in restricted mode.</p>`}<p class="dim">Restricted mode is per role: the tool gateway keeps read tools only and refuses every write, send or deploy tool whatever a policy says. <a href="/workforce?tab=models-and-permissions#controls">Turn it on or off in Workforce, Role controls</a>.</p>`, '', { id: 'restricted' }));
 }
 
 // ---------------------------------------------------------------- page
@@ -269,6 +290,6 @@ export async function settingsPage(sql: Sql, s: Session, q: Q = {}): Promise<Pag
   const tab = settingsTabOf(q.tab);
   const head = tabs('/settings', tab, SETTINGS_TABS, 'Settings categories');
   const content = tab === 'permissions' ? await permissions(sql, s, q) : tab === 'ai-models' ? await aiModels(sql, s) : tab === 'integrations' ? await integrationsTab(sql, s)
-    : tab === 'budgets' ? await budgetsTab(sql, s) : tab === 'policies' ? await policiesTab(sql, s) : tab === 'schedules' ? await schedulesTab(sql) : tab === 'emergency' ? await emergency(sql, s) : await general(sql);
+    : tab === 'budgets' ? await budgetsTab(sql, s) : tab === 'policies' ? await policiesTab(sql, s) : tab === 'schedules' ? await schedulesTab(sql, s, q) : tab === 'emergency' ? await emergency(sql, s) : await general(sql);
   return { subtitle: 'Company-wide controls · every change is audited.', body: html`${head}${content}` };
 }

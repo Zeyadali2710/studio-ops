@@ -22,6 +22,7 @@ interface Action { build: (b: Body) => unknown; run: (sql: Sql, a: Actor, input:
 const POSTS: Record<string, Action> = {
   'finance/bank-balance': { build: (b) => ({ accountLabel: b.accountLabel, source: b.source ?? 'manual_statement', asOf: b.asOf, amountCents: cents(b.amount), note: b.note ?? '', idempotencyKey: b.idempotencyKey }), run: fin.recordBankBalance },
   'finance/bank-balance/verify': { build: (b) => ({ id: b.id }), run: fin.verifyBankBalance },
+  'finance/bank-import': { build: (b) => ({ text: b.statement, account: opt(b.accountLabel) }), run: fin.importBankStatement },
   'finance/revenue': { build: (b) => ({ period: b.period, platformRevenueCents: cents(b.amount), basis: b.basis, source: b.source, evidenceRef: opt(b.evidenceRef), idempotencyKey: b.idempotencyKey }), run: fin.recordRevenue },
   'finance/liability': { build: (b) => ({ kind: b.kind, counterparty: b.counterparty, amountCents: cents(b.amount), dueOn: opt(b.dueOn), basis: b.basis ?? 'actual', idempotencyKey: b.idempotencyKey }), run: fin.recordLiability },
   'finance/liability/settle': { build: (b) => ({ id: b.id }), run: fin.settleLiability },
@@ -68,6 +69,7 @@ export function registerBackendB(app: FastifyInstance, sql: Sql) {
     if (form) return reply.redirect(`${back}${back.includes('?') ? '&' : '?'}b=${e.code}`, 303);
     return reply.code(HTTP[e.code]).send({ ok: false, error: e.code, detail: e.code === 'forbidden' ? undefined : e.message });
   };
+  sup.registerSurvey(app, sql); // public, no session: signed single-use CSAT rating links
   const backPath = (req: FastifyRequest) => { try { const u = new URL(req.headers.referer ?? '', 'http://ops.local'); u.searchParams.delete('b'); return u.origin === 'http://ops.local' ? u.pathname + u.search : '/overview'; } catch { return '/overview'; } };
 
   for (const [path, act] of Object.entries(POSTS)) {
@@ -79,7 +81,7 @@ export function registerBackendB(app: FastifyInstance, sql: Sql) {
       try {
         const r = await act.run(sql, a, form ? act.build(rest) : rest) as { row?: { id: string }; created?: boolean; changed?: boolean; id?: string; error?: string };
         if (r?.error === 'not_connected') return form ? reply.redirect(`${backPath(req)}${backPath(req).includes('?') ? '&' : '?'}b=not_connected`, 303) : reply.code(409).send({ ok: false, error: 'not_connected' });
-        const out = { ok: true, changed: r?.changed ?? r?.created ?? true, id: r?.row?.id ?? r?.id };
+        const out = { ok: true, changed: r?.changed ?? r?.created ?? true, id: r?.row?.id ?? r?.id, ...((r as { counts?: object })?.counts ? { counts: (r as { counts: object }).counts } : {}) };
         return form ? reply.redirect(`${backPath(req)}${backPath(req).includes('?') ? '&' : '?'}b=${out.changed ? 'done' : 'unchanged'}`, 303) : reply.send(out);
       } catch (e) { return fail(reply, e, form, backPath(req)); }
     });

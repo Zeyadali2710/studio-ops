@@ -1,0 +1,12 @@
+/* Reporting tree (src/centre/org-tree.ts). Nested lists with a rule down the left of each group. */
+.ot-wrap { overflow-x: auto; padding: var(--s2) 0; }
+.ot, .ot ul { list-style: none; margin: 0; padding: 0; }
+.ot ul { margin-left: 18px; padding-left: 14px; border-left: 2px solid var(--line-2); }
+.ot li { margin: var(--s2) 0; }
+.ot-node { display: inline-flex; align-items: center; gap: var(--s2); flex-wrap: wrap; padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface); }
+.ot-node a { display: inline-flex; align-items: center; gap: 6px; color: inherit; text-decoration: none; font-weight: 600; }
+.ot-node a:hover { text-decoration: underline; }
+.ot-name { font-weight: 600; }
+.ot-meta { font-size: var(--fs-sm); color: var(--ink-3); }
+.ot-founder { margin: 0 0 var(--s2); }
+.ot-form { margin-top: var(--s4); }

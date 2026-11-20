@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { Sql, Tx } from '../db.ts';
 import { demoEnabled } from '../demo-adapter/index.ts';
 import { audit, digest, sha256 } from '../db.ts';
@@ -5,6 +6,7 @@ import { forecast12m, valuation, type Assumptions, type Period as FcPeriod } fro
 import { saveArtifact } from '../engineering.ts';
 import { BankBalanceInput, VerifyBalanceInput, RevenueInput, LiabilityInput, SettleLiabilityInput, ScheduledExpenseInput, CancelScheduledInput, ScenarioInput, ValuationInput, AssignExceptionInput, AddEvidenceInput, ExportInput, type MoneyOverview } from '../contracts/finance.ts';
 import { type Actor, SvcError, need, parse, idempotent, mapPg, toCsv } from './shared-b.ts';
+import { fetchStripeList, type StripeFetcher } from '../stripe.ts';
 
 /**
  * Finance backend. Every mutation: role-gated (founder or accountant), zod-parsed, idempotent on its key, audited in the same transaction.
@@ -307,4 +309,171 @@ export async function exportReport(sql: Sql, a: Actor, raw: unknown) {
 export async function listExports(sql: Sql, a: Actor) {
   need(a, FIN);
   return sql<{ id: string; report: string; params: any; status: string; artifact_id: string | null; row_count: number | null; requested_by: string; created_at: Date }[]>`SELECT id, report, params, status, artifact_id, row_count, requested_by, created_at FROM report_exports ORDER BY created_at DESC LIMIT 50`;
+}
+
+// ------------------------------------------------------------------ Stripe commission actuals (application fees)
+export interface CommissionResult { status: 'ok' | 'unavailable' | 'failed'; reason?: string; periods?: number; changed?: number }
+interface FeeTxn { id: string; amount: number; currency: string; created: number; type: string }
+
+/**
+ * Read-only. Platform commission actuals from Stripe balance transactions of type application_fee, less application_fee_refund, per UTC month
+ * (AUD only), upserted into revenue_recognition as source stripe_application_fee, basis actual. Months with no fee items are never written
+ * as zero. A key without balance-transaction read access returns "unavailable"; nothing throws.
+ */
+export async function syncApplicationFees(sql: Sql, o: { key?: string; fetcher?: StripeFetcher; now?: Date; months?: number } = {}): Promise<CommissionResult> {
+  const key = o.key ?? process.env.STRIPE_RESTRICTED_KEY;
+  if (!key) return { status: 'unavailable', reason: 'STRIPE_RESTRICTED_KEY is not set' };
+  const now = o.now ?? new Date();
+  const gte = Math.floor(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - ((o.months ?? 6) - 1), 1) / 1000);
+  const net = new Map<string, { cents: number; items: number }>();
+  let complete = true;
+  for (const type of ['application_fee', 'application_fee_refund']) {
+    const r = await fetchStripeList<FeeTxn>(key, 'balance_transactions', { type, 'created[gte]': String(gte) }, o.fetcher);
+    if (!r.ok) return { status: r.permission ? 'unavailable' : 'failed', reason: r.permission ? `the Stripe key cannot read balance transactions (${r.message})` : r.message };
+    complete &&= r.complete;
+    for (const t of r.data) {
+      if (t.currency.toLowerCase() !== 'aud' || !Number.isSafeInteger(t.amount)) continue;
+      const p = new Date(t.created * 1000).toISOString().slice(0, 7);
+      const cur = net.get(p) ?? { cents: 0, items: 0 };
+      net.set(p, { cents: cur.cents + t.amount, items: cur.items + 1 }); // refunds carry negative amounts
+    }
+  }
+  const periods = [...net.keys()].sort();
+  if (!complete) periods.shift(); // newest first: an incomplete window truncates the oldest month, so it is not written
+  const thisMonth = now.toISOString().slice(0, 7);
+  try {
+    const changed = await sql.begin(async (tx) => {
+      const done: { period: string; cents: number }[] = [];
+      for (const period of periods) {
+        const { cents, items } = net.get(period)!;
+        if (cents < 0) continue; // refunds exceed fees in the window: leave to a human, the column cannot hold a negative
+        const evidence = `Stripe balance_transactions application_fee less refunds, ${items} items${period === thisMonth ? `, month to ${now.toISOString().slice(0, 10)}` : ''}`;
+        const w = await tx`INSERT INTO revenue_recognition (period, platform_revenue_cents, basis, source, evidence_ref, recorded_by, idem_key)
+          VALUES (${period}, ${cents}, 'actual', 'stripe_application_fee', ${evidence}, 'finance.stripe_sync', ${`stripe_application_fee:${period}`})
+          ON CONFLICT (period, source) DO UPDATE SET platform_revenue_cents = EXCLUDED.platform_revenue_cents, evidence_ref = EXCLUDED.evidence_ref
+          WHERE revenue_recognition.platform_revenue_cents IS DISTINCT FROM EXCLUDED.platform_revenue_cents`;
+        if (w.count) done.push({ period, cents });
+      }
+      if (done.length) await audit(tx, { actor: 'finance.stripe_sync', action: 'finance.commission_synced', result: 'ok', detail: { periods: done } });
+      return done.length;
+    });
+    return { status: 'ok', periods: periods.length, changed };
+  } catch (e) { return { status: 'failed', reason: String((e as Error).message ?? e).slice(0, 200) }; }
+}
+
+// ------------------------------------------------------------------ bank statement import (CSV or OFX, no provider)
+export interface StatementLine { occurredOn: string; amountCents: number; description: string; reference: string | null }
+
+function csvRows(text: string): string[][] {
+  const rows: string[][] = []; let row: string[] = []; let cell = ''; let q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { row.push(cell.trim()); cell = ''; }
+    else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cell.trim()); if (row.some((x) => x)) rows.push(row); row = []; cell = ''; }
+    else cell += c;
+  }
+  row.push(cell.trim()); if (row.some((x) => x)) rows.push(row);
+  return rows;
+}
+function toCents(v: string): number | null {
+  let t = v.replace(/[$,\s]/g, ''); let neg = false;
+  if (/^\(.*\)$/.test(t)) { neg = true; t = t.slice(1, -1); }
+  const m = /^([+-])?(\d+)(?:\.(\d{1,2}))?$/.exec(t); if (!m) return null;
+  const c = Number(m[2]) * 100 + Number(((m[3] ?? '') + '00').slice(0, 2));
+  return Number.isSafeInteger(c) ? (neg !== (m[1] === '-') ? -c : c) : null;
+}
+function toDate(v: string): string | null {
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(v); const au = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(v);
+  const s = iso ? `${iso[1]}-${iso[2]}-${iso[3]}` : au ? `${au[3]}-${au[2]!.padStart(2, '0')}-${au[1]!.padStart(2, '0')}` : null;
+  return s && !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s ? s : null;
+}
+
+/** CSV headers (any order): date, amount (or debit and credit), description, reference. Dates YYYY-MM-DD or DD/MM/YYYY. One bad row rejects the file. */
+export function parseStatementCsv(text: string): { lines: StatementLine[]; errors: string[] } {
+  const [head, ...rows] = csvRows(text); const errors: string[] = []; const lines: StatementLine[] = [];
+  const h = (head ?? []).map((x) => x.toLowerCase());
+  const at = (...names: string[]) => h.findIndex((x) => names.includes(x));
+  const [iD, iA, iDr, iCr, iDesc, iRef] = [at('date', 'posted', 'transaction date'), at('amount'), at('debit'), at('credit'), at('description', 'memo', 'details', 'narrative'), at('reference', 'ref', 'id', 'fitid', 'transaction id')];
+  if (iD < 0 || (iA < 0 && iDr < 0 && iCr < 0)) return { lines, errors: ['header must include date and amount (or debit and credit)'] };
+  rows.forEach((c, i) => {
+    const date = toDate(c[iD] ?? '');
+    const cents = iA >= 0 ? toCents(c[iA] ?? '') : (() => { const cr = c[iCr] ? toCents(c[iCr]!) : 0; const dr = c[iDr] ? toCents(c[iDr]!) : 0; return cr == null || dr == null ? null : cr - Math.abs(dr); })();
+    if (!date) errors.push(`row ${i + 2}: date must be YYYY-MM-DD or DD/MM/YYYY`);
+    else if (cents == null || cents === 0) errors.push(`row ${i + 2}: amount must be a non-zero decimal with at most 2 places`);
+    else lines.push({ occurredOn: date, amountCents: cents, description: (c[iDesc] ?? '').slice(0, 300), reference: (c[iRef] ?? '').slice(0, 120) || null });
+  });
+  return { lines, errors };
+}
+
+/** OFX 1.x (SGML) or 2.x (XML): one line per STMTTRN (DTPOSTED, TRNAMT, FITID, NAME/MEMO). Balances in the file are not read. */
+export function parseStatementOfx(text: string): { lines: StatementLine[]; errors: string[] } {
+  const errors: string[] = []; const lines: StatementLine[] = [];
+  const blocks = [...text.matchAll(/<STMTTRN>([\s\S]*?)(?:<\/STMTTRN>|(?=<STMTTRN>)|<\/BANKTRANLIST>|$)/gi)].map((m) => m[1]!);
+  if (!blocks.length) return { lines, errors: ['no transactions (STMTTRN) found in the OFX file'] };
+  const tag = (b: string, t: string) => new RegExp(`<${t}>([^<\\r\\n]*)`, 'i').exec(b)?.[1]?.trim() ?? '';
+  blocks.forEach((b, i) => {
+    const d = tag(b, 'DTPOSTED').slice(0, 8); const date = /^\d{8}$/.test(d) ? toDate(`${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}`) : null;
+    const cents = toCents(tag(b, 'TRNAMT'));
+    if (!date) errors.push(`transaction ${i + 1}: DTPOSTED is not a date`);
+    else if (cents == null || cents === 0) errors.push(`transaction ${i + 1}: TRNAMT must be a non-zero decimal with at most 2 places`);
+    else lines.push({ occurredOn: date, amountCents: cents, description: [tag(b, 'NAME'), tag(b, 'MEMO')].filter(Boolean).join(' ').slice(0, 300), reference: tag(b, 'FITID').slice(0, 120) || null });
+  });
+  return { lines, errors };
+}
+
+export const parseStatement = (text: string) => /<OFX|<STMTTRN>/i.test(text) ? { format: 'ofx' as const, ...parseStatementOfx(text) } : { format: 'csv' as const, ...parseStatementCsv(text) };
+
+/** Same line in the same account hashes the same; genuinely repeated identical lines in one file are told apart by their order. */
+export function statementHashes(account: string, lines: StatementLine[]): string[] {
+  const seen = new Map<string, number>();
+  return lines.map((l) => {
+    const base = [account.toLowerCase(), l.occurredOn, l.amountCents, l.description.toLowerCase().replace(/\s+/g, ' '), l.reference ?? ''].join('|');
+    const k = seen.get(base) ?? 0; seen.set(base, k + 1);
+    return sha256(`${base}#${k}`);
+  });
+}
+
+const BankImportInput = z.object({ text: z.string().min(1).max(1_500_000), account: z.string().trim().min(1).max(80).default('Operating account') });
+const MAX_STATEMENT_LINES = 2000;
+
+/**
+ * Founder or accountant. Parses a pasted CSV or OFX statement and adds only lines not seen before (by line hash, and never a second fin_lines
+ * row for the same bank reference). Re-importing a file, or an overlapping one, changes nothing and writes no audit row. Reconciliation
+ * reads these through fin_lines, source 'bank'. No bank-feed provider is involved.
+ */
+export async function importBankStatement(sql: Sql, a: Actor, raw: unknown) {
+  need(a, FIN);
+  const r = (raw ?? {}) as { text?: unknown; statement?: unknown; account?: unknown };
+  const i = parse(BankImportInput, { text: r.text ?? r.statement, account: r.account || undefined });
+  const p = parseStatement(i.text);
+  if (p.errors.length || !p.lines.length || p.lines.length > MAX_STATEMENT_LINES) {
+    const why = p.errors.length ? p.errors.slice(0, 5) : [p.lines.length ? `at most ${MAX_STATEMENT_LINES} lines per import` : 'no lines found'];
+    await audit(sql, { actor: a.userId, action: 'finance.bank_statement_imported', result: 'rejected', detail: { format: p.format, errors: why, role: a.role } });
+    throw new SvcError('invalid', why.join('; '));
+  }
+  const hashes = statementHashes(i.account, p.lines);
+  try {
+    return await sql.begin(async (tx) => {
+      await tx`SELECT pg_advisory_xact_lock(hashtext('bank_statement_import'))`;
+      const known = new Set((await tx<{ line_hash: string }[]>`SELECT line_hash FROM bank_statement_lines WHERE line_hash = ANY(${hashes})`).map((x) => x.line_hash));
+      const refOf = (l: StatementLine, h: string) => l.reference ?? `bank:${h.slice(0, 16)}`;
+      const kindOf = (l: StatementLine) => l.amountCents > 0 ? 'deposit' : 'withdrawal';
+      const refs = p.lines.map((l, k) => refOf(l, hashes[k]!));
+      const haveRef = new Set((await tx<{ k: string }[]>`SELECT ref || '|' || kind AS k FROM fin_lines WHERE source = 'bank' AND ref = ANY(${refs})`).map((x) => x.k));
+      const fresh: { l: StatementLine; h: string; ref: string }[] = [];
+      p.lines.forEach((l, k) => { const h = hashes[k]!; const ref = refs[k]!; const rk = `${ref}|${kindOf(l)}`; if (known.has(h) || haveRef.has(rk)) return; haveRef.add(rk); fresh.push({ l, h, ref }); });
+      const counts = { format: p.format, rows: p.lines.length, inserted: fresh.length, skipped: p.lines.length - fresh.length };
+      if (!fresh.length) return { id: 'none', changed: false, counts };
+      const [imp] = await tx<{ id: string }[]>`INSERT INTO fin_imports (source, period, checksum, rows) VALUES ('bank', ${fresh[0]!.l.occurredOn.slice(0, 7)}, ${sha256(fresh.map((f) => f.h).sort().join('\n'))}, ${fresh.length})
+        ON CONFLICT (source, checksum) DO UPDATE SET rows = EXCLUDED.rows RETURNING id`;
+      for (const f of fresh) {
+        const [fl] = await tx<{ id: string }[]>`INSERT INTO fin_lines (import_id, source, ref, kind, amount_cents, occurred_on) VALUES (${imp!.id}, 'bank', ${f.ref}, ${kindOf(f.l)}, ${f.l.amountCents}, ${f.l.occurredOn}) ON CONFLICT DO NOTHING RETURNING id`;
+        await tx`INSERT INTO bank_statement_lines (line_hash, account, occurred_on, amount_cents, description, reference, fin_line_id, import_id, imported_by) VALUES (${f.h}, ${i.account}, ${f.l.occurredOn}, ${f.l.amountCents}, ${f.l.description}, ${f.l.reference}, ${fl?.id ?? null}, ${imp!.id}, ${a.userId}) ON CONFLICT DO NOTHING`;
+      }
+      await audit(tx, { actor: a.userId, action: 'finance.bank_statement_imported', result: 'ok', resource: imp!.id, detail: { ...counts, account: i.account, role: a.role } });
+      return { id: imp!.id, changed: true, counts };
+    }) as { id: string; changed: boolean; counts: { format: string; rows: number; inserted: number; skipped: number } };
+  } catch (e) { return mapPg(e); }
 }

@@ -36,3 +36,9 @@
 .au-more { display: flex; justify-content: center; }
 @media (max-width: 900px) { .st-two, .st-cards, .st-policies { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 600px) { .au-entry { grid-template-columns: minmax(0, 1fr); gap: var(--s1); } }
+
+/* Schedule reschedule form */
+.st-resched { display: inline-block; vertical-align: top; }
+.st-resched > summary { list-style: none; cursor: pointer; display: inline-block; }
+.st-resched form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-top: 8px; }
+.st-resched [hidden] { display: none; }
