@@ -7,7 +7,8 @@ import type { Sql } from '../db.ts';
  */
 export type IgFetcher = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 export interface IgResult { status: 'ok' | 'unavailable' | 'failed'; reason?: string; written?: number }
-const API = 'https://graph.facebook.com/v21.0';
+// Tokens from "Instagram API with Instagram login" start with IG and use graph.instagram.com; Facebook-login tokens start with EA.
+const apiFor = (token: string) => token.startsWith('IG') ? 'https://graph.instagram.com/v21.0' : 'https://graph.facebook.com/v21.0';
 const DAYS = 7;
 const ymd = (d: Date) => d.toISOString().slice(0, 10);
 
@@ -17,7 +18,7 @@ export async function runInstagram(sql: Sql, o: { env?: NodeJS.ProcessEnv; fetch
   if (!token) return { status: 'unavailable', reason: 'SOCIAL_TOKEN is not set' };
   if (!id || !/^\d+$/.test(id)) return { status: 'unavailable', reason: 'INSTAGRAM_USER_ID is not set (the numeric Instagram professional account id)' };
   const get = async (path: string, q: Record<string, string>) => {
-    const u = new URL(`${API}/${id}${path}`); for (const [k, v] of Object.entries(q)) u.searchParams.set(k, v);
+    const u = new URL(`${apiFor(token)}/${id}${path}`); for (const [k, v] of Object.entries(q)) u.searchParams.set(k, v);
     const r = await f(u, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) });
     if (!r.ok) throw Object.assign(new Error(`Instagram returned ${r.status}`), { status: r.status });
     return await r.json() as { followers_count?: number; data?: { name: string; total_value?: { value: number } }[] };
