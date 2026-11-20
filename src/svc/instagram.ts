@@ -1,4 +1,7 @@
 import type { Sql } from '../db.ts';
+import { touchIntegration } from '../integrations.ts';
+import { markChannelConnected } from './growth.ts';
+import { SvcError } from './shared-b.ts';
 
 /**
  * Instagram (Meta Graph API) analytics into channel_metrics for the 'social' channel. Needs SOCIAL_TOKEN (long-lived token with
@@ -40,8 +43,10 @@ export async function runInstagram(sql: Sql, o: { env?: NodeJS.ProcessEnv; fetch
         if (['reach', 'views', 'engagement'].includes(metric) && typeof v === 'number' && v >= 0) rows.push({ metric, day: ymd(start), value: Math.round(v) });
       }
     }
+    await touchIntegration(sql, 'social-channel', true);
+    try { await markChannelConnected(sql, { userId: 'system.ingest', role: 'founder' }, 'social'); }
+    catch (e) { if (e instanceof SvcError) return { status: 'unavailable', reason: e.message }; throw e; }
     await sql.begin(async (tx) => {
-      await tx`UPDATE channel_connections SET state = 'connected', last_error = NULL WHERE channel = 'social'`;
       const [c] = await tx<{ id: string }[]>`SELECT id FROM channel_connections WHERE channel = 'social' FOR UPDATE`;
       for (const r of rows) await tx`INSERT INTO channel_metrics (connection_id, metric, period_start, period_end, value, fetched_at) VALUES (${c!.id}, ${r.metric}, ${r.day}, ${r.day}, ${r.value}, now())
         ON CONFLICT (connection_id, metric, period_start, period_end) DO UPDATE SET value = EXCLUDED.value, fetched_at = EXCLUDED.fetched_at WHERE channel_metrics.value IS DISTINCT FROM EXCLUDED.value`;
