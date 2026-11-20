@@ -1,34 +1,18 @@
-# START HERE (state at the end of the 18 Nov 2026 session)
+# START HERE (state at the end of the 20 Nov 2026 session)
 
 ## Where things are
-- Branch `redesign-03` (pushed to origin) at the commit after `a95c151`; **deployed to the homelab** (CT 106 `studio-ops`, https://studio-ops.tailf137cc.ts.net, reached with `ssh root@studio-ops` over Tailscale SSH, which asks for a browser approval first time). The server tracks the branch, not `main`. Merge `redesign-03` into `main` to make it permanent (a plain `git pull --ff-only` on `main` there would move it back).
-- Pre-deploy backup: `/var/backups/studio-ops/pre-redesign03-20261118-204335.dump`. Rollback: `ssh root@studio-ops "sudo -iu ops git -C /srv/studio-ops checkout main && systemctl restart studio-ops studio-ops-worker"` (migrations are additive).
-- Everything local is stopped: no node servers, Postgres container stopped (`docker compose stop`, data volume `studio-ops_ops-pg` kept). Start again with `docker compose up -d`.
-- The founder is working on the layout by hand (see below). **Run `git status` before touching `public/*.css`, `src/ui.ts` or page files; their uncommitted edits win.**
+- `main` and `redesign-03` are the same commit and the homelab (CT 106 `studio-ops`, https://studio-ops.tailf137cc.ts.net, `ssh root@studio-ops` over Tailscale) runs it from `main`. Migrations applied through 058. See `COMPLETION-MATRIX.md` for every capability's status.
+- Deploy: `pg_dump -Fc` backup as postgres, `git push origin main`, on the server `sudo -iu ops git fetch && sudo -iu ops git checkout -B main origin/main`, `systemctl restart studio-ops studio-ops-worker`, check `/health`, `/ready`, `/login`, migration count, journal. Backups are in `/var/backups/studio-ops/`. Never run the demo seeder there; keep `OPS_DEMO_UI` unset.
+- Public survey links: Cloudflare tunnel (`cloudflared` service on CT 106) exposes only `survey.join-studios.com/survey/*` to `127.0.0.1:4600`. `SURVEY_BASE_URL` is in `/srv/studio-ops/.env`. The `support-csat` template was approved by the founder.
+- Server `.env` (names only): Stripe restricted key (disputes read granted), Resend, GSC service account, GitHub App, `SOCIAL_TOKEN` + `INSTAGRAM_USER_ID` (Instagram via Facebook login, token valid about 60 days from 20 Nov 2026: refresh by exchanging a new Graph API Explorer token with the app secret, `fb_exchange_token`, then edit `.env` and restart).
+- Local run: `docker compose up -d`, `OPS_DEMO_UI=1 node src/main.ts serve`; local founder login uses `OPS_NEW_PASSWORD=dev-pass-1 node src/main.ts user:add founder founder`.
 
-## Open feedback from the founder (not yet fixed)
-- Pages do not fill the width: big left and right gutters. Cause: `main { max-width: 1360px; margin: 0 auto }` in `public/app.css` (~line 135); `main.wide` removes the cap. The founder's screenshots were in the light theme (browser has a saved light preference; dark is the default).
-- Founder asked to review Needs Your Attention first; no review feedback received yet beyond the layout complaint.
-- Founder wants work done in large chunks with parallel agents and a single verification pass at the end, not per small piece.
-
-## Run locally
-`docker compose up -d`, then `node --watch src/main.ts serve` (dashboard only, no AI workers), open http://127.0.0.1:4600. Sign in: `OPS_NEW_PASSWORD='dev-pass-1' node src/main.ts user:add founder founder` prints the TOTP secret. Assets are cached for a year per `?v=`: keep DevTools "Disable cache" on, or bump `ASSET_VERSION` in `src/ui.ts`. Demo data: `OPS_ALLOW_DEMO_SEED=1 node scripts/seed-populated.ts` (local DB only; marked and removable with `--remove`); `OPS_DEMO_UI=1` shows the labelled demo delivery timeline. The local dev DB was seeded with an older manifest version, so `--remove` will not clean it; reseed or clear by hand. See `FRONTEND-MAP.md` for the file roadmap.
-
-## Verification state
-`npx tsc --noEmit --noUnusedLocals --noUnusedParameters` clean. Full suite alone (`node --test --test-concurrency=1 'test/**/*.test.ts'`): 232 tests, 225 pass; the 7 failures are Windows-only engineering-scope/docker-sandbox tests that also failed before this work. Never run tests while another process uses the test DB (`studio_ops_test`). Two Codex reviews done; all findings fixed (see RESUME.md sections). Browser-reviewed with populated data: Finance, Workforce org chart, Engineering timeline, Headquarters, Settings, Needs Attention. Not reviewed by a person: keyboard-only and screen-reader pass, reduced motion, light theme, the other department overviews with data, phone over Tailscale.
-
-## What is left (in rough priority)
-1. Layout width/padding fix and a light-theme visual pass (founder is doing this by hand first).
-2. Founder review feedback on Needs Attention, Headquarters, Finance, Settings, then the other nine department overviews.
-3. Real data, each needs an external account or credential: bank feed (Basiq/Plaid, read-only) and `STRIPE_RESTRICTED_KEY` with dispute read; marketing `SOCIAL_TOKEN`, `RESEND_API_KEY`, `GSC_SERVICE_ACCOUNT`; a probe target and backup job reporting into `service_probes`/`backups`; security and dependency scanners; GitHub PR/check ingestion; survey email sender for CSAT; commission actuals source.
-4. Known gaps: model/tool editing is remove-only (adding a tool is a code change in `org.ts`); schedule pause/reschedule/disable, stop-without-pause, restricted mode and per-agent cost limits have no write path; decision grants are always one use; hidden-document registration collision looks like success (a scoped-uniqueness migration is the full fix); roadmap bars have no real start dates (objectives lack them); department tiles on HQ do not carry filters through; finance KPI strip fails as one panel; org chart has no reporting tree beyond department membership.
-5. Pre-existing and not from this work: the server's CI scanner logs `spawn /bin/sh EACCES` every 30 minutes (workspace permission under `/srv/ops-shared/ws`); Windows-only test failures above.
-6. Final deliverables from the brief still owed: representative screenshot set, final completion matrix of every capability (live / demo / needs external account), usability test with a non-technical user (brief's 8 tasks).
-
-## Working notes
-- Parallel agents: give each a file ownership list; they only typecheck; the lead runs the suite once at the end. Shared DB means no concurrent test runs.
-- Applied migrations are checksummed: never edit one, add a new file (next free numbers: 052+; ranges used: 010-012, 020-023, 030-034, 045, 050, 051).
-- Deploy recipe: backup (`pg_dump -Fc` as postgres on the server), check work queue is empty, `git push origin redesign-03`, on the server `sudo -iu ops git fetch && git checkout -B redesign-03 origin/redesign-03`, `systemctl restart studio-ops studio-ops-worker`, check `/health`, `/ready`, `/login`, migration count, journal. Keep `OPS_DEMO_UI` unset in production; never run the seeder there.
+## Left to do
+1. Refresh the Instagram token before about 19 Jan 2027; reset the Meta App Secret (it was pasted in chat).
+2. No bank feed provider (statement CSV/OFX import exists), no Resend open/click analytics, only http probes, runbooks request but do not execute, no per-contact document grants.
+3. Founder review of the department overviews with real data; keyboard-only, screen-reader and phone-over-Tailscale passes by a person; usability test with a non-technical user.
+4. Known small gaps: role-cap blocks do not resume at midnight; `application_fee` rows count as processor fees in `v_money_monthly`; bank withdrawals show as unexplained deposits in `reconcile()`; `/agents/:id` has no control buttons; mail scanners can trigger a survey link.
+5. Tests: 260, 253 pass; the 7 failures are Windows-only engineering-scope and docker-sandbox tests.
 
 ---
 
