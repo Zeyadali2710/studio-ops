@@ -52,8 +52,10 @@ export async function createUser(sql: Sql, id: string, role: Role, password: str
   return { secret, uri: `otpauth://totp/Studio%20Ops:${encodeURIComponent(id)}?secret=${secret}&issuer=Studio%20Ops` };
 }
 
+export const REMEMBER_SECONDS = 30 * 86_400;
+
 /** One identical failure for unknown user, wrong password or wrong code (no existence oracle). */
-export async function login(sql: Sql, id: string, password: string, code: string, ip = 'unknown'): Promise<{ token: string; session: Session } | null> {
+export async function login(sql: Sql, id: string, password: string, code: string, ip = 'unknown', remember = false): Promise<{ token: string; session: Session; maxAge: number } | null> {
   if (limited(`id:${id}`) || limited(`ip:${ip}`)) { await audit(sql, { actor: 'auth', action: 'auth.login', result: 'rate_limited' }); return null; }
   const [u] = await sql<{ id: string; role: Role; password_hash: string; totp_secret: string; last_totp_step: string }[]>`SELECT * FROM users WHERE id = ${id}`;
   const pwOk = verifyPassword(password, u?.password_hash ?? DUMMY) && !!u; // unknown users still pay for scrypt
@@ -64,8 +66,9 @@ export async function login(sql: Sql, id: string, password: string, code: string
   await sql`UPDATE users SET last_totp_step = ${step} WHERE id = ${u!.id}`;
   const token = randomBytes(32).toString('base64url');
   const csrf = randomBytes(24).toString('base64url');
-  await sql`INSERT INTO sessions (id, user_id, csrf, expires_at) VALUES (${sha256(token)}, ${u!.id}, ${csrf}, now() + interval '12 hours')`;
-  return { token, session: { userId: u!.id, role: u!.role, csrf } };
+  const maxAge = remember ? REMEMBER_SECONDS : 12 * 3600; // "stay signed in" lasts 30 days from sign-in
+  await sql`INSERT INTO sessions (id, user_id, csrf, expires_at) VALUES (${sha256(token)}, ${u!.id}, ${csrf}, now() + ${maxAge}::int * interval '1 second')`;
+  return { token, session: { userId: u!.id, role: u!.role, csrf }, maxAge };
 }
 
 export async function sessionFor(sql: Sql, token: string | undefined): Promise<Session | null> {

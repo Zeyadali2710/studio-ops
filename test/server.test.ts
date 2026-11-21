@@ -510,3 +510,15 @@ test('headquarters: Office, Organisation and Live handoffs views; handoffs are f
     assert.doesNotMatch(b, /data-view-set="handoffs"/, who); assert.doesNotMatch(b, /Payment failed at checkout/, `${who} learns nothing of cases`); assert.doesNotMatch(b, /class="handoffs"/, who);
   }
 });
+
+test('"keep me signed in" gives a 30-day cookie and session; without it, 12 hours', async () => {
+  const form = { 'content-type': 'application/x-www-form-urlencoded' };
+  const s1 = (await createUser(sql, 'rem1', 'viewer', 'pw-rem')).secret, s2 = (await createUser(sql, 'rem2', 'viewer', 'pw-rem')).secret;
+  const a = await app.inject({ method: 'POST', url: '/login', payload: `id=rem1&password=pw-rem&code=${totp(s1)}&remember=1`, headers: form });
+  assert.equal(a.statusCode, 303); assert.match(String(a.headers['set-cookie']), /Max-Age=2592000/);
+  const b = await app.inject({ method: 'POST', url: '/login', payload: `id=rem2&password=pw-rem&code=${totp(s2)}`, headers: form });
+  assert.match(String(b.headers['set-cookie']), /Max-Age=43200/);
+  const days = await sql<{ id: string; d: number }[]>`SELECT user_id AS id, round(extract(epoch FROM expires_at - now()) / 86400)::int AS d FROM sessions WHERE user_id IN ('rem1', 'rem2') ORDER BY user_id`;
+  assert.deepEqual(days.map((r) => r.d), [30, 0]); // 12 hours is half a day
+  assert.match((await app.inject({ method: 'GET', url: '/login' })).body, /name="remember"/);
+});

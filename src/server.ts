@@ -155,13 +155,13 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
     ${error ? html`<div class="callout t-bad" role="alert">${icon('alert')}<div>Those details did not match. Check the user, password and a fresh authenticator code.</div></div>` : ''}
     <form method="post" action="/login" class="stack"><input type="hidden" name="next" value="${next}">
     <label class="field"><span>User</span><input name="id" autocomplete="username" required autofocus></label><label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label>
-    <label class="field"><span>Authenticator code</span><input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6 digits" required></label><button type="submit" class="btn btn-primary btn-block">Sign in</button></form></div></div>`);
+    <label class="field"><span>Authenticator code</span><input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="6 digits" required></label><label class="check"><input type="checkbox" name="remember" value="1"> <span>Keep me signed in for 30 days on this device</span></label><button type="submit" class="btn btn-primary btn-block">Sign in</button></form></div></div>`);
   app.get('/login', async (req, reply) => reply.type('text/html').send(loginPage(String((req.query as any).next ?? '/overview'))));
   app.post('/login', async (req, reply) => {
     const b = req.body as Record<string, string>;
-    const r = await login(sql, String(b.id ?? ''), String(b.password ?? ''), String(b.code ?? ''), req.ip);
+    const r = await login(sql, String(b.id ?? ''), String(b.password ?? ''), String(b.code ?? ''), req.ip, b.remember === '1');
     if (!r) return reply.code(401).type('text/html').send(loginPage(safePath(b.next), true));
-    reply.header('Set-Cookie', `ops_sid=${r.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${o.secureCookies ? '; Secure' : ''}`);
+    reply.header('Set-Cookie', `ops_sid=${r.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${r.maxAge}${o.secureCookies ? '; Secure' : ''}`);
     return reply.redirect(safePath(b.next), 303);
   });
   app.post('/logout', act(async (req) => { if (req.token) await logout(sql, req.token); return '/login'; }, ['founder', 'accountant', 'legal', 'viewer']));

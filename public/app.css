@@ -910,3 +910,4 @@ td, th, .pill, .chip, .meta, .tile-meta, .tile-delta, .case-meta, .sla, .att-why
   * { scroll-behavior: auto !important; }
 }
 .tile-text { font-size: var(--fs-xl); font-weight: 600; line-height: 1.3; letter-spacing: -.01em; }
+.check { display: flex; align-items: center; gap: var(--s2); font-size: var(--fs-sm); color: var(--ink-2); } .check input { width: 16px; height: 16px; }
