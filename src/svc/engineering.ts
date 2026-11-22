@@ -5,6 +5,8 @@ import { ownerRepo, installationToken, listPullRequests, listCheckRuns, getPullR
 import type { GanttResponse, GanttTask, MoveResult } from '../contracts/gantt.ts';
 import { CreatePlanItem, type BuildRunRow, type CodeChangeRow, type MilestoneRow } from '../contracts/engineering.ts';
 import { idempotent, requireFounder } from './idem.ts';
+import { requestCancel } from '../queue.ts';
+import { updateCase } from '../cases.ts';
 
 const ms = (d: string) => Date.parse(d + 'T00:00:00Z');
 const valid = (d: string) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(ms(d)) && new Date(ms(d)).toISOString().slice(0, 10) === d;
@@ -133,7 +135,7 @@ export async function ingestGithub(sql: Sql, o: { fetcher?: GithubFetch; token?:
             additions = EXCLUDED.additions, deletions = EXCLUDED.deletions, case_id = COALESCE(code_changes.case_id, EXCLUDED.case_id) RETURNING case_id`;
         for (const r of runs) {
           const upd = { kind: checkKind(r.name), status: checkStatus(r), ms: r.started_at && r.completed_at ? Math.max(0, Date.parse(r.completed_at) - Date.parse(r.started_at)) : null };
-          const detail = { checkRunId: r.id, name: r.name.slice(0, 200), conclusion: r.conclusion, url: r.html_url ?? null, repoFullName: gh };
+          const detail = { checkRunId: r.id, name: r.name.slice(0, 200), conclusion: r.conclusion, url: r.html_url ?? null, repoFullName: gh, pr: pr.number };
           const done = await tx`UPDATE build_runs SET kind = ${upd.kind}, status = ${upd.status}, duration_ms = ${upd.ms}, case_id = COALESCE(case_id, ${row?.case_id ?? null}), detail = ${tx.json(detail as never)}
             WHERE source = 'github' AND repo = ${repoId} AND detail->>'checkRunId' = ${String(r.id)} RETURNING 1`;
           if (!done.length) await tx`INSERT INTO build_runs (case_id, repo, commit_sha, kind, status, duration_ms, source, detail, started_at)
@@ -144,6 +146,30 @@ export async function ingestGithub(sql: Sql, o: { fetcher?: GithubFetch; token?:
       });
     }
   }
+  // Base-branch CI: the latest checks on main are stored (detail.ref = 'main') and, once all of them have passed, stale "CI is red on main" cases close.
+  for (const [repoId, gh] of Object.entries(o.repos ?? await githubRepos(sql))) {
+    const runs = await listCheckRuns(gh, await tokenFor(gh), 'main', fetcher).catch(() => [] as CheckRun[]);
+    for (const r of runs) {
+      const detail = { checkRunId: r.id, name: r.name.slice(0, 200), conclusion: r.conclusion, url: r.html_url ?? null, repoFullName: gh, ref: 'main' };
+      const upd = { kind: checkKind(r.name), status: checkStatus(r) };
+      const done = await sql`UPDATE build_runs SET kind = ${upd.kind}, status = ${upd.status}, detail = ${sql.json(detail as never)} WHERE source = 'github' AND repo = ${repoId} AND detail->>'checkRunId' = ${String(r.id)} AND detail->>'pr' IS NULL RETURNING 1`;
+      if (!done.length) await sql`INSERT INTO build_runs (repo, commit_sha, kind, status, source, detail, started_at) VALUES (${repoId}, ${r.head_sha ?? 'main'}, ${upd.kind}, ${upd.status}, 'github', ${sql.json(detail as never)}, ${r.started_at ?? new Date().toISOString()})`;
+    }
+    if (runs.length && runs.every((r) => r.status === 'completed' && ['success', 'skipped', 'neutral'].includes(r.conclusion ?? ''))) await closeResolvedCiCases(sql, repoId);
+  }
   await heartbeat(sql, 'ingest:github', 'ok', { prs, checks });
   return { prs, checks };
+}
+
+/** Main is green on GitHub: close the open "CI is red on main" cases for that repo and cancel their parked work. */
+export async function closeResolvedCiCases(sql: Sql, repoId: string): Promise<number> {
+  return sql.begin(async (tx) => {
+    const cases = await tx<{ id: string; version: number }[]>`SELECT id, version FROM cases WHERE source = 'eng.failed_check' AND fingerprint LIKE ${`ci:${repoId}:%`} AND closed_at IS NULL FOR UPDATE`;
+    for (const c of cases) {
+      const wos = await tx<{ id: string }[]>`SELECT id FROM work_orders WHERE case_id = ${c.id} AND status IN ('queued','waiting','blocked')`;
+      for (const w of wos) await requestCancel(tx, w.id, 'github-ingest');
+      await updateCase(tx, c.id, c.version, { status: 'closed', next_action: null }, 'github-ingest', 'Closed automatically: every check on main now passes on GitHub.');
+    }
+    return cases.length;
+  });
 }

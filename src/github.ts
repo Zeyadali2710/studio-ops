@@ -74,7 +74,7 @@ async function ghGet<T>(path: string, token: string, fetcher: GithubFetch): Prom
 export const listPullRequests = (repo: string, token: string, fetcher: GithubFetch = fetch, perPage = 30) =>
   ghGet<(Omit<PullRequest, 'merged'> & { merged_at?: string | null })[]>(`/repos/${repo}/pulls?state=all&sort=updated&direction=desc&per_page=${perPage}`, token, fetcher);
 
-export interface CheckRun { id: number; name: string; status: string; conclusion: string | null; started_at?: string | null; completed_at?: string | null; html_url?: string }
+export interface CheckRun { id: number; head_sha?: string; name: string; status: string; conclusion: string | null; started_at?: string | null; completed_at?: string | null; html_url?: string }
 export const listCheckRuns = async (repo: string, token: string, sha: string, fetcher: GithubFetch = fetch): Promise<CheckRun[]> =>
   (await ghGet<{ check_runs?: CheckRun[] }>(`/repos/${repo}/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`, token, fetcher)).check_runs ?? [];
 

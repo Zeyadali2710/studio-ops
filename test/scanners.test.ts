@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import { freshDb } from './helpers.ts';
 import type { Sql } from '../src/db.ts';
 import { parseAudit, scanText, scanAll, runScanners, type Exec } from '../src/svc/scanners.ts';
-import { ingestGithub } from '../src/svc/engineering.ts';
+import { ingestGithub, closeResolvedCiCases } from '../src/svc/engineering.ts';
+import { openCase } from '../src/cases.ts';
+import { advisorContext } from '../src/advisor.ts';
 
 let sql: Sql;
 before(async () => { sql = await freshDb(); });
@@ -66,6 +68,7 @@ test('ingestGithub upserts PRs and check runs idempotently', async () => {
     const u = String(url);
     if (u.includes('/pulls?')) return json([{ number: 7, html_url: 'https://github.com/o/r/pull/7', head: { sha: 'abc' }, state: 'open' }]);
     if (u.endsWith('/pulls/7')) return json({ number: 7, html_url: 'https://github.com/o/r/pull/7', head: { sha: 'abc', ref: 'ops/x' }, state: 'open', merged: false, title: 'Fix', additions: 5, deletions: 2, changed_files: 1, created_at: '2026-11-01T00:00:00Z' });
+    if (u.includes('/commits/main/')) return json({ check_runs: [] });
     if (u.includes('/check-runs')) return json({ check_runs: [{ id: 99, name: 'pnpm typecheck', status: 'completed', conclusion: 'success', started_at: '2026-11-01T00:00:00Z', completed_at: '2026-11-01T00:00:10Z' }] });
     return new Response('{}', { status: 404 });
   }) as typeof fetch;
@@ -76,4 +79,14 @@ test('ingestGithub upserts PRs and check runs idempotently', async () => {
   assert.deepEqual(c, { n: 1, additions: 5 });
   const b = await sql<{ kind: string; status: string; duration_ms: number }[]>`SELECT kind, status, duration_ms FROM build_runs WHERE source = 'github'`;
   assert.deepEqual(b.map((x) => ({ ...x })), [{ kind: 'typecheck', status: 'passed', duration_ms: 10000 }]);
+});
+
+test('a green main closes stale "CI is red" cases, and the advisor sees open PRs with their checks', async () => {
+  await sql.begin((tx) => openCase(tx, { kind: 'eng_proposal', source: 'eng.failed_check', sourceExternalId: 'ci:studio:abc:apps/api:test', fingerprint: 'ci:studio:abc:apps/api:test', department: 'engineering', owner: 'eng.cto', title: 'CI is red on main: apps/api test', summary: 's', severity: 'P2', demo: false, data: {}, nextAction: 'x', actor: 'test' }));
+  assert.equal(await closeResolvedCiCases(sql, 'other'), 0);
+  assert.equal(await closeResolvedCiCases(sql, 'studio'), 1);
+  assert.equal(await closeResolvedCiCases(sql, 'studio'), 0);
+  const ctx = await advisorContext(sql, 'engineering') as { openPullRequests?: { number: number; checks: { status: string }[] }[] };
+  const pr = ctx.openPullRequests?.find((p) => p.number === 7);
+  assert.ok(pr && pr.checks.some((c) => c.status === 'passed'), 'PR 7 listed with its passed check');
 });

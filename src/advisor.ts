@@ -55,6 +55,18 @@ async function costComparison(sql: Sql) {
       FROM runs r JOIN work_orders w ON w.id = r.work_order_id WHERE r.started_at > now() - interval '14 days' GROUP BY 1, 2 ORDER BY 3 DESC`;
 }
 
+/** Live GitHub state ingested by ingestGithub: open pull requests with their latest checks, and the latest checks on main. */
+async function codeState(sql: Sql) {
+  const rows = await sql<{ repo: string; pr_number: number; title: string; url: string | null; checks: { name: string; status: string }[] | null }[]>`
+    SELECT c.repo, c.pr_number, c.title, c.pr_url AS url,
+      (SELECT jsonb_agg(jsonb_build_object('name', b.detail->>'name', 'status', b.status) ORDER BY b.detail->>'name') FROM build_runs b
+        WHERE b.source = 'github' AND b.repo = c.repo AND b.detail->>'pr' = c.pr_number::text
+          AND b.commit_sha = (SELECT commit_sha FROM build_runs l WHERE l.source = 'github' AND l.repo = c.repo AND l.detail->>'pr' = c.pr_number::text ORDER BY l.started_at DESC LIMIT 1)) AS checks
+      FROM code_changes c WHERE c.status = 'open' AND c.pr_number IS NOT NULL ORDER BY c.pr_number`;
+  const main = await sql<{ repo: string; name: string; status: string; at: Date }[]>`SELECT DISTINCT ON (repo, detail->>'name') repo, detail->>'name' AS name, status, started_at AS at FROM build_runs WHERE source = 'github' AND detail->>'ref' = 'main' ORDER BY repo, detail->>'name', started_at DESC`;
+  return { openPullRequests: rows.map((r) => ({ repo: r.repo, number: r.pr_number, title: r.title, url: r.url, checks: r.checks ?? [] })), mainBranchChecks: main.map((m) => ({ repo: m.repo, check: m.name, status: m.status, at: m.at })) };
+}
+
 /** The records an answer may draw on, with their IDs. */
 export async function advisorContext(sql: Sql, dept: string) {
   const snapshot = await companySnapshot(sql);
@@ -63,7 +75,7 @@ export async function advisorContext(sql: Sql, dept: string) {
   const blocked = await sql<{ id: string; title: string; department: string; next_action: string | null }[]>`SELECT id, title, department, next_action FROM cases WHERE closed_at IS NULL AND status IN ('blocked','escalated','needs_scope','release_held') LIMIT 20`;
   const deptCases = await sql<{ id: string; title: string; status: string; severity: string; next_action: string | null }[]>`SELECT id, title, status, severity, next_action FROM cases WHERE department = ${dept} AND closed_at IS NULL ORDER BY severity, created_at LIMIT 20`;
   const priorities = await sql<{ id: string; title: string; department: string; severity: string }[]>`SELECT id, title, department, severity FROM cases WHERE closed_at IS NULL ORDER BY severity, created_at LIMIT 12`;
-  return { snapshot, decisions, complaints, blocked, deptCases, priorities, launchBlockers: await launchBlockers(sql), costs: await costComparison(sql) };
+  return { snapshot, decisions, complaints, blocked, deptCases, priorities, launchBlockers: await launchBlockers(sql), costs: await costComparison(sql), ...(dept === 'engineering' || dept === 'executive' ? await codeState(sql) : {}) };
 }
 
 export interface RecordRef { kind: 'case' | 'decision'; id: string }
