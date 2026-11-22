@@ -34,6 +34,7 @@ import { registerBackendC } from './svc/c-routes.ts';
 import { registerBackendB } from './svc/routes-b.ts';
 import { registerWorkforce } from './centre/workforce-routes.ts';
 import { registerUiGaps } from './ui-gaps-routes.ts';
+import { verifyGithubSignature, scheduleGithubSync, SYNC_EVENTS } from './svc/github-hook.ts';
 
 /** Confirmations shown once after a founder action (see act()). Keys only; the text never comes from the request. */
 const FLASH: Record<string, string> = {
@@ -487,6 +488,14 @@ data: ${JSON.stringify({ workers: w })}
     }
     const counts = await purgeCustomerContent(sql, { reason: 'erasure', caseIds: [...ids], actor: 'hook.erasure', requestReason: 'signed Studio erasure request' });
     return { references: references.length, matched: ids.size, counts };
+  });
+  app.post('/hooks/github', async (req, reply) => {
+    if (!verifyGithubSignature((req as any).rawBody ?? '', req.headers['x-hub-signature-256'], process.env.GITHUB_WEBHOOK_SECRET)) return reply.code(401).send();
+    const ev = String(req.headers['x-github-event'] ?? '');
+    if (ev === 'ping') return { ok: true };
+    if (!SYNC_EVENTS.has(ev)) return { ignored: true };
+    scheduleGithubSync(sql);
+    return reply.code(202).send({ queued: true });
   });
   app.post('/hooks/sentry', async (req, reply) => {
     if (!verified(req, 'SENTRY_WEBHOOK_SECRET', 'sentry-hook-signature')) return reply.code(401).send();
