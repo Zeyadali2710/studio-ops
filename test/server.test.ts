@@ -531,4 +531,5 @@ test('handbook: every role can read it, it downloads as one file, and guests are
   const d = await app.inject({ method: 'GET', url: '/handbook/download', headers: { cookie: (await signIn('view')).cookie } });
   assert.equal(d.statusCode, 200); assert.match(String(d.headers['content-disposition']), /attachment/); assert.match(d.body, /<style>/);
   assert.equal((await app.inject({ method: 'GET', url: '/handbook' })).statusCode, 302);
+  const js = await app.inject({ method: 'GET', url: '/assets/handbook.js' }); assert.equal(js.statusCode, 200); assert.match(js.body, /hb-toc/);
 });
