@@ -64,7 +64,9 @@ async function codeState(sql: Sql) {
           AND b.commit_sha = (SELECT commit_sha FROM build_runs l WHERE l.source = 'github' AND l.repo = c.repo AND l.detail->>'pr' = c.pr_number::text ORDER BY l.started_at DESC LIMIT 1)) AS checks
       FROM code_changes c WHERE c.status = 'open' AND c.pr_number IS NOT NULL ORDER BY c.pr_number`;
   const main = await sql<{ repo: string; name: string; status: string; at: Date }[]>`SELECT DISTINCT ON (repo, detail->>'name') repo, detail->>'name' AS name, status, started_at AS at FROM build_runs WHERE source = 'github' AND detail->>'ref' = 'main' ORDER BY repo, detail->>'name', started_at DESC`;
-  return { openPullRequests: rows.map((r) => ({ repo: r.repo, number: r.pr_number, title: r.title, url: r.url, checks: r.checks ?? [] })), mainBranchChecks: main.map((m) => ({ repo: m.repo, check: m.name, status: m.status, at: m.at })) };
+  const merged = await sql<{ repo: string; pr_number: number; title: string; url: string | null; files: number; add: number; del: number; case_id: string | null }[]>`
+    SELECT repo, pr_number, title, pr_url AS url, files_changed AS files, additions AS add, deletions AS del, case_id FROM code_changes WHERE status = 'merged' AND pr_number IS NOT NULL ORDER BY pr_number DESC LIMIT 10`;
+  return { recentlyMergedPullRequests: merged.map((m) => ({ repo: m.repo, number: m.pr_number, title: m.title, url: m.url, filesChanged: m.files, additions: m.add, deletions: m.del, case: m.case_id ? `case:${m.case_id.slice(0, 8)}` : null })), openPullRequests: rows.map((r) => ({ repo: r.repo, number: r.pr_number, title: r.title, url: r.url, checks: r.checks ?? [] })), mainBranchChecks: main.map((m) => ({ repo: m.repo, check: m.name, status: m.status, at: m.at })) };
 }
 
 /** The records an answer may draw on, with their IDs. */
@@ -130,7 +132,7 @@ async function answer(ctx: Ctx): Promise<Record<string, unknown>> {
   let by = 'records';
   try {
     const r = await ctx.model({ label: 'advisor', tier: wo.department === 'executive' ? 'strong' : 'fast', allowedTools: [], permissionMode: 'plan',
-      system: `You are the ${wo.department} advisor for Studio, a salon booking marketplace. Answer only from the records provided. Cite every fact with its bracketed id, e.g. [case:1a2b3c4d]. If the records do not answer the question, say so. Do not take or promise actions.`,
+      system: `You are the ${wo.department} advisor for Studio, a salon booking marketplace. Answer only from the records provided. Cite every fact with its bracketed id, e.g. [case:1a2b3c4d]. If the records do not answer the question, say so. You cannot act yourself, but the founder can: typing 'create task: <what to do>' opens an engineering request the planner scopes and runs (it can read and change the Studio codebase and open a PR); 'retry <work order id>', 'pause <department>' and 'resume <department>' also work, each confirmed before it runs. When the question asks for an action, name the exact command to type instead of saying you cannot help. Merged pull requests close their Studio Ops case automatically; recentlyMergedPullRequests lists what merged.`,
       prompt: `Question: ${q}\n\nRecords (as of ${c.snapshot.asOf}):\n${JSON.stringify({ ...c, grounded: body }, null, 1).slice(0, 40_000)}` });
     body = r.text; by = `${r.provider}/${r.model}`;
   } catch (e) {
