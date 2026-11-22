@@ -81,8 +81,8 @@ export async function logout(sql: Sql, token: string) { await sql`DELETE FROM se
 /** Which pages each role may open. Fields within pages are further scoped (restricted case data is founder-only). */
 export const ACCESS: Record<Role, RegExp> = {
   founder: /.*/,
-  accountant: /^\/(overview|finance|audit|me)(\/|$)/,
-  legal: /^\/(overview|compliance|knowledge|me)(\/|$)/,
-  viewer: /^\/(overview|me)(\/|$)/,
+  accountant: /^\/(overview|finance|audit|handbook|me)(\/|$)/,
+  legal: /^\/(overview|compliance|knowledge|handbook|me)(\/|$)/,
+  viewer: /^\/(overview|handbook|me)(\/|$)/,
 };
 export const canOpen = (role: Role, path: string) => ACCESS[role].test(path);

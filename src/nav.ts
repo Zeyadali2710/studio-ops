@@ -67,6 +67,7 @@ export const NAV: NavGroup[] = [
   { id: 'system', label: 'System', items: [
     { id: 'settings', label: 'Settings', href: '/settings', icon: 'settings', also: /^\/policies\// },
     { id: 'audit', label: 'Audit History', href: '/audit', icon: 'audit' },
+    { id: 'handbook', label: 'Handbook', href: '/handbook', icon: 'info' },
   ] },
 ];
 

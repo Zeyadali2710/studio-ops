@@ -6,7 +6,7 @@ import { DEPARTMENTS } from '../src/org.ts';
 test('sidebar has the three labelled groups with the specified entries', () => {
   assert.deepEqual(NAV.map((g) => g.label), ['Command Centre', 'Departments', 'System']);
   assert.deepEqual(NAV[0]!.items.map((i) => i.label), ['Headquarters', 'Needs Your Attention', 'AI Workforce']);
-  assert.deepEqual(NAV[2]!.items.map((i) => i.label), ['Settings', 'Audit History']);
+  assert.deepEqual(NAV[2]!.items.map((i) => i.label), ['Settings', 'Audit History', 'Handbook']);
   assert.equal(NAV[1]!.items.length, 12);
 });
 

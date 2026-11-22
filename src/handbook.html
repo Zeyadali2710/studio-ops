@@ -1,0 +1,336 @@
+<div class="hb">
+
+<nav class="panel hb-toc" aria-label="Handbook contents">
+  <header class="panel-head"><h2>Contents</h2><span class="meta">Read 1 to 3 first; the rest is reference</span></header>
+  <ol>
+    <li><a href="#what">What Studio Ops is</a></li>
+    <li><a href="#start">Your first ten minutes</a></li>
+    <li><a href="#daily">The daily routine</a></li>
+    <li><a href="#screens">Every screen</a></li>
+    <li><a href="#departments">The twelve departments</a></li>
+    <li><a href="#talk">Talking to the advisors</a></li>
+    <li><a href="#flow">How work flows</a></li>
+    <li><a href="#approvals">Approvals and policies</a></li>
+    <li><a href="#controls">Controls</a></li>
+    <li><a href="#data">Connected data</a></li>
+    <li><a href="#people">People and access</a></li>
+    <li><a href="#trouble">When something is wrong</a></li>
+    <li><a href="#server">Running the server</a></li>
+    <li><a href="#limits">What it cannot do yet</a></li>
+  </ol>
+</nav>
+
+<section class="panel" id="what">
+  <header class="panel-head"><h2>1. What Studio Ops is</h2></header>
+  <p>Studio Ops runs the company side of Studio. It is made of twelve <strong>departments</strong> (Executive, Engineering, Reliability, Security, Customer Experience, Complaints, Finance, Legal &amp; Compliance, Marketing, Sales &amp; Partnerships, Product &amp; Design, Knowledge &amp; Quality). Each department has AI <strong>employees</strong> with a job title, a model, a list of tools they may use, a budget and a schedule. They do routine work on their own. Anything that spends money, contacts a customer in a new way, changes production or changes the rules comes to you as a <strong>decision</strong>.</p>
+  <p>Your job is small and regular: check what needs you, answer decisions, merge what engineering produces, and ask questions. Everything an employee does is recorded in the audit log.</p>
+  <h3>Words you will see</h3>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Word</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td>Case</td><td>The permanent record of one piece of work or one problem: a support ticket, an engineering task, an incident, a complaint, a security finding. It holds the timeline, evidence, linked work and the next action. Open any case from the Work lists or from a link anywhere in the app.</td></tr>
+      <tr><td>Work order</td><td>One job for one employee, claimed by a worker. A case usually has several. If a worker dies, another picks the job up from the saved progress.</td></tr>
+      <tr><td>Decision</td><td>A question for you: the exact action proposed, the reason and the evidence. Work that needs it waits until you answer. Unanswered decisions expire after 72 hours.</td></tr>
+      <tr><td>Handoff</td><td>One department asking another for something, for example Customer Experience asking Engineering to fix a bug. The answer comes back to the case that asked.</td></tr>
+      <tr><td>Standing policy</td><td>A rule you approved once so a type of action no longer asks every time (with limits such as "10 a day"). Policies are versioned and never edited: a change is a new version you approve.</td></tr>
+      <tr><td>Advisor</td><td>The chat on every department. It answers from Studio Ops' own records and can propose a few commands. It cannot act by itself.</td></tr>
+      <tr><td>Role (agent)</td><td>One AI employee, for example "CEO advisor" or "Engineering reviewer". Some roles use a strong model, most use a fast one.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="panel" id="start">
+  <header class="panel-head"><h2>2. Your first ten minutes</h2></header>
+  <ol class="hb-steps">
+    <li><strong>Connect and sign in.</strong> Studio Ops is only reachable over Tailscale. Turn Tailscale on, then open <code>https://studio-ops.tailf137cc.ts.net</code>. Enter your user ID, password and the 6-digit code from your authenticator app. Tick <strong>Keep me signed in for 30 days</strong> on a device you own; without it the session lasts 12 hours.</li>
+    <li><strong>Look around the frame.</strong> The left sidebar has three groups: <em>Command Centre</em> (Headquarters, Needs Your Attention, AI Workforce), <em>Departments</em> (all twelve) and <em>System</em> (Settings, Audit History, Handbook). The top bar has the live indicator, the attention bell, search and the theme switch (system, light or dark). The sidebar collapses to icons with the button at its top.</li>
+    <li><strong>Learn the search.</strong> Press <kbd>Ctrl</kbd>+<kbd>K</kbd> (<kbd>Cmd</kbd>+<kbd>K</kbd> on a Mac) anywhere. It jumps to any page, department tab, employee, case, decision or setting, and to "Talk to the &lt;department&gt; advisor". It only navigates; nothing runs from it.</li>
+    <li><strong>Open Headquarters.</strong> The sentence at the top is the most important live issue. The tiles show what needs you, what is working now, AI spend this month and (for founder and accountant) cash. The "Live" dot is green only when the connection is up and at least one worker has reported in during the last two minutes.</li>
+    <li><strong>Click the bell.</strong> It lists what needs you. <em>Open everything that needs you</em> goes to Needs Your Attention, your inbox for the day.</li>
+    <li><strong>Open a case.</strong> Click any case title. A side drawer opens with five tabs: Summary, Conversation, Activity, Evidence and Technical Details. A wide-view button makes it comfortable to read. Press <kbd>Esc</kbd> to close.</li>
+    <li><strong>Ask a question.</strong> Open Executive, choose the <strong>Advisor</strong> tab and ask "What is blocking launch?". Every answer cites record ids such as <code>[case:1a2b3c4d]</code> that you can look up.</li>
+  </ol>
+  <div class="callout"><div><p>You cannot break anything by looking. Reading is free; every button that changes something asks you to confirm and is written to the audit log with your name.</p></div></div>
+</section>
+
+<section class="panel" id="daily">
+  <header class="panel-head"><h2>3. The daily routine</h2><span class="meta">About ten minutes</span></header>
+  <ol class="hb-steps">
+    <li><strong>Headquarters.</strong> Read the top sentence and the tiles. If the live dot is red or amber, jump to section 12 before anything else.</li>
+    <li><strong>Needs Your Attention, Approvals.</strong> Work from the top: the list is ranked by impact and urgency and each item says "first because". Read the exact proposed action, open the evidence if it matters, then Approve (an optional note) or Reject (a note is required).</li>
+    <li><strong>Blocked Work and Incidents tabs.</strong> Open each blocked case; its "next action" says what is needed. Retry, rescope with a new task, assign an owner or close it.</li>
+    <li><strong>Pull requests.</strong> Engineering opens GitHub PRs for Studio. When CI is green, review and merge them on GitHub (or approve the merge decision if the merge policy is on). When a PR merges, Studio Ops closes its case automatically within seconds.</li>
+    <li><strong>Executive, Briefings.</strong> The daily brief is written at 08:00 Sydney time. Skim Customer Experience, Inbox for replies waiting on you.</li>
+    <li><strong>Weekly, on Monday.</strong> Read the cash forecast, product ranking and weekly priorities (all generated at 08:00 to 08:30), and approve or change objectives.</li>
+  </ol>
+</section>
+
+<section class="panel" id="screens">
+  <header class="panel-head"><h2>4. Every screen</h2></header>
+  <h3>Command Centre</h3>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Screen</th><th>What it shows</th><th>What you do there</th></tr></thead>
+    <tbody>
+      <tr><td>Headquarters <code>/overview</code></td><td>The top sentence, KPI tiles, up to six things needing attention, and the "floor" with five views: Office (default), Organisation, Live handoffs, Departments, Agents. Below, the activity feed.</td><td>Start here. Click a department, employee, case or decision to drill in. Filters stay in the address bar so you can bookmark a view.</td></tr>
+      <tr><td>Needs Your Attention <code>/attention</code></td><td>Four tabs: <strong>Approvals</strong> (ranked queue with a detail pane), <strong>Blocked Work</strong>, <strong>Incidents</strong>, <strong>Decisions</strong> (history of what you decided, with the proposed action, authorisation, execution and completion).</td><td>Approve or reject, retry or cancel work orders, approve a policy, assign or close cases. The badge on the sidebar counts decisions, incidents, blocked work and failing integrations.</td></tr>
+      <tr><td>AI Workforce <code>/workforce</code></td><td>Five tabs: <strong>Organisation</strong> (interactive org chart following the reporting tree), <strong>Employees</strong> (every role with its state), <strong>Live Activity</strong> (jobs being worked right now with a ticking clock), <strong>Capacity</strong> (idle workers and ready work), <strong>Models &amp; Permissions</strong> (routing and tools).</td><td>Pause or resume a role, restrict a role to read-only, set a daily cost cap, add tools, change who reports to whom, stop one piece of work, revert a change. See section 9.</td></tr>
+    </tbody>
+  </table></div>
+  <h3>System</h3>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Screen</th><th>What it shows</th><th>What you do there</th></tr></thead>
+    <tbody>
+      <tr><td>Settings <code>/settings</code></td><td>Eight tabs: <strong>General</strong>, <strong>Permissions</strong>, <strong>AI Models</strong>, <strong>Integrations</strong>, <strong>Budgets &amp; Limits</strong>, <strong>Policies</strong>, <strong>Schedules</strong>, <strong>Emergency Controls</strong>.</td><td>Pause everything, set the AI budget and how many coding tasks run at once, pause or test an integration, read policies and schedules, see accounts, roles and tool permissions.</td></tr>
+      <tr><td>Audit History <code>/audit</code></td><td>Every action by every person and employee, newest first, append-only: when, actor, action, result, policy, resource, linked case and an evidence fingerprint.</td><td>Filter by actor, action or result (last 300 rows) and export CSV. Use it to answer "who did what, when".</td></tr>
+      <tr><td>Handbook <code>/handbook</code></td><td>This guide.</td><td>Send the link to anyone who has an account. Use <strong>Download</strong> for a single file to share.</td></tr>
+    </tbody>
+  </table></div>
+  <h3>Records you reach by link</h3>
+  <ul>
+    <li><strong>Work</strong> (<code>/work</code>): every case across the company with filters by status, department, kind and severity. A case page has the five tabs plus assign, link, close, reject and retry. Cases that hold private customer material show a masked title to everyone except the founder.</li>
+    <li><strong>Agents</strong> (<code>/agents/&lt;role&gt;</code>): one employee's assignment, history, model runs and permissions.</li>
+    <li><strong>Releases</strong> (<code>/releases</code>), <strong>Incidents</strong> (<code>/incidents</code>) and <strong>Conversations</strong> (<code>/conversations</code>, every advisor thread in one inbox).</li>
+    <li><strong>Policy simulation</strong> (<code>/policies/&lt;id&gt;/simulate</code>): replays the last 2,000 recorded tool calls against a policy to show what it would have allowed.</li>
+  </ul>
+</section>
+
+<section class="panel" id="departments">
+  <header class="panel-head"><h2>5. The twelve departments</h2><span class="meta">Each has an Overview, its own tabs, and an Advisor tab</span></header>
+  <p>Open a department from the sidebar. Overview is the default tab and shows the department's state and why, its current work, next scheduled job, objectives, blockers and charter. The advisor chat is docked beside every tab.</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Department</th><th>Tabs</th><th>What it does, and what you do</th></tr></thead>
+    <tbody>
+      <tr><td>Executive</td><td>Overview, Objectives, Company Plan, Briefings, Decisions, Advisor</td><td>Sets priorities and keeps the company coordinated. Writes the 08:00 daily brief, the weekly priorities and the budget review. You approve objectives, set their start and target dates (which draw the roadmap bars), and answer decisions.</td></tr>
+      <tr><td>Engineering</td><td>Overview, Roadmap, Work Board, Reviews, Releases, Runs, Advisor</td><td>The CTO plans, engineers edit Studio's code in an isolated clone, reviewers and QA check it, and Release opens a GitHub PR. You approve dependency upgrades ("Approve all" clears them), watch the board (Queued, In progress, Blocked or waiting, Done), and merge PRs. <strong>Run planner now</strong> forces a planning pass (it also runs every 30 minutes). Live open PRs and their CI are shown from GitHub.</td></tr>
+      <tr><td>Reliability</td><td>Overview, Services, Incidents, Performance, Backups &amp; Recovery, Runbooks, Advisor</td><td>Probes the Ops dashboard (health and ready) and Studio staging, tracks uptime, opens and coordinates incidents, reports backups and restore drills. Runbook requests open a decision; they are not executed automatically.</td></tr>
+      <tr><td>Security</td><td>Overview, Findings, Investigations, Access, Dependencies, Policies, Advisor</td><td>Nightly dependency and secret scans of Studio, findings with severity, who has access, agent privileges and the agent policies. Change a finding's status and record access reviews.</td></tr>
+      <tr><td>Customer Experience</td><td>Overview, Inbox, Tickets, Service Quality, Help Content, Advisor</td><td>Triages support messages from the Studio apps (pulled every 60 seconds) and manual intake, drafts factual replies, tracks response times, and sends satisfaction (CSAT) surveys with signed one-time rating links. Use <em>Open a case by hand</em> in Inbox for anything that arrived elsewhere.</td></tr>
+      <tr><td>Complaints</td><td>Overview, Active Cases, Resolutions, Disputes, Trends, Advisor</td><td>Investigates complaints with chronology, evidence and the communications sent. Acknowledge, categorise, link a dispute and sync Stripe disputes. Remedies and refunds always come to you as decisions.</td></tr>
+      <tr><td>Finance</td><td>Overview, Cash Flow, Forecasts, Reconciliation, Expenses, Valuation, Reports, Advisor</td><td>Daily reconciliation, a 13-week cash forecast, monthly model and close pack (3rd of the month). Import a bank statement (CSV or OFX), sync Stripe, record the bank balance, revenue, liabilities and scheduled expenses, run scenarios, export, and set the materiality threshold your accountant gives you. Forecast inputs are placeholders until you replace them with pilot data.</td></tr>
+      <tr><td>Legal &amp; Compliance</td><td>Overview, Obligations, Policies, Reviews, Privacy Cases, Documents, Advisor</td><td>Register of obligations (GST, consumer law, spam-act consent and so on) with owners and review dates, policy versions with diffs, source-change watch, privacy cases (founder only, never shows customer text). AI prepares; only a named human confirms a legal determination.</td></tr>
+      <tr><td>Marketing</td><td>Overview, Calendar, Campaigns, Content Studio, Channels, Analytics, Advisor</td><td>Plans content and campaigns. Nothing posts until the <em>social-posting</em> policy is approved. Instagram reach, views, engagement and followers are pulled in daily. Google Search Console clicks and impressions appear in Analytics.</td></tr>
+      <tr><td>Sales &amp; Partnerships</td><td>Overview, Pipeline, Leads, Accounts, Outreach, Onboarding, Advisor</td><td>Salon pipeline by stage, leads with consent status, account history, outreach and follow-ups (09:00 daily). Outreach respects consent and a suppression list at send time and stays off until the <em>salon-outreach</em> policy is approved.</td></tr>
+      <tr><td>Product &amp; Design</td><td>Overview, Feedback, Opportunities, Roadmap, Experiments, Design Library, Advisor</td><td>Collects feedback by source, ranks opportunities weekly, tracks commitments against engineering work in flight, and stores design artifacts.</td></tr>
+      <tr><td>Knowledge &amp; Quality</td><td>Overview, Knowledge Library, Evaluations, Quality Trends, Documentation, Change Review, Advisor</td><td>The approved knowledge employees answer from (versioned, with freshness alerts) and how well they do against test cases. <strong>Change Review</strong> is where you approve knowledge drafts (for example the CSAT email template) and proposed policy changes.</td></tr>
+    </tbody>
+  </table></div>
+  <p class="dim">Department and tab names are the ones in the sidebar. Some tabs are empty until data arrives; an empty tab says "No records yet" or names the missing source. Zero is only ever shown for a measured zero.</p>
+</section>
+
+<section class="panel" id="talk">
+  <header class="panel-head"><h2>6. Talking to the advisors</h2></header>
+  <p>Every department has an advisor. Use <strong>Executive</strong> for company-wide questions and the specific department for narrower ones, from that department's <strong>Advisor</strong> tab, from <strong>Conversations</strong>, or from the chat panel docked beside any tab. Your message becomes a work order, so it is answered by the next free worker, usually within a minute, and costs a little of that department's budget.</p>
+  <div class="cols">
+    <div class="stack">
+      <h3>What an advisor knows</h3>
+      <ul>
+        <li>All cases, decisions, incidents, complaints, obligations, launch blockers and integrations.</li>
+        <li>AI spend by department this week against last week.</li>
+        <li>For Engineering and Executive: <strong>open and recently merged pull requests</strong> (title, size, linked case) with their CI results, and the latest checks on main.</li>
+      </ul>
+      <p>It cites everything with ids and says so when the records do not answer. It reads records; it does <strong>not</strong> read Studio's source code, browse the web or act on its own.</p>
+    </div>
+    <div class="stack">
+      <h3>Commands it can carry out</h3>
+      <ul>
+        <li><code>pause growth</code> / <code>resume growth</code>: stop or restart new work in a department (running work is cancelled, queued work kept).</li>
+        <li><code>retry 5218e704</code>: requeue a work order with a fresh attempt budget.</li>
+        <li><code>create task: show the booking total in dollars on the receipt screen</code>: opens an engineering request. The planner scopes it to named files, an engineer changes the code in an isolated clone, it is reviewed and tested, and a PR is opened for you.</li>
+      </ul>
+      <p>A command never runs at once. The advisor replies with exactly what it will do and a <strong>Confirm</strong> button; it expires after 30 minutes and runs under the usual permission checks with you as the actor.</p>
+    </div>
+  </div>
+  <h3>Good questions</h3>
+  <ul>
+    <li>What is blocking launch? / Any unresolved complaints? / What should our priorities be next week? / How did AI spend change this week?</li>
+    <li>Which pull requests are open and is main passing CI?</li>
+    <li>What decision do you need from me today?</li>
+    <li>Why is engineering waiting? (Any free-form question is answered from current records.)</li>
+  </ul>
+  <div class="callout t-warn"><div><p><strong>To change Studio's code, ask Engineering with <code>create task: ...</code>.</strong> Asking a question like "update the codebase" in plain words gets an explanation, not an action. Department IDs for commands: <code>executive engineering reliability security support complaints finance compliance growth sales product knowledge</code>.</p></div></div>
+</section>
+
+<section class="panel" id="flow">
+  <header class="panel-head"><h2>7. How work flows</h2></header>
+  <h3>Where work comes from</h3>
+  <ul>
+    <li><strong>Schedules</strong>, on Sydney time (19 of them, see Settings, Schedules): support intake every 60 s; reliability checks every 5 min; handoff sweep every 15 min; engineering planner every 30 min; finance and knowledge at 07:00; daily brief 08:00; campaigns and sales follow-ups 09:00; budget review 18:00; weekly cash forecast, product ranking and priorities on Monday; compliance source watch Tuesday; security scan and knowledge scorecards Wednesday; month close on the 3rd; backup restore drill and valuation each quarter.</li>
+    <li><strong>Events</strong>: a support message arrives, a check fails, a worker frees up, an incident opens, a complaint is filed, a source changes.</li>
+    <li><strong>Handoffs</strong> between departments and <strong>you</strong> (advisor commands, Run planner now, intake forms).</li>
+  </ul>
+  <h3>How a change to Studio gets made</h3>
+  <ol class="hb-steps">
+    <li><strong>Plan.</strong> The CTO picks the next task (department requests first, then proactive findings) and limits it to named files. Two tasks never own the same file; a task that touches <code>package.json</code> waits for the others.</li>
+    <li><strong>Implement.</strong> A junior or senior engineer, chosen by risk, edits only those files in an isolated clone running as a separate, locked-down account. Checks run in a Docker sandbox. Payments, auth, migrations and booking changes are critical: never a junior, always the security reviewer.</li>
+    <li><strong>Review and QA.</strong> A reviewer from a different model family reviews the diff and QA re-runs checks in a fresh copy. Up to three rounds.</li>
+    <li><strong>Pull request.</strong> Release imports the reviewed commit, checks its fingerprint and opens a GitHub PR with the evidence. The case moves to <em>PR open</em>.</li>
+    <li><strong>You merge.</strong> Review on GitHub and merge (squash). Studio Ops hears about it from a GitHub webhook within seconds (a poll every 5 minutes is the backup), marks the case <em>done</em>, records the merge commit and tells whoever asked.</li>
+    <li><strong>Staging.</strong> Staging is redeployed by hand for now (see Studio's <code>docs/RUNBOOKS.md</code>).</li>
+  </ol>
+  <p>If a PR is closed without merging, its case becomes <em>blocked</em> with "PR closed without merging: rescope or close". If CI on main is red, a case opens for it; once every check on main passes, Studio Ops closes that case by itself.</p>
+  <h3>Case states you will meet</h3>
+  <div class="tablewrap"><table>
+    <thead><tr><th>State</th><th>Meaning</th><th>Do this</th></tr></thead>
+    <tbody>
+      <tr><td><span class="pill">open</span> <span class="pill">triaged</span> <span class="pill">scheduled</span></td><td>Known and queued.</td><td>Nothing.</td></tr>
+      <tr><td><span class="pill">waiting_files</span></td><td>Another task owns the same files.</td><td>Normal; it runs when they are free.</td></tr>
+      <tr><td><span class="pill">in_review</span> <span class="pill">verified</span></td><td>Being reviewed or tested.</td><td>Nothing.</td></tr>
+      <tr><td><span class="pill">pr_open</span> <span class="pill">ready_to_merge</span></td><td>A GitHub PR exists.</td><td>Review and merge it.</td></tr>
+      <tr><td><span class="pill">blocked</span> <span class="pill">escalated</span></td><td>Out of retries, rounds, or it needs a human.</td><td>Open it; the next action says why. Retry, rescope with <code>create task</code>, or reject.</td></tr>
+      <tr><td><span class="pill">done</span> <span class="pill">rejected</span></td><td>Finished or ended.</td><td>Nothing.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="panel" id="approvals">
+  <header class="panel-head"><h2>8. Approvals and policies</h2></header>
+  <h3>Answering a decision</h3>
+  <p>Each decision card shows the impact, who asked, when it expires and, under <em>Exact action and evidence</em>, precisely what will happen. <strong>Approve</strong> runs that action once. <strong>Reject</strong> needs a reason, which is stored. For exception approvals you can also grant a time-boxed approval for <strong>1, 24 or 72 hours</strong>, so repeats of the same exception do not ask again until it runs out. Treat merges, outbound customer messages, spending, legal determinations, policy changes and production actions as material: open the evidence first.</p>
+  <h3>Standing policies</h3>
+  <p>A policy turns a type of decision into routine work, with limits. Each is versioned and immutable.</p>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Policy</th><th>Controls</th><th>Limit</th><th>State at install</th></tr></thead>
+    <tbody>
+      <tr><td>routine-internal</td><td>Cases, reports, drafts, handoffs</td><td>none</td><td><span class="pill good">active</span></td></tr>
+      <tr><td>engineering-scoped-change</td><td>Engineers editing Studio within named files</td><td>25 files per task; juniors barred from payments and auth</td><td><span class="pill good">active</span></td></tr>
+      <tr><td>studio-pull-requests</td><td>Opening Studio PRs</td><td>10 a day</td><td><span class="pill good">active</span></td></tr>
+      <tr><td>studio-merge</td><td>Merging into Studio</td><td>5 a day</td><td><span class="pill warn">proposed (you merge by hand)</span></td></tr>
+      <tr><td>staging-release-synthetic / -studio</td><td>Staging releases</td><td>20 / 2 a day</td><td>active / proposed</td></tr>
+      <tr><td>production-release</td><td>Production releases</td><td>always a decision</td><td><span class="pill good">active</span></td></tr>
+      <tr><td>customer-replies</td><td>Factual support replies</td><td>200 a day</td><td><span class="pill warn">proposed</span></td></tr>
+      <tr><td>social-posting, salon-outreach</td><td>Posts and outreach</td><td>3 posts a week; 20 outreach a day</td><td><span class="pill warn">proposed</span></td></tr>
+      <tr><td>refunds</td><td>Refunds and remedies</td><td>always a decision</td><td><span class="pill good">active</span></td></tr>
+      <tr><td>emergency-reversible</td><td>Reversible emergency pauses</td><td>5 an hour</td><td><span class="pill good">active</span></td></tr>
+      <tr><td>ai-budget</td><td>The monthly AI spend cap</td><td>warn 70%, reduce 85%, stop 100%</td><td><span class="pill good">active</span></td></tr>
+    </tbody>
+  </table></div>
+  <p class="dim">"Proposed" means nothing runs under it yet, so each such action asks you. The Settings, Policies tab shows what is active now.</p>
+  <h3>Raising or changing a limit</h3>
+  <ol class="hb-steps">
+    <li>Ask Engineering: <code>create task: raise studio-pull-requests perDay to 20</code>, or edit <code>policies/standing.json</code> in the studio-ops repository and deploy (new version number, same name).</li>
+    <li>Open <strong>Knowledge &amp; Quality, Change Review</strong>. The new version appears under proposed changes.</li>
+    <li>Click <strong>Simulate</strong> to replay recent activity against it, then <strong>Approve and activate</strong>. The old version retires automatically.</li>
+  </ol>
+  <p>The monthly AI budget and the number of simultaneous coding tasks (1 to 4) are not policies; change them in Settings, Budgets &amp; Limits.</p>
+</section>
+
+<section class="panel" id="controls">
+  <header class="panel-head"><h2>9. Controls</h2></header>
+  <div class="tablewrap"><table>
+    <thead><tr><th>To do this</th><th>Go to</th><th>Then</th></tr></thead>
+    <tbody>
+      <tr><td>Stop everything</td><td>Settings, Emergency Controls</td><td><strong>Pause everything</strong>. New work stops, running work is cancelled, monitoring continues. The same button resumes.</td></tr>
+      <tr><td>Stop a department</td><td>Department page, or chat</td><td><strong>Pause department</strong>, or <code>pause growth</code> and confirm.</td></tr>
+      <tr><td>Pause one employee</td><td>AI Workforce, Employees</td><td>Open the employee and pause or resume the role.</td></tr>
+      <tr><td>Make an employee read-only</td><td>AI Workforce, Models &amp; Permissions</td><td><strong>Restricted mode</strong>: only read tools remain until you lift it.</td></tr>
+      <tr><td>Cap an employee's daily cost</td><td>AI Workforce, Models &amp; Permissions</td><td>Set a daily cost cap. When it is reached the role's work waits and is retried.</td></tr>
+      <tr><td>Give a role another tool, or change model routing</td><td>AI Workforce, Models &amp; Permissions</td><td>Add tools (only tools already defined in the system) or edit the routing order. Both can be reverted.</td></tr>
+      <tr><td>Change the reporting tree</td><td>AI Workforce, Organisation / Employees</td><td>Set <strong>reports to</strong>; the org chart follows it.</td></tr>
+      <tr><td>Pause, resume, disable or reschedule a job</td><td>Settings, Schedules / AI Workforce</td><td>Choose the schedule. An override survives restarts.</td></tr>
+      <tr><td>Stop one piece of work without pausing the role</td><td>AI Workforce, Models &amp; Permissions</td><td>Press <strong>Stop work</strong> on the role. It cannot be reverted; start it again as a new task.</td></tr>
+      <tr><td>Kill a task</td><td>Work, the case</td><td>Reject the case (cancels its work and frees its files) or cancel a single work order.</td></tr>
+      <tr><td>Try failed work again</td><td>Work, the case</td><td>Retry on the work order, or <code>retry &lt;id&gt;</code> in chat.</td></tr>
+      <tr><td>Cut off a service</td><td>Settings, Integrations</td><td>Pause it (for example email sending). Test checks a connection.</td></tr>
+      <tr><td>Change the AI budget or coding concurrency</td><td>Settings, Budgets &amp; Limits</td><td>Enter cents (10000 is A$100) or 1 to 4 tasks. Each task can use about 2 GB of RAM on a host shared with staging.</td></tr>
+      <tr><td>Set objective dates</td><td>Executive, Objectives</td><td><strong>Set dates</strong> and <strong>Set plan</strong>; they draw the roadmap bars.</td></tr>
+      <tr><td>Approve a knowledge draft</td><td>Knowledge &amp; Quality, Change Review</td><td>Read it, then Approve.</td></tr>
+      <tr><td>Erase a customer's case content</td><td>Case page (founder)</td><td>Erase. The case stays; the content goes. Retention also purges customer content on a schedule.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="panel" id="data">
+  <header class="panel-head"><h2>10. Connected data</h2><span class="meta">Settings, Integrations shows each one's state and last success</span></header>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Source</th><th>What comes in</th><th>How often</th></tr></thead>
+    <tbody>
+      <tr><td>Studio apps (support source)</td><td>In-app support messages through a read-only view</td><td>Every 60 s</td></tr>
+      <tr><td>GitHub (App and webhook)</td><td>PRs, merges, check runs on PRs and on main. Merging a PR closes its case.</td><td>Webhook within seconds; poll every 10 min; PR reconcile every 5 min</td></tr>
+      <tr><td>Dashboard and staging probes</td><td>Health and ready checks, uptime, incidents</td><td>Every 30 s to 5 min</td></tr>
+      <tr><td>Scanners</td><td>Dependency vulnerabilities and secrets in Studio</td><td>Nightly</td></tr>
+      <tr><td>Stripe</td><td>Balance, payments for reconciliation, disputes</td><td>Daily, plus on demand in Finance</td></tr>
+      <tr><td>Google Search Console</td><td>Clicks, impressions, queries (property <code>sc-domain:join-studios.com</code>)</td><td>Daily</td></tr>
+      <tr><td>Instagram</td><td>Reach, views, engagement per day and followers</td><td>Daily. The access token expires about 19 Jan 2027: refresh it before then (section 13)</td></tr>
+      <tr><td>Bank</td><td>Statement lines you import (CSV or OFX) in Finance, Reconciliation</td><td>When you import</td></tr>
+      <tr><td>Resend</td><td>Outbound email, delivery reconciliation</td><td>Hourly</td></tr>
+      <tr><td>CSAT survey</td><td>One-time rating links sent after resolved cases. Public at <code>survey.join-studios.com/survey/...</code> through a Cloudflare tunnel; only that path is exposed</td><td>With each resolved case</td></tr>
+      <tr><td>Sentry, inbound email, erasure requests</td><td>Signed webhooks into <code>/hooks/*</code>, reachable through the Tailscale Funnel on port 8443</td><td>When they happen</td></tr>
+    </tbody>
+  </table></div>
+  <p>A source that has no key or is failing shows "not connected" or a red state with the next action, never a made-up number.</p>
+</section>
+
+<section class="panel" id="people">
+  <header class="panel-head"><h2>11. People and access</h2></header>
+  <div class="tablewrap"><table>
+    <thead><tr><th>Role</th><th>Can open</th><th>Can do</th></tr></thead>
+    <tbody>
+      <tr><td>founder</td><td>Everything</td><td>Every button: decisions, controls, budgets, commands, erasure.</td></tr>
+      <tr><td>accountant</td><td>Headquarters, Finance, Audit History, Handbook</td><td>Finance: import statements, set materiality, record balances and expenses, export.</td></tr>
+      <tr><td>legal</td><td>Headquarters, Legal &amp; Compliance, Knowledge, Handbook</td><td>Record reviews and determinations; read knowledge.</td></tr>
+      <tr><td>viewer</td><td>Headquarters, Handbook</td><td>Read only.</td></tr>
+    </tbody>
+  </table></div>
+  <p>Accounts are added on the server (the person gets a password and an authenticator code):</p>
+<pre class="code">ssh root@studio-ops 'sudo -iu ops sh -c "cd /srv/studio-ops &amp;&amp; node src/main.ts user:add accountant1 accountant"'</pre>
+  <p>Settings, Permissions shows accounts and roles. Sessions last 12 hours, or 30 days with Keep me signed in. Failed sign-ins are audited.</p>
+</section>
+
+<section class="panel" id="trouble">
+  <header class="panel-head"><h2>12. When something is wrong</h2></header>
+  <div class="tablewrap"><table>
+    <thead><tr><th>You see</th><th>It means</th><th>Do this</th></tr></thead>
+    <tbody>
+      <tr><td>Page will not load</td><td>Device not on Tailscale, or the server is down.</td><td>Turn Tailscale on. If still down, check the services (section 13).</td></tr>
+      <tr><td>"Figures may be stale"</td><td>No supervisor heartbeat for 2 minutes.</td><td>Restart the service; work resumes from the database.</td></tr>
+      <tr><td>Live dot not green, or a department <span class="pill bad">unavailable</span></td><td>No live worker process.</td><td>Restart both services. If only coding is missing, restart <code>studio-ops-worker</code>.</td></tr>
+      <tr><td>Department <span class="pill bad">paused</span>: budget cap</td><td>Its monthly share is spent.</td><td>Wait for the month to roll over or raise the budget.</td></tr>
+      <tr><td>Work order <span class="pill warn">provider_limited</span></td><td>A model usage limit was hit.</td><td>Nothing; it retries when the limit resets.</td></tr>
+      <tr><td>Role cap reached</td><td>A role hit its daily cost cap.</td><td>Raise the cap or retry the work (it does not resume at midnight by itself).</td></tr>
+      <tr><td>Integration red</td><td>Key expired or service failing.</td><td>Settings, Integrations: read the error and next action; Test after fixing. An integration that was unavailable is retried after an hour.</td></tr>
+      <tr><td>Decision expired</td><td>72 hours without an answer.</td><td>The work asks again when it next runs.</td></tr>
+      <tr><td>Advisor says it cannot see a PR or fact</td><td>It is not in the records yet, often because GitHub has not synced.</td><td>Wait a minute and ask again; check the GitHub webhook shows a green tick in the repository settings.</td></tr>
+      <tr><td>Cannot sign in</td><td>Wrong password, wrong code, or the code timed out.</td><td>Wait for the next code and try again. Denied attempts show in Audit History. If you are locked out, the founder can check the audit log on the server.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+
+<section class="panel" id="server">
+  <header class="panel-head"><h2>13. Running the server</h2></header>
+  <p>Studio Ops runs in container CT 106 on the homelab: <code>studio-ops</code> (dashboard, supervisor, department workers) and <code>studio-ops-worker</code> (coding). Postgres runs alongside. Use <code>ssh root@studio-ops</code> from a device on your tailnet.</p>
+  <h3>Status and logs</h3>
+<pre class="code">ssh root@studio-ops 'systemctl is-active studio-ops studio-ops-worker; journalctl -u studio-ops -u studio-ops-worker -n 50 --no-pager'
+curl -s https://studio-ops.tailf137cc.ts.net/health</pre>
+  <h3>Restart</h3>
+<pre class="code">ssh root@studio-ops 'systemctl restart studio-ops &amp;&amp; sleep 5 &amp;&amp; systemctl restart studio-ops-worker'</pre>
+  <h3>Deploy a new version</h3>
+  <ol class="hb-steps">
+    <li>Back up the database: <code>pg_dump -Fc</code> as the postgres user into <code>/var/backups/studio-ops/</code>.</li>
+    <li>Push to <code>main</code> on GitHub.</li>
+    <li>On the server: <code>cd /srv/studio-ops &amp;&amp; sudo -u ops git fetch &amp;&amp; sudo -u ops git checkout -B main origin/main</code>, then restart both services (Ops first, worker second, because Ops applies the worker's database permissions on start).</li>
+    <li>Check <code>/health</code> and <code>/ready</code> return 200 and the journal is quiet. Migrations apply automatically and are additive.</li>
+  </ol>
+  <div class="callout t-warn"><div><p>Never run the demo seeder on the server and leave <code>OPS_DEMO_UI</code> unset there. Demonstration data is always badged and must never mix with real records.</p></div></div>
+  <h3>Secrets and renewals</h3>
+  <ul>
+    <li>Secrets live in <code>/srv/studio-ops/.env</code> on the server and are shown in the app only by name. The coding worker account cannot read them.</li>
+    <li><strong>Instagram token</strong>: expires about 19 Jan 2027. Generate a fresh token in the Graph API Explorer, exchange it for a long-lived one with <code>fb_exchange_token</code> and the app secret, replace <code>SOCIAL_TOKEN</code> in <code>.env</code>, restart.</li>
+    <li><strong>GitHub webhook</strong>: repository Settings, Webhooks, payload <code>https://studio-ops.tailf137cc.ts.net:8443/hooks/github</code>, content type JSON, events Pull requests, Check runs, Check suites and Pushes, secret equal to <code>GITHUB_WEBHOOK_SECRET</code>.</li>
+    <li><strong>Backups</strong> are reported on Reliability, Backups &amp; Recovery; a restore drill runs each quarter.</li>
+  </ul>
+</section>
+
+<section class="panel" id="limits">
+  <header class="panel-head"><h2>14. What it cannot do yet</h2></header>
+  <ul>
+    <li>No bank feed: import statements (CSV or OFX). Bank withdrawals can look like unexplained deposits in reconciliation.</li>
+    <li>No Resend open or click analytics; only http probes (no tcp, heartbeat or manual probes); customer-facing product services are not probed.</li>
+    <li>Runbooks are requested, not executed. There are no per-person document grants.</li>
+    <li>Advisors answer from records only. They cannot read code, browse, or change anything without a command you confirm.</li>
+    <li>Staging redeploys are manual. Production releases are always your decision.</li>
+    <li>Small known gaps: work blocked by a role cap does not resume at midnight; Stripe <code>application_fee</code> rows count as processor fees in the monthly money view; the agent page has no control buttons (use AI Workforce); a mail scanner can trigger a survey link.</li>
+  </ul>
+  <p class="dim">The full status of every capability is in <code>docs/redesign-03/COMPLETION-MATRIX.md</code> and the code map in <code>docs/redesign-03/RESUME.md</code> of the studio-ops repository.</p>
+</section>
+
+</div>

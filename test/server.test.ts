@@ -333,7 +333,7 @@ test('command-menu search needs Work access; viewers and accountants learn nothi
   // The command list embedded in a viewer's page names only pages that role can open.
   const page = (await app.inject({ method: 'GET', url: '/overview', headers: { cookie: (await signIn('view')).cookie } })).body;
   const cmds = JSON.parse(page.match(/<script type="application\/json" id="cmdk-data">([^<]*)<\/script>/)![1]!);
-  assert.deepEqual(cmds.map((c: any) => c.href), ['/overview']);
+  assert.deepEqual(cmds.map((c: any) => c.href), ['/overview', '/handbook']);
 });
 
 test('pages ship no inline script, assets are an allow-list, and a founder action leaves a one-shot confirmation', async () => {
@@ -376,8 +376,8 @@ test('each role lands on a tab it may open: no rail entry leads to a 404', async
   secrets.legal = (await createUser(sql, 'legal', 'legal', 'pw-legal')).secret;
   const depts = ['executive', 'engineering', 'reliability', 'security', 'support', 'complaints', 'finance', 'compliance', 'growth', 'sales', 'product', 'knowledge'].map((d) => `/departments/${d}`);
   const expected: Record<string, string[]> = {
-    founder: ['/overview', '/attention', '/workforce', ...depts, '/settings', '/audit'],
-    acct: ['/overview', '/finance', '/audit'], legal: ['/overview', '/compliance', '/knowledge'], view: ['/overview'],
+    founder: ['/overview', '/attention', '/workforce', ...depts, '/settings', '/audit', '/handbook'],
+    acct: ['/overview', '/finance', '/audit', '/handbook'], legal: ['/overview', '/compliance', '/knowledge', '/handbook'], view: ['/overview', '/handbook'],
   };
   for (const [who, links] of Object.entries(expected)) {
     const { cookie } = await signIn(who);
@@ -521,4 +521,14 @@ test('"keep me signed in" gives a 30-day cookie and session; without it, 12 hour
   const days = await sql<{ id: string; d: number }[]>`SELECT user_id AS id, round(extract(epoch FROM expires_at - now()) / 86400)::int AS d FROM sessions WHERE user_id IN ('rem1', 'rem2') ORDER BY user_id`;
   assert.deepEqual(days.map((r) => r.d), [30, 0]); // 12 hours is half a day
   assert.match((await app.inject({ method: 'GET', url: '/login' })).body, /name="remember"/);
+});
+
+test('handbook: every role can read it, it downloads as one file, and guests are sent to sign in', async () => {
+  for (const who of ['founder', 'acct', 'view']) {
+    const r = await app.inject({ method: 'GET', url: '/handbook', headers: { cookie: (await signIn(who)).cookie } });
+    assert.equal(r.statusCode, 200, who); assert.match(r.body, /What Studio Ops is/); assert.match(r.body, /aria-current="page"[^>]*>.*Handbook/s);
+  }
+  const d = await app.inject({ method: 'GET', url: '/handbook/download', headers: { cookie: (await signIn('view')).cookie } });
+  assert.equal(d.statusCode, 200); assert.match(String(d.headers['content-disposition']), /attachment/); assert.match(d.body, /<style>/);
+  assert.equal((await app.inject({ method: 'GET', url: '/handbook' })).statusCode, 302);
 });

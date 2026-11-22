@@ -3,6 +3,7 @@
  * route and on the live stream; hidden UI controls are never relied on.
  * POSTs require the session's CSRF token. Inbound webhooks are HMAC-verified.
  */
+import { handbookPage, handbookStandalone } from './handbook.ts';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
@@ -200,6 +201,12 @@ export function buildServer(sql: Sql, o: { secureCookies?: boolean } = {}) {
   app.get('/records/policy/:id', page('Policy', (req) => R.policyRecord(sql, req.session!, (req.params as any).id), true));
   app.get('/records/chart', page('Chart record', (req) => R.chartRecord(sql, req.session!, req.query as any), true));
   app.get('/decisions', page('Decisions', (req) => P.decisionsPage(sql, req.session!), true));
+  app.get('/handbook', page('Handbook', async () => handbookPage()));
+  app.get('/handbook/download', async (req, reply) => {
+    const s = req.session;
+    if (!s) return reply.redirect('/login?next=/handbook');
+    return reply.type('text/html; charset=utf-8').header('Content-Disposition', 'attachment; filename="Studio_Ops_Handbook.html"').send(handbookStandalone());
+  });
   app.get('/audit', page('Audit', (req) => P.audit(sql, req.query as any, req.session!.role)));
   app.get('/settings', page('Settings', (req) => P.settings(sql, req.session!, req.query as any)));
   app.get('/policies/:id/simulate', page('Policy simulation', async (req) => {
