@@ -410,7 +410,7 @@ test('settings keeps its old anchors on the landing view and its actions on thei
   const emergency = (await app.inject({ method: 'GET', url: '/settings?tab=emergency', headers: { cookie } })).body;
   assert.match(emergency, /action="\/pause\/global\/on"/);
   const budgets = (await app.inject({ method: 'GET', url: '/settings?tab=budgets', headers: { cookie } })).body;
-  for (const action of ['/settings/budget', '/settings/concurrency', '/finance/materiality']) assert.match(budgets, new RegExp(`action="${action}"`), action);
+  for (const action of ['/settings/budget', '/settings/concurrency', '/finance/materiality', '/settings/limits']) assert.match(budgets, new RegExp(`action="${action}"`), action);
   assert.match((await app.inject({ method: 'GET', url: '/settings?tab=controls', headers: { cookie } })).body, /action="\/settings\/budget"/, 'the old controls tab still opens (budgets)');
   assert.match((await app.inject({ method: 'GET', url: '/settings?tab=integrations', headers: { cookie } })).body, /action="\/integrations\/[\w-]+\/pause"/);
   assert.equal((await app.inject({ method: 'GET', url: '/settings?tab=nonsense', headers: { cookie } })).statusCode, 200, 'unknown tab shows the landing view');
@@ -418,6 +418,10 @@ test('settings keeps its old anchors on the landing view and its actions on thei
   const post = (payload: string) => app.inject({ method: 'POST', url: '/settings/budget', payload: `csrf=${csrf}&${payload}`, headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' } });
   await post('dollars=250'); assert.equal((await sql`SELECT value FROM settings WHERE key = 'budget.monthly_total_cents'`)[0]!.value, 25000);
   await post('cents=30000'); assert.equal((await sql`SELECT value FROM settings WHERE key = 'budget.monthly_total_cents'`)[0]!.value, 30000);
+  // Action limits: a raised number is stored as an override of the policy's own and survives; the policy default is not an override.
+  const lim = (payload: string) => app.inject({ method: 'POST', url: '/settings/limits', payload: `csrf=${csrf}&${payload}`, headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' } });
+  await lim('lim%7Cstudio-pull-requests%7CperDay=25'); assert.deepEqual((await sql`SELECT value FROM settings WHERE key = 'policy_limit_overrides'`)[0]!.value, { 'studio-pull-requests': { perDay: 25 } });
+  await lim('lim%7Cstudio-pull-requests%7CperDay=10'); assert.deepEqual((await sql`SELECT value FROM settings WHERE key = 'policy_limit_overrides'`)[0]!.value, {});
 });
 
 test('finance tabs: a bank import returns to the reconciliation tab with its outcome', async () => {

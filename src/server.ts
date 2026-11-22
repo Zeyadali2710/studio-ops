@@ -20,7 +20,7 @@ import { layout, html, pageHead, icon, panelState, raw, type LayoutOpts } from '
 import { hq, agentPage } from './office.ts';
 import * as R from './records.ts';
 import * as P from './dashboard.ts';
-import { decide, activatePolicy, simulatePolicy, retirePolicy } from './policy.ts';
+import { decide, activatePolicy, simulatePolicy, retirePolicy, releaseBlocked, saveLimitOverrides, LIMIT_WINDOWS } from './policy.ts';
 import { retireButton } from './approvals.ts';
 import { enqueue, requestCancel, resume } from './queue.ts';
 import { mutateCase, note } from './cases.ts';
@@ -46,7 +46,7 @@ const FLASH: Record<string, string> = {
   int_paused: 'Integration paused.', int_resumed: 'Integration resumed.', int_confirmed: 'Integration marked as set up.', int_cleared: 'Founder confirmation cleared.', retried: 'Task requeued with a fresh attempt budget.', cancelled: 'Cancellation requested.',
   assigned: 'Case reassigned.', case_rejected: 'Proposal rejected; its work was cancelled.', case_approved: 'Approved. The planner will schedule it.', approved_all: 'All dependency requests approved.',
   case_retry: 'Retry requested. The planner will schedule a fresh attempt.', case_closed: 'Engineering case closed and its file reservations released.',
-  linked: 'Cases linked.', planner: 'Planner queued.', budget: 'Monthly budget updated.', concurrency: 'Coding concurrency updated.', intake: 'Support case opened.',
+  linked: 'Cases linked.', planner: 'Planner queued.', budget: 'Monthly budget updated; work held by the budget carries on.', limits: 'Limits saved; work held by a limit carries on.', concurrency: 'Coding concurrency updated.', intake: 'Support case opened.',
   erased: 'Customer content erased. Identifiers and the audit trail were retained.',
   materiality: 'Materiality threshold saved.', assumptions: 'Forecast assumptions saved and forecasts recomputed.', imported: 'Bank file imported.', stripe_synced: 'Stripe transactions synced.', command: 'Command confirmed and run.',
   command_expired: 'Command not run: the proposal expired or no longer matches current records. Nothing was changed.', command_changed: 'Command not run: it changed since the preview. Nothing was changed.',
@@ -400,7 +400,18 @@ data: ${JSON.stringify({ workers: w })}
     await purgeCustomerContent(sql, { reason: 'erasure', caseIds: [(req.params as any).id], actor: s.userId, requestReason: reason });
   }, ['founder'], 'erased'));
   app.post('/engineering/plan', act(async (_req, s) => { await enqueue(sql, { idemKey: `manual-plan:${Date.now()}`, department: 'engineering', kind: 'eng.plan', role: 'eng.cto', priority: 5, input: { discover: true, by: s.userId } }); }, ['founder'], 'planner'));
-  app.post('/settings/budget', act(async (req, s) => { await setSetting(sql, 'budget.monthly_total_cents', Math.max(0, ((req.body as any).dollars != null ? Math.round(Number((req.body as any).dollars) * 100) : Number((req.body as any).cents)) | 0), s.userId); await audit(sql, { actor: s.userId, action: 'budget.changed', result: 'ok', detail: { cents: (req.body as any).cents } }); }, ['founder'], 'budget'));
+  app.post('/settings/budget', act(async (req, s) => { await setSetting(sql, 'budget.monthly_total_cents', Math.max(0, ((req.body as any).dollars != null ? Math.round(Number((req.body as any).dollars) * 100) : Number((req.body as any).cents)) | 0), s.userId); await audit(sql, { actor: s.userId, action: 'budget.changed', result: 'ok', detail: { cents: (req.body as any).cents } }); await releaseBlocked(sql, s.userId); }, ['founder'], 'budget'));
+  // Rate limits (per hour / day / week) of each standing policy. Field names are `lim|<policy>|<window>`; blank means use the policy's own number.
+  app.post('/settings/limits', act(async (req, s) => {
+    const rows = await sql<{ name: string; limits: Record<string, number> }[]>`SELECT DISTINCT ON (name) name, limits FROM policies WHERE status IN ('active','proposed') ORDER BY name, version DESC`;
+    const next: Record<string, Record<string, number>> = {};
+    for (const p of rows) for (const [k] of LIMIT_WINDOWS) {
+      const raw = String((req.body as any)[`lim|${p.name}|${k}`] ?? '').trim();
+      const n = Math.floor(Number(raw));
+      if (raw !== '' && p.limits?.[k] != null && n >= 1 && n <= 100000 && n !== p.limits[k]) (next[p.name] ??= {})[k] = n;
+    }
+    await saveLimitOverrides(sql, s.userId, next);
+  }, ['founder'], 'limits'));
   app.post('/settings/concurrency', act(async (req, s) => { await setSetting(sql, 'coding_concurrency', Math.min(4, Math.max(1, Number((req.body as any).n) | 0)), s.userId); }, ['founder'], 'concurrency'));
   app.post('/support/intake', act(async (req, s) => {
     const b = req.body as Record<string, string>;

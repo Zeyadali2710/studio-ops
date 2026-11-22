@@ -227,13 +227,18 @@
     </tbody>
   </table></div>
   <p class="hb-dim">"Proposed" means nothing runs under it yet, so each such action asks you. Settings, Policies shows what is active now.</p>
-  <h3>Raising or changing a limit</h3>
+  <h3>Raising a rate limit (no redeploy)</h3>
+  <ol class="hb-routine">
+    <li><div><b>Open Action limits.</b> Each action with a per-hour, per-day or per-week cap shows its number.</div><span class="where">Settings · Budgets &amp; Limits</span></li>
+    <li><div><b>Type the new number and save.</b> Tasks that stopped on a limit, or on the monthly AI budget after you raise it, start again straight away. Put the policy's own number back to undo.</div><span class="where">Save limits</span></li>
+  </ol>
+  <h3>Changing what a policy allows</h3>
   <ol class="hb-routine">
     <li><div><b>Propose the new version.</b> Ask Engineering <code>create task: raise studio-pull-requests perDay to 20</code>, or edit <code>policies/standing.json</code> in the studio-ops repository (same name, new version number) and deploy.</div><span class="where">Engineering chat</span></li>
     <li><div><b>Open Change Review.</b> The new version appears under proposed changes.</div><span class="where">Knowledge · Change Review</span></li>
     <li><div><b>Simulate, then approve.</b> Simulate replays recent activity against it. <strong>Approve and activate</strong> retires the old version automatically.</div><span class="where">Policy simulation</span></li>
   </ol>
-  <p>The monthly AI budget and the number of simultaneous coding tasks (1 to 4) are not policies; change them in Settings, Budgets &amp; Limits.</p>
+  <p>The monthly AI budget and the number of simultaneous coding tasks (1 to 4) are not policies either; change them in Settings, Budgets &amp; Limits.</p>
 </section>
 
 <section class="hb-sec" id="controls">

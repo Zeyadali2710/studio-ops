@@ -16,7 +16,7 @@ import {
 } from '../ui.ts';
 import { DEPARTMENTS, ROLES, SCHEDULES } from '../org.ts';
 import { DEFAULT_ROUTING, TIER_ESTIMATE_CENTS } from '../agents.ts';
-import { budgetStatus } from '../policy.ts';
+import { budgetStatus, LIMIT_OVERRIDES, LIMIT_WINDOWS } from '../policy.ts';
 import { spendByDay } from '../office.ts';
 import { restrictions, recentChanges } from './workforce-routes.ts';
 import { schedDigest } from './workforce-controls.ts';
@@ -188,6 +188,16 @@ const stateStrip = (items: [string, number][]) => html`<ul class="st-strip">${it
 
 // ---------------------------------------------------------------- Budgets & Limits
 
+const WINDOW_LABEL: Record<string, string> = { perHour: 'Per hour', perDay: 'Per day', perWeek: 'Per week' };
+function limitsBody(s: Session, pols: { name: string; status: string; limits: Record<string, number>; tools: string[] }[], ov: Record<string, Record<string, number>>, founder: boolean): Raw {
+  if (!pols.length) return html`<p class="dim">No policy carries a rate limit.</p>`;
+  const inputs = pols.map((p) => html`<tr><td><strong>${humanize(p.name.replace(/-/g, ' '))}</strong>${p.status === 'proposed' ? html` <span class="pill t-muted">Not yet approved</span>` : ''}<br><span class="dim">${p.tools.join(', ')}</span></td>
+    ${LIMIT_WINDOWS.map(([k]) => html`<td>${p.limits[k] == null ? html`<span class="dim">—</span>` : founder ? html`<input name="lim|${p.name}|${k}" type="number" min="1" max="100000" value="${ov[p.name]?.[k] ?? p.limits[k]}" aria-label="${humanize(p.name.replace(/-/g, ' '))} ${WINDOW_LABEL[k]}">${ov[p.name]?.[k] != null ? html`<div class="dim">Policy default ${p.limits[k]}</div>` : ''}` : html`${ov[p.name]?.[k] ?? p.limits[k]}`}</td>`)}</tr>`);
+  const grid = html`<table class="tbl"><thead><tr><th>Action</th>${LIMIT_WINDOWS.map(([k]) => html`<th>${WINDOW_LABEL[k]}</th>`)}</tr></thead><tbody>${inputs}</tbody></table>`;
+  return html`<p>When an action reaches its limit, the task waits. Raise the number and save: tasks held by a limit start again straight away, with no redeploy. Set a number back to the policy default to undo.</p>
+    ${founder ? form(s, '/settings/limits', grid, 'Save limits', 'primary', { confirm: 'Save these limits? Held tasks restart now.' }) : grid}`;
+}
+
 async function budgetsTab(sql: Sql, s: Session): Promise<Raw> {
   const founder = s.role === 'founder';
   const { total, concurrency, budgets, spent } = await budgetFacts(sql);
@@ -195,12 +205,15 @@ async function budgetsTab(sql: Sql, s: Session): Promise<Raw> {
   const [pol] = await sql<{ limits: Record<string, number> }[]>`SELECT limits FROM policies WHERE name = 'ai-budget' AND status = 'active' ORDER BY version DESC LIMIT 1`;
   const lim = pol?.limits ?? { warnAt: 0.7, reduceAt: 0.85, pauseAt: 1 };
   const perAgent = await sql<{ role: string; runs: number; cents: number }[]>`SELECT w.role, count(*)::int runs, COALESCE(sum(r.cost_cents), 0)::int cents FROM runs r JOIN work_orders w ON w.id = r.work_order_id WHERE r.started_at > now() - interval '30 days' GROUP BY w.role HAVING sum(r.cost_cents) > 0 ORDER BY cents DESC LIMIT 10`;
+  const limitPolicies = await sql<{ name: string; status: string; limits: Record<string, number>; tools: string[] }[]>`SELECT DISTINCT ON (name) name, status, limits, tools FROM policies WHERE status IN ('active','proposed') AND (limits ? 'perHour' OR limits ? 'perDay' OR limits ? 'perWeek') ORDER BY name, version DESC`;
+  const overrides = await getSetting<Record<string, Record<string, number>>>(sql, LIMIT_OVERRIDES, {});
   const trend = miniBars(await spendByDay(sql, 14), (v) => money(v), 'AI spend per day, last 14 days');
   const pct = (b: { actualCents: number; reservedCents: number; capCents: number }) => b.capCents ? (b.actualCents + b.reservedCents) / b.capCents : 0;
   return pageWrap(
     section('Company budget', html`<p>Monthly AI budget <strong>${money(total)}</strong>; ${money(spent)} used or reserved this month. ${meter(total ? spent / Number(total) : 0, 'Monthly budget used')} <span class="dim">Department caps scale with it; reliability, security and knowledge share a 10% reserve.</span></p>
       ${founder ? html`<div class="action-row">${form(s, '/settings/budget', html`<label class="field"><span>Monthly AI budget, AUD</span><input name="dollars" type="number" min="0" step="1" value="${Math.round(Number(total) / 100)}"></label>`, 'Save budget', '', { confirm: 'Change the monthly AI budget? Department caps scale with it.' })}</div>` : ''}`, budgets[0] ? `Period ${budgets[0].period}` : '', { id: 'budgets' }),
     section('Department allocation', table(budgets, [['Department', (b) => html`${deptDot(b.department)}${deptName(b.department)}`], ['Used', (b) => html`${meter(pct(b), `${deptName(b.department)} budget used`)} ${b.capCents ? `${Math.round(pct(b) * 100)}%` : '—'}`], ['Spent', (b) => money(b.actualCents)], ['Reserved', (b) => money(b.reservedCents)], ['Cap', (b) => money(b.capCents)], ['Level', (b) => b.level === 'ok' ? html`<span class="dim">Normal</span>` : badge(b.level)]], '', 'num budgets'), 'Cap is the department share of the monthly budget', { id: 'allocation' }),
+    section('Action limits', limitsBody(s, limitPolicies, overrides, founder), 'How many times an action may run per hour, day or week', { id: 'action-limits' }),
     section('Per-agent cost limits', html`${awaiting('Per-agent limits', 'No per-agent cost limit is recorded or enforced; limits apply per department. Actual spend per agent is shown instead.')}
       ${perAgent.length ? table(perAgent, [['Agent', (r) => ROLES.find((x) => x.id === r.role)?.title ?? r.role], ['Runs', (r) => r.runs], ['Spent, last 30 days', (r) => money(r.cents)]], '', 'num') : ''}`, 'Top spenders, actual only', { id: 'per-agent' }),
     section('Usage trend', trend ? html`${trend}<p class="dim">Daily AI spend over 14 days, zero baseline.</p>` : panelState('empty', { detail: 'Fewer than two days with recorded spend, so no trend is drawn.' }), '', { id: 'trend' }),

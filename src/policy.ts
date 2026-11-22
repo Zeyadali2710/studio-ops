@@ -10,8 +10,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Sql, Tx } from './db.ts';
-import { audit, digest, getSetting } from './db.ts';
-import { assertActive, type Lease } from './queue.ts';
+import { audit, digest, getSetting, setSetting } from './db.ts';
+import { assertActive, resume, type Lease } from './queue.ts';
 import { RESERVE_DEPARTMENTS, effectiveTools } from './org.ts';
 import { zonedParts, zonedToUtc } from './scheduler.ts';
 
@@ -102,10 +102,28 @@ function scopeFits(p: PolicyRow, q: AuthzRequest, seniority: string): boolean {
   return true;
 }
 
+/** Rate limits a founder can raise from Settings without a redeploy: stored as { policyName: { perDay: n } } and applied over the policy's own number. */
+export const LIMIT_WINDOWS: [string, string][] = [['perHour', '1 hour'], ['perDay', '1 day'], ['perWeek', '7 days']];
+export const LIMIT_OVERRIDES = 'policy_limit_overrides';
+
+/** Saves the overrides, then requeues work that stopped on a limit so it carries on straight away. Returns how many tasks were released. */
+export async function saveLimitOverrides(sql: Sql, by: string, next: Record<string, Record<string, number>>): Promise<number> {
+  await setSetting(sql, LIMIT_OVERRIDES, next, by);
+  await audit(sql, { actor: by, action: 'limits.changed', result: 'ok', detail: next });
+  return releaseBlocked(sql, by);
+}
+/** Requeues parked or recently failed work orders that stopped on a rate limit or the AI budget cap (raise either, call this, work continues). */
+export async function releaseBlocked(sql: Sql, by: string): Promise<number> {
+  const rows = await sql<{ id: string }[]>`SELECT id FROM work_orders WHERE (status IN ('waiting','blocked') OR (status = 'failed' AND finished_at > now() - interval '7 days'))
+    AND (wait_reason ~ 'limit .* reached' OR last_error ~ 'limit .* reached' OR wait_reason LIKE 'budget%' OR last_error LIKE 'budget%')`;
+  for (const r of rows) { await sql`UPDATE work_orders SET attempts = 0 WHERE id = ${r.id}`; await resume(sql, r.id, by); }
+  return rows.length;
+}
+
 async function overLimit(tx: Tx, p: PolicyRow, q: AuthzRequest): Promise<string | null> {
-  const windows: [string, string][] = [['perHour', '1 hour'], ['perDay', '1 day'], ['perWeek', '7 days']];
-  for (const [k, iv] of windows) {
-    const cap = p.limits?.[k];
+  const ov = (await getSetting<Record<string, Record<string, number>>>(tx, LIMIT_OVERRIDES, {}))[p.name] ?? {};
+  for (const [k, iv] of LIMIT_WINDOWS) {
+    const cap = ov[k] ?? p.limits?.[k];
     if (cap == null) continue;
     const [{ n }] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM audit WHERE action = ${`tool.${q.tool}`} AND result = 'allowed'
       AND policy = ${`${p.name}@${p.version}`} AND at > now() - ${iv}::interval`;
